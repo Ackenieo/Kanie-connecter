@@ -1,0 +1,400 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math/rand/v2"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	c "github.com/machine-mesh/mesh/contracts"
+)
+
+var errKilled = errors.New("machine killed")
+
+type wsSession struct {
+	ws        *websocket.Conn
+	writeCh   chan c.Envelope
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func newWSSession(ws *websocket.Conn) *wsSession {
+	return &wsSession{
+		ws:      ws,
+		writeCh: make(chan c.Envelope, 256),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (s *wsSession) close() {
+	s.closeOnce.Do(func() {
+		close(s.closed)
+		_ = s.ws.Close(websocket.StatusNormalClosure, "closing")
+	})
+}
+
+func (s *wsSession) enqueue(ctx context.Context, env c.Envelope) error {
+	select {
+	case <-s.closed:
+		return c.Errorf(c.CodeUnavailable, "websocket closed")
+	case <-ctx.Done():
+		return c.Errorf(c.CodeCancelled, "send cancelled: %v", ctx.Err())
+	case s.writeCh <- env:
+		return nil
+	}
+}
+
+func (s *wsSession) writeLoop(ctx context.Context) {
+	defer s.close()
+	for {
+		select {
+		case <-s.closed:
+			return
+		case <-ctx.Done():
+			return
+		case env := <-s.writeCh:
+			b, err := json.Marshal(env)
+			if err != nil {
+				continue
+			}
+			wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err = s.ws.Write(wctx, websocket.MessageText, b)
+			cancel()
+			if err != nil {
+				return
+			}
+		}
+	}
+}
+
+// Run connects to meshd, maintains the outbound WebSocket loop with reconnects,
+// runs the local MCP server, and drives claimed tasks until ctx is cancelled or
+// MsgKill is received.
+func (d *Daemon) Run(ctx context.Context) error {
+	if d.cfg.CloudURL == "" {
+		return c.Errorf(c.CodeInvalidArgument, "cloud url is required")
+	}
+	mcpStop, err := d.startMCPServer()
+	if err != nil {
+		return err
+	}
+	defer mcpStop()
+
+	backoff := d.cfg.ReconnectBase
+	for {
+		if ctx.Err() != nil {
+			d.cancelAllSessions("daemon shutdown")
+			d.wg.Wait()
+			return nil
+		}
+		if d.isKilled() {
+			d.cancelAllSessions("killed")
+			d.wg.Wait()
+			return c.Errorf(c.CodeDenied, "machine revoked")
+		}
+
+		ws, dialErr := d.dialCloud(ctx)
+		if dialErr != nil {
+			if ctx.Err() != nil {
+				d.cancelAllSessions("daemon shutdown")
+				d.wg.Wait()
+				return nil
+			}
+			wait := jitteredBackoff(backoff)
+			backoff = min(backoff*2, d.cfg.ReconnectMax)
+			select {
+			case <-ctx.Done():
+				d.cancelAllSessions("daemon shutdown")
+				d.wg.Wait()
+				return nil
+			case <-time.After(wait):
+			}
+			continue
+		}
+
+		backoff = d.cfg.ReconnectBase
+		if err := d.serveConn(ctx, ws); errors.Is(err, errKilled) {
+			d.cancelAllSessions("killed by cloud")
+			d.wg.Wait()
+			return c.Errorf(c.CodeDenied, "machine killed by cloud")
+		}
+	}
+}
+
+func (d *Daemon) dialCloud(ctx context.Context) (*websocket.Conn, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	hdr := http.Header{}
+	if d.cfg.Token != "" {
+		hdr.Set("Authorization", "Bearer "+d.cfg.Token)
+	}
+	ws, _, err := websocket.Dial(dialCtx, d.cfg.CloudURL, &websocket.DialOptions{
+		HTTPHeader: hdr,
+		HTTPClient: d.cfg.HTTPClient,
+	})
+	return ws, err
+}
+
+func (d *Daemon) serveConn(runCtx context.Context, ws *websocket.Conn) error {
+	ws.SetReadLimit(1 << 20)
+	sess := newWSSession(ws)
+	d.setConn(sess)
+	defer d.clearConn(sess)
+
+	connCtx, connCancel := context.WithCancel(runCtx)
+	var connWG sync.WaitGroup
+	// WaitGroup must wait AFTER connCancel and sess.close unblock writeLoop/heartbeatLoop.
+	defer connWG.Wait()
+	defer sess.close()
+	defer connCancel()
+
+	connWG.Add(1)
+	go func() {
+		defer connWG.Done()
+		sess.writeLoop(connCtx)
+	}()
+
+	if err := d.sendHello(connCtx, sess); err != nil {
+		return err
+	}
+
+	var hbOnce sync.Once
+	for {
+		_, data, err := ws.Read(connCtx)
+		if err != nil {
+			return err
+		}
+		var env c.Envelope
+		if err := json.Unmarshal(data, &env); err != nil {
+			continue
+		}
+		if err := d.handleEnvelope(runCtx, connCtx, sess, &connWG, &hbOnce, env); err != nil {
+			return err
+		}
+	}
+}
+
+func (d *Daemon) handleEnvelope(
+	runCtx, connCtx context.Context,
+	sess *wsSession,
+	connWG *sync.WaitGroup,
+	hbOnce *sync.Once,
+	env c.Envelope,
+) error {
+	switch env.Type {
+	case c.MsgWelcome:
+		var w c.Welcome
+		if err := env.Decode(&w); err == nil {
+			d.abandonTasks(w.Abandon)
+			hbOnce.Do(func() {
+				interval := d.heartbeatInterval(w.HeartbeatSeconds)
+				connWG.Add(1)
+				go func() {
+					defer connWG.Done()
+					d.heartbeatLoop(connCtx, sess, interval)
+				}()
+			})
+			d.claimOffers(connCtx, sess, w.PendingOffers)
+		}
+	case c.MsgHeartbeatAck:
+		var ack c.HeartbeatAck
+		if err := env.Decode(&ack); err == nil {
+			d.abandonTasks(ack.Abandon)
+		}
+	case c.MsgTaskOffer:
+		var offer c.TaskOffer
+		if err := env.Decode(&offer); err == nil {
+			d.claimOffers(connCtx, sess, []c.TaskOffer{offer})
+		}
+	case c.MsgTaskClaimed:
+		var claimed c.TaskClaimed
+		if err := env.Decode(&claimed); err == nil && claimed.Granted && claimed.Task != nil && claimed.Lease != nil {
+			d.launchTask(runCtx, *claimed.Task, *claimed.Lease, claimed.Brief)
+		}
+	case c.MsgTaskCancel:
+		var tc c.TaskCancel
+		if err := env.Decode(&tc); err == nil {
+			d.cancelTask(tc.Task, tc.Reason)
+		}
+	case c.MsgKill:
+		d.markKilled()
+		return errKilled
+	case c.MsgCallInvoke:
+		var inv c.CallInvoke
+		if err := env.Decode(&inv); err == nil {
+			d.wg.Add(1)
+			go func() {
+				defer d.wg.Done()
+				d.handleCallInvoke(runCtx, env.ID, inv)
+			}()
+		}
+	case c.MsgCallResponse:
+		var resp c.CallResponse
+		if err := env.Decode(&resp); err == nil {
+			d.deliverCallResponse(resp)
+		}
+	case c.MsgMeshResponse:
+		var resp c.MeshResponse
+		if err := env.Decode(&resp); err == nil {
+			d.deliverMeshResponse(env.ReplyTo, resp)
+		}
+	case c.MsgConfirmResult:
+		var res c.ConfirmResult
+		if err := env.Decode(&res); err == nil {
+			d.deliverConfirmResult(res)
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) sendHello(ctx context.Context, sess *wsSession) error {
+	d.mu.Lock()
+	mid := d.cfg.MachineID
+	projs := make([]c.ProjectID, 0, len(d.cachedProjs))
+	for p := range d.cachedProjs {
+		projs = append(projs, p)
+	}
+	d.mu.Unlock()
+
+	env, err := c.NewEnvelope(c.MsgHello, c.Hello{
+		Machine:        mid,
+		AgentVersion:   d.cfg.AgentVersion,
+		OS:             runtime.GOOS,
+		Capabilities:   d.capabilities(),
+		Tools:          slices.Clone(c.LocalTools),
+		Providers:      []string{d.prov.Name()},
+		MaxTasks:       d.cfg.MaxTasks,
+		CachedProjects: projs,
+		Running:        d.runningTasks(),
+	})
+	if err != nil {
+		return err
+	}
+	return sess.enqueue(ctx, env)
+}
+
+func (d *Daemon) heartbeatInterval(serverSec int) time.Duration {
+	if d.cfg.HeartbeatInterval > 0 {
+		return d.cfg.HeartbeatInterval
+	}
+	if serverSec > 0 {
+		return time.Duration(serverSec) * time.Second
+	}
+	return c.HeartbeatInterval
+}
+
+func (d *Daemon) heartbeatLoop(ctx context.Context, sess *wsSession, interval time.Duration) {
+	tk := time.NewTicker(interval)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sess.closed:
+			return
+		case <-tk.C:
+			running := d.runningTasks()
+			load := float64(len(running)) / float64(max(d.cfg.MaxTasks, 1))
+			if env, err := c.NewEnvelope(c.MsgHeartbeat, c.Heartbeat{
+				Running: running,
+				Load:    load,
+			}); err == nil {
+				_ = sess.enqueue(ctx, env)
+			}
+		}
+	}
+}
+
+func (d *Daemon) claimOffers(ctx context.Context, sess *wsSession, offers []c.TaskOffer) {
+	for _, offer := range offers {
+		if !d.canClaim(offer.Task) {
+			return
+		}
+		if env, err := c.NewEnvelope(c.MsgTaskClaim, c.TaskClaim{Task: offer.Task}); err == nil {
+			_ = sess.enqueue(ctx, env)
+		}
+	}
+}
+
+func (d *Daemon) sendEnvelope(ctx context.Context, typ c.MsgType, payload any) error {
+	env, err := c.NewEnvelope(typ, payload)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	sess := d.conn
+	d.mu.Unlock()
+	if sess == nil {
+		return c.Errorf(c.CodeUnavailable, "daemon offline")
+	}
+	return sess.enqueue(ctx, env)
+}
+
+func (d *Daemon) sendEnvelopeWithID(ctx context.Context, typ c.MsgType, payload any, replyTo c.MessageID) (c.MessageID, error) {
+	env, err := c.NewEnvelope(typ, payload)
+	if err != nil {
+		return "", err
+	}
+	env.ReplyTo = replyTo
+	d.mu.Lock()
+	sess := d.conn
+	d.mu.Unlock()
+	if sess == nil {
+		return "", c.Errorf(c.CodeUnavailable, "daemon offline")
+	}
+	return env.ID, sess.enqueue(ctx, env)
+}
+
+func (d *Daemon) setConn(s *wsSession) {
+	d.mu.Lock()
+	d.conn = s
+	d.mu.Unlock()
+}
+
+func (d *Daemon) clearConn(s *wsSession) {
+	d.mu.Lock()
+	if d.conn == s {
+		d.conn = nil
+	}
+	d.mu.Unlock()
+}
+
+func (d *Daemon) capabilities() []string {
+	caps := []string{"os:" + runtime.GOOS, "provider:" + d.prov.Name()}
+	for _, capName := range d.cfg.ExtraCaps {
+		if t := strings.TrimSpace(capName); t != "" && !slices.Contains(caps, t) {
+			caps = append(caps, t)
+		}
+	}
+	return caps
+}
+
+func jitteredBackoff(base time.Duration) time.Duration {
+	if base <= 0 {
+		return time.Second
+	}
+	half := base / 2
+	if half <= 0 {
+		return base
+	}
+	return half + time.Duration(rand.Int64N(int64(base)))
+}
+
+func asContractErr(err error) *c.Error {
+	if err == nil {
+		return nil
+	}
+	var ce *c.Error
+	if errors.As(err, &ce) {
+		return ce
+	}
+	return c.Errorf(c.CodeInternal, "%v", err)
+}

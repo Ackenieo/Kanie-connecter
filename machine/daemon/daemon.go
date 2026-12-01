@@ -9,26 +9,108 @@ package daemon
 
 import (
 	"context"
+	"net/http"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/provider"
 )
 
 // Config configures a machine daemon instance.
 type Config struct {
-	CloudURL  string
-	Token     string
-	WorkDir   string
-	Provider  string // default "claude"
-	MaxTasks  int
-	ExtraCaps []string
+	CloudURL          string
+	Token             string
+	WorkDir           string
+	Provider          string // default "claude"
+	MaxTasks          int
+	ExtraCaps         []string
+	AgentVersion      string
+	MachineID         c.MachineID
+	Clock             c.Clock
+	ProviderImpl      provider.Provider
+	ProviderBin       string
+	HTTPClient        *http.Client
+	ReconnectBase     time.Duration
+	ReconnectMax      time.Duration
+	HeartbeatInterval time.Duration
+	MCPBinaryPath     string
 }
 
 // Daemon owns the control loop and local MCP server for one machine.
 type Daemon struct {
-	cfg Config
-	ws  c.Workspace
+	cfg    Config
+	ws     c.Workspace
+	prov   provider.Provider
+	clock  c.Clock
+	mcpBin string
+
+	mu             sync.Mutex
+	tasks          map[c.TaskID]*activeTask
+	agents         map[string]*subAgent
+	pendingCalls   map[c.ToolCallID]chan c.CallResponse
+	pendingMesh    map[c.MessageID]chan c.MeshResponse
+	pendingConfirm map[c.ConfirmID]chan c.ConfirmResult
+	cachedProjs    map[c.ProjectID]bool
+	conn           *wsSession
+	mcpBaseURL     string
+	killed         bool
+
+	wg sync.WaitGroup
 }
 
+type activeTask struct {
+	task     c.Task
+	epoch    int64
+	holder   c.MachineID
+	wsHandle c.WorkspaceHandle
+	cancel   context.CancelFunc
+	done     chan struct{}
+	seq      atomic.Int64
+
+	mu      sync.Mutex
+	head    c.ChangesetID
+	session provider.Session
+}
+
+func (at *activeTask) nextSeq() int64 { return at.seq.Add(1) }
+
+func (at *activeTask) getHead() c.ChangesetID {
+	at.mu.Lock()
+	defer at.mu.Unlock()
+	return at.head
+}
+
+func (at *activeTask) setHead(id c.ChangesetID) {
+	at.mu.Lock()
+	at.head = id
+	at.mu.Unlock()
+}
+
+func (at *activeTask) setSession(s provider.Session) {
+	at.mu.Lock()
+	at.session = s
+	at.mu.Unlock()
+}
+
+func (at *activeTask) getSession() provider.Session {
+	at.mu.Lock()
+	defer at.mu.Unlock()
+	return at.session
+}
+
+type subAgent struct {
+	mu       sync.Mutex
+	info     c.AgentSession
+	session  provider.Session
+	wsHandle c.WorkspaceHandle
+	cancel   context.CancelFunc
+	done     chan struct{}
+}
+
+// New constructs a Daemon with sane defaults for optional config fields.
 func New(cfg Config, ws c.Workspace) *Daemon {
 	if cfg.Provider == "" {
 		cfg.Provider = "claude"
@@ -36,18 +118,57 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 	if cfg.MaxTasks <= 0 {
 		cfg.MaxTasks = 2
 	}
-	return &Daemon{cfg: cfg, ws: ws}
+	if cfg.AgentVersion == "" {
+		cfg.AgentVersion = "0.1.0"
+	}
+	if cfg.ReconnectBase <= 0 {
+		cfg.ReconnectBase = time.Second
+	}
+	if cfg.ReconnectMax <= 0 {
+		cfg.ReconnectMax = 30 * time.Second
+	}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = c.SystemClock{}
+	}
+	prov := cfg.ProviderImpl
+	if prov == nil {
+		prov = resolveProvider(cfg.Provider, cfg.ProviderBin)
+	}
+	mcpBin := cfg.MCPBinaryPath
+	if mcpBin == "" {
+		if exe, err := os.Executable(); err == nil {
+			mcpBin = exe
+		}
+	}
+	return &Daemon{
+		cfg:            cfg,
+		ws:             ws,
+		prov:           prov,
+		clock:          clk,
+		mcpBin:         mcpBin,
+		tasks:          make(map[c.TaskID]*activeTask),
+		agents:         make(map[string]*subAgent),
+		pendingCalls:   make(map[c.ToolCallID]chan c.CallResponse),
+		pendingMesh:    make(map[c.MessageID]chan c.MeshResponse),
+		pendingConfirm: make(map[c.ConfirmID]chan c.ConfirmResult),
+		cachedProjs:    make(map[c.ProjectID]bool),
+	}
+}
+
+func resolveProvider(name, bin string) provider.Provider {
+	switch name {
+	case "codex":
+		return provider.NewCodex(bin)
+	case "script":
+		return provider.NewScript()
+	default:
+		return provider.NewClaude(bin)
+	}
 }
 
 // ToolSpecs returns the normative MCP tool surface exposed to the local
 // authority agent.
 func (d *Daemon) ToolSpecs() []c.ToolSpec {
 	return c.ToolSpecs
-}
-
-// Run connects to meshd and processes offers, heartbeats, and remote calls
-// until ctx is cancelled. P1 Daemon Agent fills in the WebSocket + MCP loop.
-func (d *Daemon) Run(ctx context.Context) error {
-	<-ctx.Done()
-	return nil
 }
