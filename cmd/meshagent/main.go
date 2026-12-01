@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -46,9 +47,21 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Wave 2 swaps in wsclient.NewGit when !*inmemory once agent/workspace merges.
-	_ = derivedVCS
-	ws := wsclient.NewInMemory(c.SystemClock{})
+	var ws c.Workspace
+	if *inMemory || derivedVCS == "" {
+		ws = wsclient.NewInMemory(c.SystemClock{})
+	} else {
+		var err error
+		ws, err = wsclient.NewGit(wsclient.Config{
+			RemoteBaseURL: derivedVCS,
+			Token:         *token,
+			CacheDir:      filepath.Join(*workDir, "cache"),
+			WorktreesDir:  filepath.Join(*workDir, "worktrees"),
+		}, c.SystemClock{})
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	d := daemon.New(daemon.Config{
 		CloudURL:  *cloudURL,
