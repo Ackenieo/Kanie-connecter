@@ -1,7 +1,7 @@
 # P1 多 Agent 并行开发任务书（`/teamwork` 专用）
 
 > **全局铁律（所有 Worker 必读）**
-> 1. 你的工作区应使用独立 Git Worktree（`/teamwork` 中 `workspace: "share"`），分支命名为 `agent/<role>`，动工前必读根目录 `AGENT.md` 与 `Design.md`。
+> 1. 你的工作区应使用独立 Git Worktree（`/teamwork` 中 `workspace: "share"`），分支命名为 `agent/<role>`，动工前必读根目录 `AGENTS.md` 与 `Design.md`。
 > 2. **严禁修改 `contracts/` 或他人负责的目录**。若发现契约缺陷，在 `docs/rfc/` 提交提案并通知协调者。
 > 3. 其他尚未完成的模块一律通过 `github.com/machine-mesh/mesh/contracts/fakes` 对接，严格遵守 `Design.md` 单向依赖与编码风格。
 > 4. 交付前必须通过 `go vet ./...`、`go test ./...` 以及对应模块的 `contracts/contracttest` 一致性测试套件。
