@@ -1,6 +1,7 @@
 bin/
 dist/
 data/
+.gocache/
 *.exe
 *.test
 *.out
