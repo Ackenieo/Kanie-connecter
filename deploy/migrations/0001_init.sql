@@ -99,10 +99,19 @@ CREATE TABLE memories (
     source_changeset TEXT NOT NULL DEFAULT '',
     created_by       TEXT NOT NULL REFERENCES users(id),
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    tsv              TSVECTOR GENERATED ALWAYS AS (
-        to_tsvector('simple', text_body || ' ' || array_to_string(tags, ' '))
-    ) STORED
+    tsv              TSVECTOR NOT NULL DEFAULT ''::tsvector
 );
+
+CREATE OR REPLACE FUNCTION memories_tsv_update() RETURNS TRIGGER AS $$
+BEGIN
+    NEW.tsv := to_tsvector('simple', coalesce(NEW.text_body, '') || ' ' || coalesce(array_to_string(NEW.tags, ' '), ''));
+    RETURN NEW;
+END
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_memories_tsv
+    BEFORE INSERT OR UPDATE OF text_body, tags ON memories
+    FOR EACH ROW EXECUTE FUNCTION memories_tsv_update();
 
 CREATE INDEX idx_memories_scope ON memories (scope_kind, scope_ref, created_at DESC);
 CREATE INDEX idx_memories_tsv   ON memories USING GIN (tsv);

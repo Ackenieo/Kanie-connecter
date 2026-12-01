@@ -12,12 +12,26 @@ jobs:
     name: Format, Vet, Test & Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: mesh
+          POSTGRES_PASSWORD: mesh
+          POSTGRES_DB: mesh
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U mesh -d mesh"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version: "1.26"
           cache: true
 
       - name: Check formatting (gofmt)
@@ -29,7 +43,14 @@ jobs:
             exit 1
           fi
 
+      - name: Apply test DB migrations
+        run: |
+          PGPASSWORD=mesh psql -h 127.0.0.1 -U mesh -d mesh -v ON_ERROR_STOP=1 -f deploy/migrations/0001_init.sql
+          PGPASSWORD=mesh psql -h 127.0.0.1 -U mesh -d mesh -v ON_ERROR_STOP=1 -f deploy/migrations/0002_mvp.sql
+
       - name: Static analysis & race-enabled tests
+        env:
+          TEST_DATABASE_URL: postgres://mesh:mesh@127.0.0.1:5432/mesh?sslmode=disable
         run: |
           go vet ./...
           go test -race ./...
@@ -94,6 +115,7 @@ jobs:
           SSH_USER: ${{ secrets.SSH_USER || vars.SSH_USER }}
           SSH_PORT: ${{ secrets.SSH_PORT || vars.SSH_PORT }}
           POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          MESH_ADMIN_TOKEN: ${{ secrets.MESH_ADMIN_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         run: |
           set +x
@@ -118,6 +140,9 @@ jobs:
             if [ -n "$POSTGRES_PASSWORD" ]; then
               printf 'POSTGRES_PASSWORD=%s\n' "$POSTGRES_PASSWORD"
             fi
+            if [ -n "$MESH_ADMIN_TOKEN" ]; then
+              printf 'MESH_ADMIN_TOKEN=%s\n' "$MESH_ADMIN_TOKEN"
+            fi
             if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
               printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TELEGRAM_BOT_TOKEN"
             fi
@@ -138,6 +163,14 @@ jobs:
               printf 'POSTGRES_PASSWORD=%s\n' "$EXISTING_PG_PASS" >> .env.incoming
             else
               printf 'POSTGRES_PASSWORD=%s\n' "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> .env.incoming
+            fi
+          fi
+          EXISTING_ADMIN_TOK="$(grep '^MESH_ADMIN_TOKEN=' .env | head -n1 | cut -d= -f2- || true)"
+          if ! grep -q '^MESH_ADMIN_TOKEN=' .env.incoming 2>/dev/null; then
+            if [ -n "$EXISTING_ADMIN_TOK" ]; then
+              printf 'MESH_ADMIN_TOKEN=%s\n' "$EXISTING_ADMIN_TOK" >> .env.incoming
+            else
+              printf 'MESH_ADMIN_TOKEN=%s\n' "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> .env.incoming
             fi
           fi
           mv -f .env.incoming .env
