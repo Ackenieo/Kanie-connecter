@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "compact|resume|startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .agents/hooks/state_reminder.mjs"
+          }
+        ]
+      }
+    ]
+  }
+}

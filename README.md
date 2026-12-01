@@ -49,7 +49,7 @@ go build -o bin/meshctl.exe ./cmd/meshctl
 
 - [Agent 协作与提交规范（AGENTS.md）](AGENTS.md)
 - [整体架构与编码风格设计规范（Design.md）](Design.md)
-- [系统架构与 2C2G 预算](docs/architecture.md)
+- [目录与文件功能索引（Architecture.md）](Architecture.md)
 - [ADR 0001：云端 Broker 单向出站拓扑](docs/adr/0001-broker-topology.md)
 - [ADR 0002：类 Scion 工作区抽象与 v1 Git 后端](docs/adr/0002-workspace-scion-abstraction.md)
 - [ADR 0003：`outcome_unknown` 与 Fencing Epoch 租约](docs/adr/0003-outcome-unknown-and-fencing.md)
