@@ -9,16 +9,71 @@
 package cli
 
 import (
+	"context"
+	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"os"
+
+	c "github.com/machine-mesh/mesh/contracts"
 )
+
+type globalOpts struct {
+	server  string
+	token   string
+	jsonOut bool
+}
 
 // Run executes meshctl with args and writes output to out.
 func Run(args []string, out io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(out, "meshctl — Machine Mesh admin & task CLI")
-		fmt.Fprintln(out, "Usage: meshctl <user|machine|task|milestone> <subcommand> [flags]")
+	return RunWithClient(context.Background(), args, out, nil)
+}
+
+// RunWithClient executes meshctl using an optional custom http.Client.
+func RunWithClient(ctx context.Context, args []string, out io.Writer, httpClient *http.Client) error {
+	opts := globalOpts{
+		server: envOr("MESH_SERVER", "http://127.0.0.1:8080"),
+		token:  os.Getenv("MESH_ADMIN_TOKEN"),
+	}
+	fs := flag.NewFlagSet("meshctl", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&opts.server, "server", opts.server, "meshd base URL")
+	fs.StringVar(&opts.token, "token", opts.token, "admin bearer token")
+	fs.BoolVar(&opts.jsonOut, "json", false, "emit JSON output")
+	if err := fs.Parse(args); err != nil {
+		return c.Errorf(c.CodeInvalidArgument, "%v", err)
+	}
+	rest := fs.Args()
+	if len(rest) == 0 || rest[0] == "-h" || rest[0] == "--help" || rest[0] == "help" {
+		printHelp(out)
 		return nil
 	}
-	return fmt.Errorf("subcommand %q not implemented yet (P1: cli package)", args[0])
+
+	cl := NewClient(opts.server, opts.token, httpClient)
+	group, subArgs := rest[0], rest[1:]
+	switch group {
+	case "user":
+		return runUser(ctx, cl, &opts, subArgs, out)
+	case "machine":
+		return runMachine(ctx, cl, &opts, subArgs, out)
+	case "task":
+		return runTask(ctx, cl, &opts, subArgs, out)
+	case "milestone":
+		return runMilestone(ctx, cl, &opts, subArgs, out)
+	default:
+		return c.Errorf(c.CodeInvalidArgument, "unknown command %q", group)
+	}
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func printHelp(out io.Writer) {
+	fmt.Fprintln(out, "meshctl — Machine Mesh admin & task CLI")
+	fmt.Fprintln(out, "Usage: meshctl [--server URL] [--token TOK] [--json] <user|machine|task|milestone> <subcommand> [flags]")
 }
