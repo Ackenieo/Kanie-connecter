@@ -1,0 +1,185 @@
+package fakes
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"sync"
+
+	c "github.com/machine-mesh/mesh/contracts"
+)
+
+// Directory is an in-memory contracts.Directory + contracts.DirectoryAdmin.
+type Directory struct {
+	mu       sync.Mutex
+	users    map[c.UserID]c.User
+	machines map[c.MachineID]c.Machine
+	tokens   map[string]c.MachineID
+	im       map[c.IMIdentity]c.UserID
+	codes    map[string]c.UserID
+	peers    []c.PeerRule
+}
+
+var (
+	_ c.Directory      = (*Directory)(nil)
+	_ c.DirectoryAdmin = (*Directory)(nil)
+)
+
+func NewDirectory() *Directory {
+	return &Directory{
+		users:    map[c.UserID]c.User{},
+		machines: map[c.MachineID]c.Machine{},
+		tokens:   map[string]c.MachineID{},
+		im:       map[c.IMIdentity]c.UserID{},
+		codes:    map[string]c.UserID{},
+	}
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (d *Directory) User(_ context.Context, id c.UserID) (c.User, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	u, ok := d.users[id]
+	if !ok {
+		return c.User{}, c.Errorf(c.CodeNotFound, "user %s", id)
+	}
+	return u, nil
+}
+
+func (d *Directory) Machine(_ context.Context, id c.MachineID) (c.Machine, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	m, ok := d.machines[id]
+	if !ok {
+		return c.Machine{}, c.Errorf(c.CodeNotFound, "machine %s", id)
+	}
+	return m, nil
+}
+
+func (d *Directory) Machines(context.Context) ([]c.Machine, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]c.Machine, 0, len(d.machines))
+	for _, m := range d.machines {
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+func (d *Directory) PeerRules(context.Context) ([]c.PeerRule, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]c.PeerRule(nil), d.peers...), nil
+}
+
+func (d *Directory) ResolveIM(_ context.Context, who c.IMIdentity) (c.User, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	id, ok := d.im[who]
+	if !ok {
+		return c.User{}, c.Errorf(c.CodeUnauthenticated, "IM identity not bound; use /bind <code>")
+	}
+	return d.users[id], nil
+}
+
+func (d *Directory) AuthenticateMachine(_ context.Context, token string) (c.Machine, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	id, ok := d.tokens[token]
+	if !ok || d.machines[id].Revoked {
+		return c.Machine{}, c.Errorf(c.CodeUnauthenticated, "invalid machine token")
+	}
+	return d.machines[id], nil
+}
+
+func (d *Directory) CreateUser(_ context.Context, name string, role c.Role) (c.User, error) {
+	if name == "" {
+		return c.User{}, c.Errorf(c.CodeInvalidArgument, "name required")
+	}
+	switch role {
+	case c.RoleAdmin, c.RoleMember, c.RoleViewer:
+	default:
+		return c.User{}, c.Errorf(c.CodeInvalidArgument, "bad role %q", role)
+	}
+	u := c.User{ID: c.NewUserID(), Name: name, Role: role}
+	d.mu.Lock()
+	d.users[u.ID] = u
+	d.mu.Unlock()
+	return u, nil
+}
+
+func (d *Directory) CreateBindCode(_ context.Context, user c.UserID) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.users[user]; !ok {
+		return "", c.Errorf(c.CodeNotFound, "user %s", user)
+	}
+	code := randHex(4)
+	d.codes[code] = user
+	return code, nil
+}
+
+func (d *Directory) BindIM(_ context.Context, code string, who c.IMIdentity) (c.User, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	id, ok := d.codes[code]
+	if !ok {
+		return c.User{}, c.Errorf(c.CodeNotFound, "invalid or used bind code")
+	}
+	delete(d.codes, code) // single use
+	d.im[who] = id
+	return d.users[id], nil
+}
+
+func (d *Directory) RegisterMachine(_ context.Context, name string, owner c.UserID) (c.Machine, string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.users[owner]; !ok {
+		return c.Machine{}, "", c.Errorf(c.CodeNotFound, "owner %s", owner)
+	}
+	m := c.Machine{ID: c.NewMachineID(), Name: name, Owner: owner, Tools: append([]string(nil), c.LocalTools...)}
+	token := "mt_" + randHex(24)
+	d.machines[m.ID] = m
+	d.tokens[token] = m.ID
+	return m, token, nil
+}
+
+func (d *Directory) UpdateMachine(_ context.Context, m c.Machine) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.machines[m.ID]; !ok {
+		return c.Errorf(c.CodeNotFound, "machine %s", m.ID)
+	}
+	d.machines[m.ID] = m
+	return nil
+}
+
+func (d *Directory) SetPeerRule(_ context.Context, r c.PeerRule) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i, p := range d.peers {
+		if p.From == r.From && p.To == r.To {
+			d.peers[i] = r
+			return nil
+		}
+	}
+	d.peers = append(d.peers, r)
+	return nil
+}
+
+func (d *Directory) RevokeMachine(_ context.Context, id c.MachineID) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	m, ok := d.machines[id]
+	if !ok {
+		return c.Errorf(c.CodeNotFound, "machine %s", id)
+	}
+	m.Revoked = true
+	d.machines[id] = m
+	return nil
+}

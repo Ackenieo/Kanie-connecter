@@ -1,0 +1,47 @@
+# Production stack sized for a single 2 vCPU / 2 GiB RAM US Linux server
+# Budget: Postgres <= 450m, meshd + 3 concurrent git packs <= 900m, OS + page cache ~650m
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    mem_limit: 450m
+    cpus: 0.8
+    environment:
+      POSTGRES_USER: mesh
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: mesh
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-2c2g.conf:/etc/postgresql/postgresql.conf:ro
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mesh -d mesh"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  meshd:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 950m
+    cpus: 1.2
+    environment:
+      GOMEMLIMIT: 300MiB
+      DATABASE_URL: postgres://mesh:${POSTGRES_PASSWORD}@postgres:5432/mesh?sslmode=disable
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?set TELEGRAM_BOT_TOKEN}
+    ports:
+      - "8080:8080"
+    volumes:
+      - gitrepos:/var/lib/mesh/repos
+    command: ["-addr", ":8080", "-repos", "/var/lib/mesh/repos", "-max-git-packs", "3"]
+
+volumes:
+  pgdata:
+  gitrepos:

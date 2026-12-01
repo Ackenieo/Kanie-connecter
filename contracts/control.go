@@ -1,0 +1,219 @@
+package contracts
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Control channel: one WebSocket per machine, opened outbound by the daemon:
+//
+//	GET /v1/machine/connect   Authorization: Bearer <machine token>
+//
+// Frames are JSON Envelopes. Requests carry ID; replies set ReplyTo. Any
+// frame may be lost on disconnect; all state-changing messages are
+// idempotent (keyed by task+epoch+seq, call ID, or confirm ID).
+//
+// Workspace data does NOT travel here: git smart-HTTP under /git/ with the
+// same machine token.
+
+const ProtocolVersion = 1
+
+type MsgType string
+
+const (
+	// machine -> cloud
+	MsgHello          MsgType = "hello"
+	MsgHeartbeat      MsgType = "heartbeat"
+	MsgTaskClaim      MsgType = "task.claim"
+	MsgTaskStart      MsgType = "task.start"
+	MsgTaskEvent      MsgType = "task.event"
+	MsgTaskResult     MsgType = "task.result"
+	MsgCallRequest    MsgType = "call.request"    // agent's mesh_machine_call
+	MsgCallReply      MsgType = "call.reply"      // answer to call.invoke
+	MsgMeshRequest    MsgType = "mesh.request"    // other mesh_* tools
+	MsgConfirmRequest MsgType = "confirm.request" // tier-2 action needs approval
+
+	// cloud -> machine
+	MsgWelcome       MsgType = "welcome"
+	MsgHeartbeatAck  MsgType = "heartbeat.ack"
+	MsgTaskOffer     MsgType = "task.offer"
+	MsgTaskClaimed   MsgType = "task.claimed" // reply to task.claim
+	MsgTaskCancel    MsgType = "task.cancel"
+	MsgCallInvoke    MsgType = "call.invoke"   // run a local tool for a peer
+	MsgCallResponse  MsgType = "call.response" // reply to call.request
+	MsgMeshResponse  MsgType = "mesh.response"
+	MsgConfirmResult MsgType = "confirm.result"
+	MsgKill          MsgType = "kill" // revoked: cancel everything and exit
+	MsgError         MsgType = "error"
+)
+
+// Envelope wraps every frame.
+type Envelope struct {
+	V       int             `json:"v"`
+	ID      MessageID       `json:"id"`
+	ReplyTo MessageID       `json:"reply_to,omitempty"`
+	Type    MsgType         `json:"type"`
+	At      time.Time       `json:"at"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+// NewEnvelope marshals payload into an envelope with a fresh ID.
+func NewEnvelope(t MsgType, payload any) (Envelope, error) {
+	var p json.RawMessage
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return Envelope{}, err
+		}
+		p = b
+	}
+	return Envelope{V: ProtocolVersion, ID: NewMessageID(), Type: t, At: time.Now().UTC(), Payload: p}, nil
+}
+
+// Decode unmarshals the payload into v.
+func (e Envelope) Decode(v any) error { return json.Unmarshal(e.Payload, v) }
+
+// ---- machine -> cloud
+
+type Hello struct {
+	Machine      MachineID `json:"machine"`
+	AgentVersion string    `json:"agent_version"`
+	OS           string    `json:"os"`
+	Capabilities []string  `json:"capabilities"`
+	Tools        []string  `json:"tools"`
+	Providers    []string  `json:"providers"` // installed agent CLIs
+	MaxTasks     int       `json:"max_tasks"`
+	// CachedProjects lets the scheduler prefer warm machines (affinity).
+	CachedProjects []ProjectID `json:"cached_projects,omitempty"`
+	// Running lists tasks still alive locally after a reconnect.
+	Running []RunningTask `json:"running,omitempty"`
+}
+
+type RunningTask struct {
+	Task  TaskID `json:"task"`
+	Epoch int64  `json:"epoch"`
+}
+
+type Heartbeat struct {
+	Running []RunningTask `json:"running"`
+	Load    float64       `json:"load"` // 0..1
+}
+
+type TaskClaim struct {
+	Task TaskID `json:"task"`
+}
+
+type TaskStart struct {
+	Task  TaskID `json:"task"`
+	Epoch int64  `json:"epoch"`
+}
+
+type TaskResultMsg struct {
+	Task   TaskID     `json:"task"`
+	Epoch  int64      `json:"epoch"`
+	State  TaskState  `json:"state"` // succeeded | failed | cancelled
+	Result TaskResult `json:"result"`
+}
+
+type CallRequest struct {
+	Call      ToolCallID      `json:"call"`
+	Task      TaskID          `json:"task"` // calling task; carries OnBehalfOf
+	Epoch     int64           `json:"epoch"`
+	Target    MachineID       `json:"target"`
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+	Deadline  time.Time       `json:"deadline"`
+}
+
+type CallReply struct {
+	Call   ToolCallID  `json:"call"`
+	Result *ToolResult `json:"result,omitempty"`
+	Error  *Error      `json:"error,omitempty"`
+}
+
+type MeshRequest struct {
+	Task      TaskID          `json:"task"`
+	Epoch     int64           `json:"epoch"`
+	Tool      string          `json:"tool"` // one of the mesh_* tools except machine_call
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+type ConfirmRequest struct {
+	Confirm ConfirmID `json:"confirm"`
+	Task    TaskID    `json:"task"`
+	Epoch   int64     `json:"epoch"`
+	Tool    string    `json:"tool"`
+	Summary string    `json:"summary"` // shown to the human verbatim
+	Details string    `json:"details,omitempty"`
+}
+
+// ---- cloud -> machine
+
+type Welcome struct {
+	Session          string      `json:"session"`
+	ServerTime       time.Time   `json:"server_time"`
+	HeartbeatSeconds int         `json:"heartbeat_seconds"`
+	LeaseSeconds     int         `json:"lease_seconds"`
+	PendingOffers    []TaskOffer `json:"pending_offers,omitempty"`
+	// Abandon lists Running tasks from Hello whose lease is gone: stop them.
+	Abandon []TaskID `json:"abandon,omitempty"`
+}
+
+type HeartbeatAck struct {
+	Leases  map[TaskID]time.Time `json:"leases"`            // renewed expiries
+	Abandon []TaskID             `json:"abandon,omitempty"` // lease lost: stop now
+}
+
+// TaskOffer is a wake-up: the machine must still claim.
+type TaskOffer struct {
+	Task    TaskID    `json:"task"`
+	Project ProjectID `json:"project"`
+	Summary string    `json:"summary"`
+}
+
+// TaskClaimed is the reply to TaskClaim. Granted=false means someone else won.
+type TaskClaimed struct {
+	Granted bool   `json:"granted"`
+	Task    *Task  `json:"task,omitempty"`
+	Lease   *Lease `json:"lease,omitempty"`
+	Brief   *Brief `json:"brief,omitempty"` // compiled memory for this task
+}
+
+type TaskCancel struct {
+	Task   TaskID `json:"task"`
+	Reason string `json:"reason"`
+}
+
+// CallInvoke asks the target machine to run a local tool. Hop is always 1:
+// the invoked tool may not itself call mesh tools (AuthorizeCall enforces).
+type CallInvoke struct {
+	Call       ToolCallID      `json:"call"`
+	Caller     MachineID       `json:"caller"`
+	OnBehalfOf UserID          `json:"on_behalf_of"`
+	Task       TaskID          `json:"task"`
+	Tool       string          `json:"tool"`
+	Arguments  json.RawMessage `json:"arguments"`
+	Deadline   time.Time       `json:"deadline"`
+	Hop        int             `json:"hop"`
+}
+
+type CallResponse = CallReply
+
+type MeshResponse struct {
+	Result *ToolResult `json:"result,omitempty"`
+	Error  *Error      `json:"error,omitempty"`
+}
+
+type ConfirmResult struct {
+	Confirm  ConfirmID `json:"confirm"`
+	Approved bool      `json:"approved"`
+	By       UserID    `json:"by,omitempty"`
+	// Grant is an opaque short-lived credential reference for the approved
+	// action (e.g. permission to promote). Empty when not approved.
+	Grant     string    `json:"grant,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+}
+
+type Kill struct {
+	Reason string `json:"reason"`
+}

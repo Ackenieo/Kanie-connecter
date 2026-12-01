@@ -1,0 +1,219 @@
+package contracts
+
+import "encoding/json"
+
+// Tool names exposed to the authority agent (Claude Code) by the daemon's
+// local MCP server. Names follow ^[a-z0-9_]{1,64}$ for client compatibility.
+//
+// Local tools run on the machine itself and may also be invoked remotely via
+// mesh_machine_call (subject to AuthorizeCall). Mesh tools are proxied to the
+// cloud and are never remotely invocable.
+const (
+	// Local: console & agent CLI management (Multica-like).
+	ToolConsoleExec = "console_exec"
+	ToolAgentSpawn  = "agent_spawn"
+	ToolAgentList   = "agent_list"
+	ToolAgentStatus = "agent_status"
+	ToolAgentCancel = "agent_cancel"
+
+	// Local: workspace.
+	ToolWorkspaceSnapshot = "workspace_snapshot"
+	ToolWorkspaceRestore  = "workspace_restore"
+	ToolWorkspaceDiff     = "workspace_diff"
+
+	// Mesh (cloud-proxied).
+	ToolMachineList = "mesh_machine_list"
+	ToolMachineCall = "mesh_machine_call"
+	ToolDelegate    = "mesh_delegate"
+	ToolTaskStatus  = "mesh_task_status"
+	ToolMilestone   = "mesh_milestone_tag"
+	ToolPromote     = "mesh_promote" // tier 2
+	ToolMemoryWrite = "mesh_memory_write"
+)
+
+// ToolTiers is normative. Note console_exec is tier 1: without a sandbox we
+// cannot classify shell commands, so tier 2 is enforced by withholding
+// credentials, not by inspecting commands (docs/adr/0004).
+var ToolTiers = map[string]Tier{
+	ToolConsoleExec:       Tier1WorkspaceWrite,
+	ToolAgentSpawn:        Tier1WorkspaceWrite,
+	ToolAgentList:         Tier0ReadOnly,
+	ToolAgentStatus:       Tier0ReadOnly,
+	ToolAgentCancel:       Tier1WorkspaceWrite,
+	ToolWorkspaceSnapshot: Tier1WorkspaceWrite,
+	ToolWorkspaceRestore:  Tier1WorkspaceWrite,
+	ToolWorkspaceDiff:     Tier0ReadOnly,
+	ToolMachineList:       Tier0ReadOnly,
+	ToolMachineCall:       Tier1WorkspaceWrite, // effective tier = tier of the remote tool
+	ToolDelegate:          Tier1WorkspaceWrite,
+	ToolTaskStatus:        Tier0ReadOnly,
+	ToolMilestone:         Tier1WorkspaceWrite,
+	ToolPromote:           Tier2External,
+	ToolMemoryWrite:       Tier1WorkspaceWrite,
+}
+
+// LocalTools are invocable remotely through mesh_machine_call.
+var LocalTools = []string{
+	ToolConsoleExec, ToolAgentSpawn, ToolAgentList, ToolAgentStatus, ToolAgentCancel,
+	ToolWorkspaceSnapshot, ToolWorkspaceRestore, ToolWorkspaceDiff,
+}
+
+// ---- Arguments and results. JSON tags must match ToolSpecs schemas (tested).
+
+type ConsoleExecArgs struct {
+	Command  string            `json:"command"`
+	Cwd      string            `json:"cwd,omitempty"`
+	TimeoutS int               `json:"timeout_s,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+}
+
+type ConsoleExecResult struct {
+	ExitCode  int    `json:"exit_code"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	Truncated bool   `json:"truncated"`
+}
+
+type AgentSpawnArgs struct {
+	Provider      string      `json:"provider"` // "claude" | "codex"
+	Prompt        string      `json:"prompt"`
+	Project       ProjectID   `json:"project,omitempty"`
+	BaseChangeset ChangesetID `json:"base_changeset,omitempty"`
+}
+
+type AgentSession struct {
+	SessionID string      `json:"session_id"`
+	Provider  string      `json:"provider"`
+	State     string      `json:"state"` // running | exited | cancelled
+	Workspace WorkspaceID `json:"workspace,omitempty"`
+	Head      ChangesetID `json:"head,omitempty"`
+	ExitCode  *int        `json:"exit_code,omitempty"`
+}
+
+type AgentRefArgs struct {
+	SessionID string `json:"session_id"`
+}
+
+type WorkspaceSnapshotArgs struct {
+	Reason string `json:"reason"`
+}
+
+type WorkspaceRestoreArgs struct {
+	Changeset ChangesetID `json:"changeset"`
+}
+
+type WorkspaceDiffArgs struct {
+	From ChangesetID `json:"from"`
+	To   ChangesetID `json:"to,omitempty"` // empty = working tree
+}
+
+type MachineListArgs struct {
+	Capability string `json:"capability,omitempty"`
+	OnlineOnly bool   `json:"online_only,omitempty"`
+}
+
+type MachineInfo struct {
+	ID           MachineID `json:"id"`
+	Name         string    `json:"name"`
+	Owner        UserID    `json:"owner"`
+	Online       bool      `json:"online"`
+	Capabilities []string  `json:"capabilities"`
+	Tools        []string  `json:"tools"` // only tools the caller may invoke
+	RunningTasks int       `json:"running_tasks"`
+}
+
+type MachineCallArgs struct {
+	Machine   MachineID       `json:"machine"`
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+	TimeoutS  int             `json:"timeout_s,omitempty"`
+}
+
+type DelegateArgs struct {
+	Prompt        string      `json:"prompt"`
+	Machine       MachineID   `json:"machine,omitempty"`
+	RequiredCaps  []string    `json:"required_caps,omitempty"`
+	BaseChangeset ChangesetID `json:"base_changeset"`
+}
+
+type TaskStatusArgs struct {
+	Task  TaskID `json:"task"`
+	WaitS int    `json:"wait_s,omitempty"` // long-poll up to this many seconds for a terminal state
+}
+
+type MilestoneArgs struct {
+	Changeset ChangesetID `json:"changeset"`
+	Name      string      `json:"name"`
+}
+
+type PromoteArgs struct {
+	Changeset ChangesetID `json:"changeset"`
+	Target    string      `json:"target"` // e.g. "main"
+}
+
+type MemoryWriteArgs struct {
+	Scope MemoryScopeKind `json:"scope"`
+	Text  string          `json:"text"`
+	Tags  []string        `json:"tags,omitempty"`
+}
+
+// ToolResult mirrors MCP CallToolResult (text content only in v1).
+type ToolResult struct {
+	Content []ToolContent `json:"content"`
+	IsError bool          `json:"isError,omitempty"`
+}
+
+type ToolContent struct {
+	Type string `json:"type"` // "text"
+	Text string `json:"text"`
+}
+
+// ToolSpec is what the daemon returns from MCP tools/list.
+type ToolSpec struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+	// Args is a zero value of the argument struct (used by schema tests).
+	Args any `json:"-"`
+}
+
+// ToolSpecs is the normative MCP tool surface.
+var ToolSpecs = []ToolSpec{
+	{ToolConsoleExec, "Run a shell command on this machine as the agent OS user. No sandbox; output truncated.",
+		raw(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":3600},"env":{"type":"object","additionalProperties":{"type":"string"}}}}`),
+		ConsoleExecArgs{}},
+	{ToolAgentSpawn, "Start a coding agent CLI session (claude/codex) in a fresh workspace.",
+		raw(`{"type":"object","required":["provider","prompt"],"properties":{"provider":{"type":"string","enum":["claude","codex"]},"prompt":{"type":"string"},"project":{"type":"string"},"base_changeset":{"type":"string"}}}`),
+		AgentSpawnArgs{}},
+	{ToolAgentList, "List agent CLI sessions on this machine.",
+		raw(`{"type":"object","properties":{}}`), struct{}{}},
+	{ToolAgentStatus, "Get one agent CLI session.",
+		raw(`{"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"}}}`), AgentRefArgs{}},
+	{ToolAgentCancel, "Cancel an agent CLI session and confirm its process tree is gone.",
+		raw(`{"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"}}}`), AgentRefArgs{}},
+	{ToolWorkspaceSnapshot, "Record the current workspace as a changeset. Automatic after writes; call explicitly before risky steps.",
+		raw(`{"type":"object","required":["reason"],"properties":{"reason":{"type":"string"}}}`), WorkspaceSnapshotArgs{}},
+	{ToolWorkspaceRestore, "Reset the workspace to a changeset (a snapshot of the current state is taken first).",
+		raw(`{"type":"object","required":["changeset"],"properties":{"changeset":{"type":"string"}}}`), WorkspaceRestoreArgs{}},
+	{ToolWorkspaceDiff, "Diff two changesets, or a changeset against the working tree.",
+		raw(`{"type":"object","required":["from"],"properties":{"from":{"type":"string"},"to":{"type":"string"}}}`), WorkspaceDiffArgs{}},
+	{ToolMachineList, "List machines in the mesh you may use, with the tools you may call on each.",
+		raw(`{"type":"object","properties":{"capability":{"type":"string"},"online_only":{"type":"boolean"}}}`), MachineListArgs{}},
+	{ToolMachineCall, "Invoke a local tool on another machine. On outcome_unknown, do NOT retry blindly: inspect state first.",
+		raw(`{"type":"object","required":["machine","tool","arguments"],"properties":{"machine":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"},"timeout_s":{"type":"integer","minimum":1,"maximum":600}}}`),
+		MachineCallArgs{}},
+	{ToolDelegate, "Hand a sub-task to another machine's authority agent, starting from a changeset. Returns a task id.",
+		raw(`{"type":"object","required":["prompt","base_changeset"],"properties":{"prompt":{"type":"string"},"machine":{"type":"string"},"required_caps":{"type":"array","items":{"type":"string"}},"base_changeset":{"type":"string"}}}`),
+		DelegateArgs{}},
+	{ToolTaskStatus, "Get a task's state and result; optionally wait for it to finish.",
+		raw(`{"type":"object","required":["task"],"properties":{"task":{"type":"string"},"wait_s":{"type":"integer","minimum":0,"maximum":300}}}`), TaskStatusArgs{}},
+	{ToolMilestone, "Tag a changeset as a named milestone (immutable).",
+		raw(`{"type":"object","required":["changeset","name"],"properties":{"changeset":{"type":"string"},"name":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$"}}}`), MilestoneArgs{}},
+	{ToolPromote, "Request promotion of a changeset to a protected branch. Requires human confirmation in Telegram.",
+		raw(`{"type":"object","required":["changeset","target"],"properties":{"changeset":{"type":"string"},"target":{"type":"string"}}}`), PromoteArgs{}},
+	{ToolMemoryWrite, "Store a durable memory for future tasks.",
+		raw(`{"type":"object","required":["scope","text"],"properties":{"scope":{"type":"string","enum":["user","machine","project"]},"text":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}}}`),
+		MemoryWriteArgs{}},
+}
+
+func raw(s string) json.RawMessage { return json.RawMessage(s) }
