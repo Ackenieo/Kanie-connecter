@@ -157,7 +157,7 @@ jobs:
           fi
 
           for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 || wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
               echo "Healthcheck passed"
               exit 0
             fi
