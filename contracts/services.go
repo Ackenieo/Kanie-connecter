@@ -93,3 +93,30 @@ type Broker interface {
 	// delivery semantics in errors.go (outcome_unknown after delivery).
 	Call(ctx context.Context, caller MachineID, req CallRequest) (*ToolResult, error)
 }
+
+// GrantScope binds a single-use tier-2 approval grant to an exact action.
+type GrantScope struct {
+	Project    ProjectID   `json:"project"`
+	Changeset  ChangesetID `json:"changeset"`
+	Target     string      `json:"target"`
+	ApprovedBy UserID      `json:"approved_by,omitempty"`
+}
+
+// GrantStore issues and atomically consumes single-use short-lived grants.
+// Only SHA-256 hashes of grants are stored.
+type GrantStore interface {
+	Issue(ctx context.Context, scope GrantScope, ttl time.Duration) (rawToken string, expiresAt time.Time, err error)
+	Consume(ctx context.Context, scope GrantScope, rawToken string) error
+}
+
+// ConfirmGate requests human approval for a tier-2 action (e.g. via IM).
+type ConfirmGate interface {
+	RequestConfirm(ctx context.Context, req ConfirmRequest, task Task, machine Machine) (ConfirmResult, error)
+}
+
+// VCSAdmin exposes cloud-side repository promotion and milestone tagging.
+type VCSAdmin interface {
+	Promoter
+	Tag(ctx context.Context, project ProjectID, id ChangesetID, name string) error
+	ResolveTag(ctx context.Context, project ProjectID, name string) (ChangesetID, error)
+}

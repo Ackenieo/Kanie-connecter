@@ -1,0 +1,133 @@
+package contracts
+
+import "net/http"
+
+// HTTP REST routes for meshctl <-> meshd administration and task operations.
+const (
+	RouteHealthz           = "/healthz"
+	RouteAdminUsers        = "/v1/admin/users"
+	RouteAdminUserBindCode = "/v1/admin/users/{id}/bind-code"
+	RouteAdminMachines     = "/v1/admin/machines"
+	RouteAdminMachineRev   = "/v1/admin/machines/{id}/revoke"
+	RouteAdminPeerRules    = "/v1/admin/peer-rules"
+	RouteTasks             = "/v1/tasks"
+	RouteTaskByID          = "/v1/tasks/{id}"
+	RouteTaskCancel        = "/v1/tasks/{id}/cancel"
+	RouteProjectMilestones = "/v1/projects/{id}/milestones"
+	RouteProjectPromote    = "/v1/projects/{id}/promote"
+)
+
+// CreateUserRequest creates a new team member.
+type CreateUserRequest struct {
+	Name string `json:"name"`
+	Role Role   `json:"role"`
+}
+
+// BindCodeResponse returns a single-use IM binding code.
+type BindCodeResponse struct {
+	Code      string `json:"code"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+// RegisterMachineRequest registers a machine and optionally sets sharing/caps.
+type RegisterMachineRequest struct {
+	Name         string   `json:"name"`
+	Owner        UserID   `json:"owner"`
+	Shared       bool     `json:"shared,omitempty"`
+	Dispatchers  []UserID `json:"dispatchers,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// RegisterMachineResponse returns the machine and its one-time bearer token.
+type RegisterMachineResponse struct {
+	Machine Machine `json:"machine"`
+	Token   string  `json:"token"`
+}
+
+// MachineStatus enriches Machine with live broker presence.
+type MachineStatus struct {
+	Machine
+	Online bool `json:"online"`
+}
+
+// ListMachinesResponse lists all registered machines and their online state.
+type ListMachinesResponse struct {
+	Machines []MachineStatus `json:"machines"`
+}
+
+// TaskStatusResponse returns a task and its events since the requested cursor.
+type TaskStatusResponse struct {
+	Task       Task        `json:"task"`
+	Events     []TaskEvent `json:"events,omitempty"`
+	NextCursor int         `json:"next_cursor"`
+}
+
+// CancelTaskRequest cancels a task on behalf of a user.
+type CancelTaskRequest struct {
+	By UserID `json:"by"`
+}
+
+// PromoteRequest promotes a changeset to a protected branch using a grant.
+type PromoteRequest struct {
+	Changeset ChangesetID `json:"changeset"`
+	Target    string      `json:"target"`
+	Grant     string      `json:"grant,omitempty"`
+	By        UserID      `json:"by,omitempty"`
+}
+
+// OKResponse is the standard acknowledgement body for mutation endpoints.
+type OKResponse struct {
+	OK bool `json:"ok"`
+}
+
+// HTTPStatus maps a contract error code to its HTTP status code.
+func HTTPStatus(code Code) int {
+	switch code {
+	case CodeInvalidArgument:
+		return http.StatusBadRequest
+	case CodeUnauthenticated:
+		return http.StatusUnauthorized
+	case CodeDenied:
+		return http.StatusForbidden
+	case CodeNotFound:
+		return http.StatusNotFound
+	case CodeConflict:
+		return http.StatusConflict
+	case CodeQuotaExceeded:
+		return http.StatusTooManyRequests
+	case CodeLeaseLost:
+		return http.StatusConflict
+	case CodeCancelled:
+		return http.StatusConflict
+	case CodeMachineOffline, CodeUnavailable:
+		return http.StatusServiceUnavailable
+	case CodeOutcomeUnknown:
+		return http.StatusGatewayTimeout
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+// CodeFromHTTP maps an HTTP error status code back to a best-fit contract Code.
+func CodeFromHTTP(status int) Code {
+	switch status {
+	case http.StatusBadRequest:
+		return CodeInvalidArgument
+	case http.StatusUnauthorized:
+		return CodeUnauthenticated
+	case http.StatusForbidden:
+		return CodeDenied
+	case http.StatusNotFound:
+		return CodeNotFound
+	case http.StatusConflict:
+		return CodeConflict
+	case http.StatusTooManyRequests:
+		return CodeQuotaExceeded
+	case http.StatusServiceUnavailable:
+		return CodeUnavailable
+	case http.StatusGatewayTimeout:
+		return CodeOutcomeUnknown
+	default:
+		return CodeInternal
+	}
+}

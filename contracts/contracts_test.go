@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"regexp"
 	"slices"
@@ -180,5 +181,29 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 	var c TaskClaim
 	if err := back.Decode(&c); err != nil || !c.Task.Valid() || back.V != ProtocolVersion {
 		t.Fatalf("round trip failed: %+v %v", back, err)
+	}
+}
+
+func TestHTTPStatusRoundTrip(t *testing.T) {
+	codes := []Code{
+		CodeInvalidArgument,
+		CodeUnauthenticated,
+		CodeDenied,
+		CodeNotFound,
+		CodeQuotaExceeded,
+		CodeUnavailable,
+		CodeOutcomeUnknown,
+	}
+	for _, code := range codes {
+		st := HTTPStatus(code)
+		if st < http.StatusBadRequest {
+			t.Fatalf("unexpected status %d for %s", st, code)
+		}
+		if got := CodeFromHTTP(st); got == "" {
+			t.Fatalf("empty code from status %d", st)
+		}
+	}
+	if HTTPStatus(CodeMachineOffline) != http.StatusServiceUnavailable {
+		t.Fatalf("machine_offline should be 503")
 	}
 }
