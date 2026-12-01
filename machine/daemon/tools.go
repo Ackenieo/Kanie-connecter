@@ -1,0 +1,368 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"time"
+
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/provider"
+)
+
+func (d *Daemon) handleCallInvoke(ctx context.Context, msgID c.MessageID, inv c.CallInvoke) {
+	if !slices.Contains(c.LocalTools, inv.Tool) {
+		d.sendCallReply(msgID, c.CallReply{
+			Call:  inv.Call,
+			Error: c.Errorf(c.CodeDenied, "tool %q is not remotely invocable", inv.Tool),
+		})
+		return
+	}
+	callCtx := ctx
+	var cancel context.CancelFunc
+	if !inv.Deadline.IsZero() {
+		callCtx, cancel = context.WithDeadline(ctx, inv.Deadline)
+		defer cancel()
+	}
+	res, err := d.execLocalTool(callCtx, nil, inv.Tool, inv.Arguments)
+	reply := c.CallReply{Call: inv.Call}
+	if err != nil {
+		reply.Error = asContractErr(err)
+	} else {
+		reply.Result = truncateToolResult(res)
+	}
+	d.sendCallReply(msgID, reply)
+}
+
+func (d *Daemon) sendCallReply(replyTo c.MessageID, reply c.CallReply) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = d.sendEnvelopeWithID(ctx, c.MsgCallReply, reply, replyTo)
+}
+
+func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+	if slices.Contains(c.LocalTools, tool) {
+		return d.execLocalTool(ctx, at, tool, rawArgs)
+	}
+	switch tool {
+	case c.ToolMachineCall:
+		return d.execMachineCall(ctx, at, rawArgs)
+	case c.ToolMachineList, c.ToolDelegate, c.ToolTaskStatus, c.ToolMilestone, c.ToolPromote, c.ToolMemoryWrite:
+		return d.execMeshTool(ctx, at, tool, rawArgs)
+	default:
+		return nil, c.Errorf(c.CodeNotFound, "unknown tool %q", tool)
+	}
+}
+
+func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+	if len(rawArgs) == 0 {
+		rawArgs = json.RawMessage(`{}`)
+	}
+	switch tool {
+	case c.ToolConsoleExec:
+		var args c.ConsoleExecArgs
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return nil, c.Errorf(c.CodeInvalidArgument, "console_exec args: %v", err)
+		}
+		cwd := args.Cwd
+		if cwd == "" && at != nil {
+			cwd = at.wsHandle.Root
+		}
+		runCtx := ctx
+		var cancel context.CancelFunc
+		if args.TimeoutS > 0 {
+			runCtx, cancel = context.WithTimeout(ctx, time.Duration(args.TimeoutS)*time.Second)
+			defer cancel()
+		}
+		code, stdout, stderr, trunc, err := provider.RunCommand(runCtx, args.Command, cwd, args.Env)
+		if err != nil {
+			return nil, err
+		}
+		if at != nil {
+			_, _ = d.snapshotAndEmit(ctx, at, "auto: console_exec")
+		}
+		return jsonToolResult(c.ConsoleExecResult{
+			ExitCode:  code,
+			Stdout:    stdout,
+			Stderr:    stderr,
+			Truncated: trunc,
+		})
+
+	case c.ToolAgentSpawn:
+		var args c.AgentSpawnArgs
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return nil, c.Errorf(c.CodeInvalidArgument, "agent_spawn args: %v", err)
+		}
+		sessInfo, err := d.spawnSubAgent(ctx, at, args)
+		if err != nil {
+			return nil, err
+		}
+		if at != nil {
+			_, _ = d.snapshotAndEmit(ctx, at, "auto: agent_spawn")
+		}
+		return jsonToolResult(sessInfo)
+
+	case c.ToolAgentList:
+		d.mu.Lock()
+		out := make([]c.AgentSession, 0, len(d.agents))
+		for _, ag := range d.agents {
+			ag.mu.Lock()
+			out = append(out, ag.info)
+			ag.mu.Unlock()
+		}
+		d.mu.Unlock()
+		return jsonToolResult(out)
+
+	case c.ToolAgentStatus:
+		var args c.AgentRefArgs
+		if err := json.Unmarshal(rawArgs, &args); err != nil || args.SessionID == "" {
+			return nil, c.Errorf(c.CodeInvalidArgument, "session_id required")
+		}
+		d.mu.Lock()
+		ag := d.agents[args.SessionID]
+		d.mu.Unlock()
+		if ag == nil {
+			return nil, c.Errorf(c.CodeNotFound, "session %s", args.SessionID)
+		}
+		ag.mu.Lock()
+		info := ag.info
+		ag.mu.Unlock()
+		return jsonToolResult(info)
+
+	case c.ToolAgentCancel:
+		var args c.AgentRefArgs
+		if err := json.Unmarshal(rawArgs, &args); err != nil || args.SessionID == "" {
+			return nil, c.Errorf(c.CodeInvalidArgument, "session_id required")
+		}
+		info, err := d.cancelSubAgent(ctx, args.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if at != nil {
+			_, _ = d.snapshotAndEmit(ctx, at, "auto: agent_cancel")
+		}
+		return jsonToolResult(info)
+
+	case c.ToolWorkspaceSnapshot:
+		var args c.WorkspaceSnapshotArgs
+		if err := json.Unmarshal(rawArgs, &args); err != nil || args.Reason == "" {
+			return nil, c.Errorf(c.CodeInvalidArgument, "reason required")
+		}
+		if at == nil {
+			return nil, c.Errorf(c.CodeInvalidArgument, "workspace_snapshot requires active task")
+		}
+		res, err := d.snapshotAndEmit(ctx, at, args.Reason)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
+
+	case c.ToolWorkspaceRestore:
+		var args c.WorkspaceRestoreArgs
+		if err := json.Unmarshal(rawArgs, &args); err != nil || args.Changeset == "" {
+			return nil, c.Errorf(c.CodeInvalidArgument, "changeset required")
+		}
+		if at == nil {
+			return nil, c.Errorf(c.CodeInvalidArgument, "workspace_restore requires active task")
+		}
+		// Contract invariant: workspace_restore tool snapshots current state first.
+		_, _ = d.snapshotAndEmit(ctx, at, "auto: pre-restore")
+		if err := d.ws.Restore(ctx, at.wsHandle.ID, args.Changeset); err != nil {
+			return nil, err
+		}
+		at.setHead(args.Changeset)
+		return jsonToolResult(c.OKResponse{OK: true})
+
+	case c.ToolWorkspaceDiff:
+		var args c.WorkspaceDiffArgs
+		if err := json.Unmarshal(rawArgs, &args); err != nil || args.From == "" {
+			return nil, c.Errorf(c.CodeInvalidArgument, "from changeset required")
+		}
+		if at == nil {
+			return nil, c.Errorf(c.CodeInvalidArgument, "workspace_diff requires active task")
+		}
+		to := args.To
+		if to == "" {
+			snap, err := d.snapshotAndEmit(ctx, at, "auto: diff")
+			if err != nil {
+				return nil, err
+			}
+			to = snap.Changeset
+		}
+		diff, err := d.ws.Diff(ctx, at.task.Project, args.From, to)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(diff)
+
+	default:
+		return nil, c.Errorf(c.CodeNotFound, "unknown local tool %q", tool)
+	}
+}
+
+func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, rawArgs json.RawMessage) (*c.ToolResult, error) {
+	var args c.MachineCallArgs
+	if err := json.Unmarshal(rawArgs, &args); err != nil || args.Machine == "" || args.Tool == "" {
+		return nil, c.Errorf(c.CodeInvalidArgument, "machine, tool, arguments required")
+	}
+	timeout := 60 * time.Second
+	if args.TimeoutS > 0 {
+		timeout = time.Duration(args.TimeoutS) * time.Second
+	}
+	callID := c.NewToolCallID()
+	ch := make(chan c.CallResponse, 1)
+	d.mu.Lock()
+	d.pendingCalls[callID] = ch
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.pendingCalls, callID)
+		d.mu.Unlock()
+	}()
+
+	req := c.CallRequest{
+		Call:      callID,
+		Task:      at.task.ID,
+		Epoch:     at.epoch,
+		Target:    args.Machine,
+		Tool:      args.Tool,
+		Arguments: args.Arguments,
+		Deadline:  d.clock.Now().Add(timeout),
+	}
+	if err := d.sendEnvelope(ctx, c.MsgCallRequest, req); err != nil {
+		return nil, err
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	select {
+	case resp := <-ch:
+		if resp.Error != nil {
+			return nil, resp.Error
+		}
+		if resp.Result == nil {
+			return &c.ToolResult{}, nil
+		}
+		return truncateToolResult(resp.Result), nil
+	case <-callCtx.Done():
+		return nil, c.Errorf(c.CodeOutcomeUnknown, "machine_call %s timed out after delivery", callID)
+	}
+}
+
+func (d *Daemon) execMeshTool(ctx context.Context, at *activeTask, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+	if len(rawArgs) == 0 {
+		rawArgs = json.RawMessage(`{}`)
+	}
+	env, err := c.NewEnvelope(c.MsgMeshRequest, c.MeshRequest{
+		Task:      at.task.ID,
+		Epoch:     at.epoch,
+		Tool:      tool,
+		Arguments: rawArgs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan c.MeshResponse, 1)
+	d.mu.Lock()
+	d.pendingMesh[env.ID] = ch
+	sess := d.conn
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.pendingMesh, env.ID)
+		d.mu.Unlock()
+	}()
+	if sess == nil {
+		return nil, c.Errorf(c.CodeUnavailable, "daemon offline")
+	}
+	if err := sess.enqueue(ctx, env); err != nil {
+		return nil, err
+	}
+
+	timeout := 60 * time.Second
+	if tool == c.ToolPromote || tool == c.ToolTaskStatus {
+		timeout = 5 * time.Minute
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	select {
+	case resp := <-ch:
+		if resp.Error != nil {
+			return nil, resp.Error
+		}
+		if resp.Result == nil {
+			return &c.ToolResult{}, nil
+		}
+		return truncateToolResult(resp.Result), nil
+	case <-waitCtx.Done():
+		return nil, c.Errorf(c.CodeOutcomeUnknown, "%s timed out awaiting cloud response", tool)
+	}
+}
+
+func (d *Daemon) deliverCallResponse(resp c.CallResponse) {
+	d.mu.Lock()
+	ch := d.pendingCalls[resp.Call]
+	d.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- resp:
+		default:
+		}
+	}
+}
+
+func (d *Daemon) deliverMeshResponse(replyTo c.MessageID, resp c.MeshResponse) {
+	d.mu.Lock()
+	ch := d.pendingMesh[replyTo]
+	d.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- resp:
+		default:
+		}
+	}
+}
+
+func (d *Daemon) deliverConfirmResult(res c.ConfirmResult) {
+	d.mu.Lock()
+	ch := d.pendingConfirm[res.Confirm]
+	d.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- res:
+		default:
+		}
+	}
+}
+
+func jsonToolResult(v any) (*c.ToolResult, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, c.Errorf(c.CodeInternal, "marshal tool result: %v", err)
+	}
+	return truncateToolResult(&c.ToolResult{
+		Content: []c.ToolContent{{Type: "text", Text: string(b)}},
+	}), nil
+}
+
+func truncateToolResult(res *c.ToolResult) *c.ToolResult {
+	if res == nil {
+		return nil
+	}
+	remaining := c.MaxToolOutput
+	out := &c.ToolResult{IsError: res.IsError}
+	for _, item := range res.Content {
+		if remaining <= 0 {
+			break
+		}
+		txt := item.Text
+		if len(txt) > remaining {
+			txt = txt[:remaining]
+			remaining = 0
+		} else {
+			remaining -= len(txt)
+		}
+		out.Content = append(out.Content, c.ToolContent{Type: item.Type, Text: txt})
+	}
+	return out
+}
