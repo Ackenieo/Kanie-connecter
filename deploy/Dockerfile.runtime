@@ -1,0 +1,12 @@
+# Lightweight runtime image using CI-compiled Linux amd64 binaries (avoids Go build RAM spike on 2C2G host)
+FROM alpine:3.20
+RUN apk add --no-cache git git-daemon ca-certificates curl && \
+    git config --system pack.windowMemory 64m && \
+    git config --system pack.threads 1 && \
+    git config --system receive.denyNonFastForwards true && \
+    git config --system receive.denyDeletes true
+COPY bin/meshd /usr/local/bin/meshd
+COPY bin/meshctl /usr/local/bin/meshctl
+RUN chmod +x /usr/local/bin/meshd /usr/local/bin/meshctl
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/meshd"]

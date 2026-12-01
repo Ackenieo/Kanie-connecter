@@ -22,7 +22,7 @@
 3. `.worktree/progress.md`：所有已落地的确定性改动流水（`文件路径: 改动点` 一行一条）。
 
 - **压缩与恢复必读**：上下文压缩或新会话启动时（`.agents/hooks.json` 自动触发提醒），先回读 `.worktree/{design,progress,working}.md` 与 [Architecture.md](./Architecture.md) 校准状态再动手。
-- **删树前归档**：Worktree 任务完成合并删除前，将 `.worktree/progress.md` 新增/变更的文件功能抽象同步到根 [Architecture.md](./Architecture.md)（只记哪目录哪文件干什么）并中文提交。
+- **删树前归档与终验**：Worktree 任务生命末尾合并删除前，先将 `.worktree/progress.md` 的文件功能变更同步到根 [Architecture.md](./Architecture.md) 并推送；**仅在此时**必须等待该提交的 GitHub Actions CI/CD 全绿后，才算任务完成、才允许删除 Worktree。
 
 ---
 

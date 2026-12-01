@@ -35,7 +35,7 @@ services:
     environment:
       GOMEMLIMIT: 300MiB
       DATABASE_URL: postgres://mesh:${POSTGRES_PASSWORD}@postgres:5432/mesh?sslmode=disable
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?set TELEGRAM_BOT_TOKEN}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     ports:
       - "8080:8080"
     volumes:
