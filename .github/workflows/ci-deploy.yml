@@ -68,13 +68,16 @@ jobs:
 
       - name: Stage SSH credentials securely
         env:
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY || secrets.SSH_KEY || secrets.PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST || vars.SSH_HOST }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
           set +x
-          if [ -z "$SSH_HOST" ] || [ -z "$SSH_PRIVATE_KEY" ]; then
-            echo "::error::Missing required GitHub Actions secrets: SSH_HOST and/or SSH_PRIVATE_KEY"
+          missing=""
+          [ -z "$SSH_HOST" ] && missing="SSH_HOST "
+          [ -z "$SSH_PRIVATE_KEY" ] && missing="${missing}SSH_PRIVATE_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::GitHub 仓库未配置 Actions Secret: ${missing}（请到 Settings -> Secrets and variables -> Actions -> New repository secret 添加）"
             exit 1
           fi
           install -m 700 -d "$RUNNER_TEMP/.ssh"
@@ -87,9 +90,9 @@ jobs:
 
       - name: Upload bundle & roll out service
         env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_USER: ${{ secrets.SSH_USER }}
-          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_HOST: ${{ secrets.SSH_HOST || vars.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER || vars.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT || vars.SSH_PORT }}
           POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         run: |
@@ -145,7 +148,7 @@ jobs:
           else
             install -m 755 bin/meshd /usr/local/bin/meshd
             install -m 755 bin/meshctl /usr/local/bin/meshctl
-            id -u mesh >/dev/null 2>&1 || useradd --system --home-dir /var/lib/mesh --create-home mesh
+            id -u mesh >/dev/null 2>&1 || useradd --system --user-group --home-dir /var/lib/mesh --create-home mesh
             install -d -m 750 -o mesh -g mesh /var/lib/mesh/repos
             install -d -m 700 /etc/mesh
             cp .env /etc/mesh/meshd.env
