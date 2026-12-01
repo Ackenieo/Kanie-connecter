@@ -1,0 +1,5 @@
+services:
+  meshd:
+    build:
+      context: .
+      dockerfile: Dockerfile.runtime

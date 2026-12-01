@@ -46,6 +46,7 @@ Skip any step = lying, not verifying
 | Regression test works | Red-green cycle verified | Test passes once |
 | Agent completed | VCS diff shows changes | Agent reports "success" |
 | Requirements met | Line-by-line checklist | Tests passing |
+| Worktree task finished & deletable *(end-of-worktree only)* | Pushed commit's GitHub Actions CI/CD (`ci` + `deploy`) green | Local tests pass, `git push` succeeded |
 
 ## Red Flags - STOP
 
@@ -102,6 +103,12 @@ Skip any step = lying, not verifying
 ✅ Agent reports success → Check VCS diff → Verify changes → Report actual state
 ❌ Trust agent report
 ```
+
+**End-of-Worktree CI/CD Gate (仅在 Worktree 任务生命末尾执行):**
+- Mid-task local commits inside a worktree only require local gates (`gofmt`, `go vet`, `go test`).
+- **ONLY at the very end of a worktree's lifecycle** (after syncing `.worktree/progress.md` → `Architecture.md` and merging/pushing to `main`):
+  1. Push to trigger `.github/workflows/ci-deploy.yml` and watch the exact HEAD commit (`gh run list --commit $(git rev-parse HEAD)` / `gh run watch --exit-status`).
+  2. **Task completion and `git worktree remove` are strictly blocked until CI/CD (`ci` + `deploy`) finishes `success`.** If CI/CD fails or is still running, fix or wait—never delete the worktree or claim completion early.
 
 ## When To Apply
 

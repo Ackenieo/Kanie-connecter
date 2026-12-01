@@ -1,0 +1,173 @@
+name: CI & Deploy
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Format, Vet, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: true
+
+      - name: Check formatting (gofmt)
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Static analysis & race-enabled tests
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Cross-compile static Linux binaries (offloads 2C2G server)
+        run: |
+          mkdir -p dist/bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/bin/meshd ./cmd/meshd
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/bin/meshctl ./cmd/meshctl
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: linux-amd64-bundle
+          path: dist/bin/
+          retention-days: 1
+
+  deploy:
+    name: Deploy to Cloud Host
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: deploy
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-amd64-bundle
+          path: deploy/bin
+
+      - name: Stage SSH credentials securely
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_PRIVATE_KEY" ]; then
+            echo "::error::Missing required GitHub Actions secrets: SSH_HOST and/or SSH_PRIVATE_KEY"
+            exit 1
+          fi
+          install -m 700 -d "$RUNNER_TEMP/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/.ssh/deploy_key"
+          chmod 600 "$RUNNER_TEMP/.ssh/deploy_key"
+          if [ -n "$SSH_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/.ssh/known_hosts"
+            chmod 600 "$RUNNER_TEMP/.ssh/known_hosts"
+          fi
+
+      - name: Upload bundle & roll out service
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          USER_NAME="${SSH_USER:-root}"
+          PORT_NUM="${SSH_PORT:-22}"
+          HOST_KEY_OPT="-o StrictHostKeyChecking=accept-new"
+          if [ -f "$RUNNER_TEMP/.ssh/known_hosts" ]; then
+            HOST_KEY_OPT="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/.ssh/known_hosts"
+          fi
+          SSH_OPTS="-i $RUNNER_TEMP/.ssh/deploy_key -p $PORT_NUM -o BatchMode=yes -o ConnectTimeout=15 $HOST_KEY_OPT"
+
+          chmod +x deploy/bin/meshd deploy/bin/meshctl
+          tar -C deploy -czf "$RUNNER_TEMP/bundle.tar.gz" .
+
+          ssh $SSH_OPTS "${USER_NAME}@${SSH_HOST}" "mkdir -p /opt/ssrconnecter && chmod 700 /opt/ssrconnecter"
+          scp -P "$PORT_NUM" -i "$RUNNER_TEMP/.ssh/deploy_key" -o BatchMode=yes $HOST_KEY_OPT \
+            "$RUNNER_TEMP/bundle.tar.gz" "${USER_NAME}@${SSH_HOST}:/opt/ssrconnecter/bundle.tar.gz"
+
+          # Pass runtime secrets via stdin env file (chmod 600 on host, never on CLI argv)
+          {
+            if [ -n "$POSTGRES_PASSWORD" ]; then
+              printf 'POSTGRES_PASSWORD=%s\n' "$POSTGRES_PASSWORD"
+            fi
+            if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+              printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TELEGRAM_BOT_TOKEN"
+            fi
+          } | ssh $SSH_OPTS "${USER_NAME}@${SSH_HOST}" "umask 077 && cat > /opt/ssrconnecter/.env.incoming"
+
+          ssh $SSH_OPTS "${USER_NAME}@${SSH_HOST}" 'bash -se' <<'EOF'
+          set -euo pipefail
+          cd /opt/ssrconnecter
+          tar -xzf bundle.tar.gz
+          rm -f bundle.tar.gz
+          chmod +x bin/meshd bin/meshctl
+
+          umask 077
+          touch .env
+          EXISTING_PG_PASS="$(grep '^POSTGRES_PASSWORD=' .env | head -n1 | cut -d= -f2- || true)"
+          if ! grep -q '^POSTGRES_PASSWORD=' .env.incoming 2>/dev/null; then
+            if [ -n "$EXISTING_PG_PASS" ]; then
+              printf 'POSTGRES_PASSWORD=%s\n' "$EXISTING_PG_PASS" >> .env.incoming
+            else
+              printf 'POSTGRES_PASSWORD=%s\n' "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> .env.incoming
+            fi
+          fi
+          mv -f .env.incoming .env
+          chmod 600 .env
+
+          if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+            docker compose -f docker-compose.yml -f docker-compose.runtime.yml --env-file .env up -d --build --remove-orphans
+          else
+            install -m 755 bin/meshd /usr/local/bin/meshd
+            install -m 755 bin/meshctl /usr/local/bin/meshctl
+            id -u mesh >/dev/null 2>&1 || useradd --system --home-dir /var/lib/mesh --create-home mesh
+            install -d -m 750 -o mesh -g mesh /var/lib/mesh/repos
+            install -d -m 700 /etc/mesh
+            cp .env /etc/mesh/meshd.env
+            chmod 600 /etc/mesh/meshd.env
+            cp meshd.service /etc/systemd/system/meshd.service
+            systemctl daemon-reload
+            systemctl enable meshd
+            systemctl restart meshd
+          fi
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
+              echo "Healthcheck passed"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Healthcheck timed out on 127.0.0.1:8080/healthz" >&2
+          exit 1
+          EOF
+
+      - name: Shred temporary SSH credentials
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/.ssh" "$RUNNER_TEMP/bundle.tar.gz"

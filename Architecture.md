@@ -41,10 +41,11 @@
 - `machine/wsclient/wsclient.go`：Git 部分克隆、`sparse-checkout`、写后自动 Snapshot 与离线缓冲客户端（P1）
 - `cli/cli.go`：`meshctl` 子命令路由骨架（`user`/`machine`/`task`/`milestone`，P1）
 
-### `deploy/` & `test/` — 部署与验收
+### `deploy/`、`.github/` & `test/` — CI/CD、部署与验收
+- `.github/workflows/ci-deploy.yml`：每次 Push 跑 `gofmt`/`vet`/`test -race` 并在 Runner 交叉编译静态二进制；`main` 分支经 GitHub Secrets 免泄露 SSH 自动部署并探活 `/healthz`
 - `deploy/migrations/0001_init.sql`：Postgres 16 表结构、部分索引、GIN 全文/三元组索引与按月分区 `audit_events`
 - `deploy/postgres-2c2g.conf`：400MiB 内存预算 Postgres 参数配置
-- `deploy/docker-compose.yml` & `deploy/Dockerfile` & `deploy/meshd.service`：2C2G 容器与 systemd 部署定义
+- `deploy/docker-compose.yml`、`deploy/docker-compose.runtime.yml`、`deploy/Dockerfile`、`deploy/Dockerfile.runtime`、`deploy/meshd.service`：源码构建与预编译二进制免编译上线配置
 - `test/e2e/p0_flow_test.go`：P0 全链路端到端契约闭环测试
 
 ### `.agents/` — Agent 工程配置
