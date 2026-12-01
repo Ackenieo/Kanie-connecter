@@ -47,6 +47,8 @@ go build -o bin/meshctl.exe ./cmd/meshctl
 
 ## 文档导航
 
+- [Agent 协作与提交规范（AGENT.md）](AGENT.md)
+- [整体架构与编码风格设计规范（Design.md）](Design.md)
 - [系统架构与 2C2G 预算](docs/architecture.md)
 - [ADR 0001：云端 Broker 单向出站拓扑](docs/adr/0001-broker-topology.md)
 - [ADR 0002：类 Scion 工作区抽象与 v1 Git 后端](docs/adr/0002-workspace-scion-abstraction.md)
