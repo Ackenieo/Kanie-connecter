@@ -2,6 +2,7 @@ bin/
 dist/
 data/
 .gocache/
+.worktree/
 *.exe
 *.test
 *.out

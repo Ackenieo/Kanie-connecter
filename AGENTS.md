@@ -1,115 +1,88 @@
-# AGENTS.md — Machine Mesh (`ssrconncter`) Engineering & Collaboration Manual
+# AGENTS.md — Machine Mesh (`ssrconncter`) 协作与开发铁律
 
-Machine Mesh (`module github.com/machine-mesh/mesh`) is a machine-unit, two-tier agent network for a 50-person team:
-- **Cloud (`cmd/meshd`)**: Single Go binary + tuned PostgreSQL 16 + bare Git repositories running on a **2 vCPU / 2 GiB RAM** Linux server (**zero cloud-side LLM or embeddings**).
-- **Machine (`cmd/meshagent`)**: Runs under a dedicated unprivileged OS user on member machines (no container sandbox). Exposes local console/CLI/workspace MCP tools (`contracts.ToolSpecs`) to the vendor authority CLI (`claude` / `codex`) and connects outbound-only to `meshd` over WebSocket (`/v1/machine/connect`) and Git smart-HTTP (`/git/`).
-- **Entry (`cloud/imgw` + `cmd/meshctl`)**: Telegram Bot long-polling (`/bind`, `/task`, `/status`, `/cancel`, debounced 5s progress edits, and Tier-2 confirmation cards) plus admin/operator CLI.
-
----
-
-## 0. Git 提交铁律（每做一件事必须以项目所有者身份中文提交）
-
-- **提交身份（强制）**：所有提交必须使用项目所有者本人的 Git 身份，严禁使用 AI 代名，也严禁在提交信息中添加 `Co-authored-by` 等任何 AI 署名：
-  - `user.name`: `Ackenieo`
-  - `user.email`: `m13435714563@163.com`
-  - 在新建 Git Worktree 或首次提交前，先核对 `git config user.name` 与 `git config user.email`。
-- **提交时机（一事一提交）**：**每完成一件独立事项**（一个子功能、一次 Bug 修复、一份契约/文档变更、一组测试补齐），在跑通第 4 节验证门禁后**立即执行一次原子 Git Commit**，禁止把多件事攒成巨型提交，也禁止结束任务时遗留未提交改动。
-- **提交语言与格式（全中文）**：标题与正文必须使用**中文**，采用约定式前缀：
-  - 格式：`<类型>(<模块>): <中文简明描述>`（类型取 `feat` / `fix` / `refactor` / `test` / `docs` / `chore` / `perf`）
-  - 示例：`feat(scheduler): 实现基于 SKIP LOCKED 的任务抢单与 Epoch 栅栏校验`
+- **云端 (`cmd/meshd`)**：单 Go 进程 + 调优 Postgres 16 + 裸 Git，运行于 **2C2G** 服务器（云端零 LLM / Embedding）。
+- **机器端 (`cmd/meshagent`)**：专用低权限系统用户运行（无容器沙箱），暴露本地 MCP 工具（`contracts.ToolSpecs`）给出站连接云端的权威 CLI（`claude`/`codex`）。
+- **入口 (`cloud/imgw` + `cmd/meshctl`)**：Telegram 长轮询（`/bind`、`/task`、5s 节流编辑、档 2 确认卡片）与运维 CLI。
 
 ---
 
-## 1. 整体架构与编码风格标准（直接引用 `Design.md`，最高优先级）
+## 0. Git 提交与文档极简铁律
 
-开始任何设计、编码或代码审查前，必须严格遵循 `Design.md` 中定义的分层单向依赖、2C2G 计算下沉原则以及 Go / PostgreSQL / 并发 / 错误处理编码规范：
+- **提交身份**：固定使用 `Ackenieo <m13435714563@163.com>`，严禁 AI 代名或 `Co-authored-by` 署名。
+- **一事一中文提交**：每完成一件独立事项，通过第 5 节门禁后立即原子提交，格式 `<类型>(<模块>): <中文简述>`（`feat|fix|refactor|test|docs|chore|perf`）。
+- **极简省 Token 铁律**：所有文档只写路径、符号、结论与单行列表，禁写背景散文与客套铺垫；严禁写文档消耗的 Token 超过编码本身。
+
+---
+
+## 1. Worktree 状态三件套与 `Architecture.md` 归档
+
+每次新建或进入 Worktree 开发时，在本地 `.worktree/`（已 gitignore，防污染提交且避开 Windows 根 `Design.md` 大小写冲突）维护 3 个极简文件：
+1. `.worktree/design.md`：本次需求的全局目标与边界（少改，`<= 30` 行）。
+2. `.worktree/working.md`：手头跨轮推进的在办事项、卡点与中间态（弥补单轮 todo 局限，`<= 30` 行）。
+3. `.worktree/progress.md`：所有已落地的确定性改动流水（`文件路径: 改动点` 一行一条）。
+
+- **压缩与恢复必读**：上下文压缩或新会话启动时（`.agents/hooks.json` 自动触发提醒），先回读 `.worktree/{design,progress,working}.md` 与 [Architecture.md](./Architecture.md) 校准状态再动手。
+- **删树前归档**：Worktree 任务完成合并删除前，将 `.worktree/progress.md` 新增/变更的文件功能抽象同步到根 [Architecture.md](./Architecture.md)（只记哪目录哪文件干什么）并中文提交。
+
+---
+
+## 2. 整体架构与编码风格标准（最高优先级）
 
 @[Design.md](./Design.md)
 
 ---
 
-## 2. Directory Ownership & Parallel Worktree Rules
+## 3. 目录所有权与契约边界
 
-Each agent works in its own branch/worktree (`agent/<role>`) and **writes only to its owned paths**:
+每个 Agent 在独立分支/Worktree（`agent/<role>`）内**只允许修改自有目录**：
 
-| Role | Owned Paths | Forbidden Without Coordinator Approval |
+| Role | 自有目录 | 禁改范围 |
 |---|---|---|
-| `coordinator` | `contracts/`, `cmd/meshd/`, `docs/`, `AGENTS.md`, `Design.md` | — |
-| `broker` | `cloud/identity/`, `cloud/broker/` | `contracts/`, other `cloud/*`, `machine/*` |
-| `scheduler` | `cloud/scheduler/` | `contracts/`, other `cloud/*`, `machine/*` |
+| `coordinator` | `contracts/`, `cmd/meshd/`, `docs/`, `AGENTS.md`, `Design.md`, `Architecture.md` | — |
+| `broker` | `cloud/identity/`, `cloud/broker/` | `contracts/`, 其他 `cloud/*`, `machine/*` |
+| `scheduler` | `cloud/scheduler/` | `contracts/`, 其他 `cloud/*`, `machine/*` |
 | `daemon` | `machine/daemon/`, `machine/provider/`, `cli/`, `cmd/meshagent/`, `cmd/meshctl/` | `contracts/`, `cloud/*`, `machine/wsclient/` |
-| `workspace` | `cloud/vcs/`, `machine/wsclient/` | `contracts/`, other `cloud/*`, `machine/daemon/` |
-| `memory` | `cloud/memory/` | `contracts/`, other `cloud/*`, `machine/*` |
-| `im` | `cloud/imgw/` | `contracts/`, other `cloud/*`, `machine/*` |
-| `qa` | `test/e2e/`, `deploy/` | Production packages (`contracts/`, `cloud/`, `machine/`, `cli/`) |
-| `security` | Read-only across repo; writes review reports in `docs/` when assigned | All code paths |
+| `workspace` | `cloud/vcs/`, `machine/wsclient/` | `contracts/`, 其他 `cloud/*`, `machine/daemon/` |
+| `memory` | `cloud/memory/` | `contracts/`, 其他 `cloud/*`, `machine/*` |
+| `im` | `cloud/imgw/` | `contracts/`, 其他 `cloud/*`, `machine/*` |
+| `qa` | `test/e2e/`, `deploy/` | 全部生产代码包 |
+| `security` | 全仓只读；按指派在 `docs/` 出具报告 | 全部代码目录 |
 
-- **Contract-First Seam**: `contracts/` is the frozen wire format and module interface boundary. Depend on unbuilt sibling modules via `contracts` interfaces + `contracts/fakes`—never import another module's concrete internals across cloud/machine boundaries.
-- **Changing Contracts**: Do not edit `contracts/` ad hoc. Draft `docs/rfc/NNNN-<slug>.md` from [docs/rfc/0000-template.md](./docs/rfc/0000-template.md) stating motivation, wire/state impact, and affected roles.
-
----
-
-## 3. Non-Negotiable Invariants
-
-1. **2C2G Cloud Resource Ceiling**
-   - Never introduce LLM calls, embedding models, or unbounded in-memory buffers inside `cloud/*`.
-   - Gate every `git-upload-pack` / `git-receive-pack` invocation through the `cloud/vcs` concurrency semaphore (`<= 3` concurrent packs) and keep `pack.windowMemory=64m`, `pack.threads=1`.
-   - Enforce `contracts.MaxSummaryBytes`, `MaxEventTextBytes`, `MaxPromptBytes`, `MaxToolOutput`, `MaxMemoryEntryBytes`, and `MaxAuditDetail` before persisting or forwarding.
-   - Keep cloud Postgres pool `<= 25` connections (`postgres-2c2g.conf` sets `max_connections = 30`).
-
-2. **Delivery vs. `outcome_unknown` & Fencing Leases**
-   - Return retryable `CodeMachineOffline` or `CodeUnavailable` **only** when a request was provably not delivered to the target machine.
-   - Once a frame is written to the target session and timeout/disconnect happens before a reply arrives, return **`CodeOutcomeUnknown`** (`Retryable() == false`). Never auto-retry `outcome_unknown`.
-   - Enforce lease `(Holder, Epoch)` fencing on every machine-originated mutation (`Start`, `Renew`, `Transition`, `RecordEvent`, `Call`); reject stale epochs with `CodeLeaseLost`.
-   - Expire leases strictly via `contracts.OnLeaseExpiry`: `leased -> queued` (safe, execution not started), while `running | delegated | awaiting_confirm -> outcome_unknown` (terminal, never re-queued).
-
-3. **50-User Authorization, Hop Limit & Credential Hygiene**
-   - Call the normative functions in [contracts/policy.go](./contracts/policy.go) (`CanDispatch`, `CheckSubmit`, `CheckDelegate`, `AuthorizeCall`, `CanConfirm`, `CanCancel`) directly; never duplicate policy checks.
-   - Propagate the human task creator (`CreatedBy` / `OnBehalfOf`) across delegation (`MaxDelegationDepth == 1`), `mesh_machine_call` (`Hop == 0` only; reject `Hop > 0` before lease checks and log `AuditAuthDenied`), `SnapshotMeta.User`, and `AuditEvent`.
-   - Store only SHA-256 hashes of machine bearer tokens, `/bind` codes, and single-use Tier-2 `Promote` grants in Postgres; never log raw tokens or `TELEGRAM_BOT_TOKEN`.
-
-4. **No-Sandbox Recoverability & Subprocess Cleanup**
-   - Every write-capable local tool execution (`Tier1WorkspaceWrite`) must trigger an automatic `Workspace.Snapshot` recording `SnapshotMeta{Task, Machine, User, ToolCall}` and emit `EventSnapshot`.
-   - `cloud/vcs` hooks must reject non-fast-forward updates, ref deletions, overwrites of `refs/tags/milestones/*`, and ungranted updates to `refs/heads/main`.
-   - On Windows, `machine/provider` must attach spawned vendor CLI processes (`claude`, `codex`) to a **Windows Job Object** with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so `Session.Cancel` deterministically reaps the entire child tree before returning.
+- **契约先行**：未完成的兄弟模块一律通过 `contracts` 接口 + `contracts/fakes` 对接；需改 `contracts/` 时先按 [docs/rfc/0000-template.md](./docs/rfc/0000-template.md) 提 RFC。
 
 ---
 
-## 4. Build, Test & Conformance Gates
+## 4. 四大系统硬性不变量
 
-Run before every commit or handoff (verify exit code `0`, never assume):
+1. **2C2G 资源红线**：`cloud/*` 零 LLM；`/git/` 走 `<= 3` 并发 Pack 信号量（`pack.windowMemory=64m, threads=1`）；Postgres 连接池 `<= 25`；入库/转发前强制执行 `contracts.Max*Bytes` 截断。
+2. **投递语义与栅栏租约**：仅未投递请求可返回可重试的 `machine_offline`/`unavailable`；已写出但超时/断线一律返回禁自动重放的 `CodeOutcomeUnknown`。每次机器端写操作校验租约 `(Holder, Epoch)`（过期返 `CodeLeaseLost`），租约超时严格执行 `contracts.OnLeaseExpiry`（`leased -> queued`，运行态一律进终态 `outcome_unknown`）。
+3. **50 人双重授权与凭据脱敏**：直接调用 [contracts/policy.go](./contracts/policy.go) 纯函数；透传 `CreatedBy`（`OnBehalfOf`），拦截 `Hop > 0` 传递调用并记 `AuditAuthDenied`；数据库只存令牌、绑定码与一次性 `Grant` 的 SHA-256 哈希。
+4. **无沙箱可恢复与进程树回收**：每次 `Tier1WorkspaceWrite` 工具执行后自动触发 `Workspace.Snapshot` 并发 `EventSnapshot`；`cloud/vcs` Hook 拒绝强推、删 ref、覆盖里程碑标签及无 Grant 推进 `main`；Windows 下 `machine/provider` 必须绑定 **Job Object**（`KILL_ON_JOB_CLOSE`）确保 `Cancel` 彻底杀净子进程树。
+
+---
+
+## 5. 构建、测试与契约验收门禁
 
 ```powershell
-# Note on Windows hosts where default GOCACHE is read-only:
-$env:GOCACHE = "$PWD\.gocache"
+$env:GOCACHE = "$PWD\.gocache"   # 默认缓存只读时启用
 $env:GOFLAGS = "-mod=mod"
-
-gofmt -l .          # must print nothing
-go vet ./...        # must exit 0
-go test ./...       # all unit, conformance, and e2e tests must pass
-go build ./cmd/...  # meshd, meshagent, meshctl must compile cleanly
+gofmt -l .                       # 必须零输出
+go vet ./...                     # 必须退出码 0
+go test ./...                    # 单元 + 契约 + E2E 全绿
+go build ./cmd/...               # 三端二进制编译通过
 ```
 
-### Mandatory Conformance Suites ([contracts/contracttest/suites.go](./contracts/contracttest/suites.go))
-A real backend implementation is **not mergeable** until its test file runs and passes its contract suite:
-- `cloud/identity` → `contracttest.RunDirectory(t, store)`
-- `cloud/scheduler` → `contracttest.RunTaskService(t, newEnv)`
-- `cloud/vcs` + `machine/wsclient` → `contracttest.RunWorkspace(t, newWS)`
-- `cloud/memory` → `contracttest.RunMemory(t, store)`
+真实实现合并前必须在 `_test.go` 跑通 [contracts/contracttest/suites.go](./contracts/contracttest/suites.go)：
+`cloud/identity` → `RunDirectory` | `cloud/scheduler` → `RunTaskService` | `cloud/vcs`+`machine/wsclient` → `RunWorkspace` | `cloud/memory` → `RunMemory`。
 
 ---
 
-## 5. Context Pointers (Docs & Workspace Skills)
+## 6. 按需索引（文档与一线干活 Skill）
 
-Load these only when your task hits the corresponding branch:
-
-### Project Documents
-- **2C2G memory budget, dual-channel topology & multi-user security**: [docs/architecture.md](./docs/architecture.md)
-- **Postgres 16 schema, indexes, FTS/trigram & partitioned audit table**: [deploy/migrations/0001_init.sql](./deploy/migrations/0001_init.sql) & [deploy/postgres-2c2g.conf](./deploy/postgres-2c2g.conf)
-- **Phase 1 per-role deliverables & acceptance gates**: [docs/agents/p1-briefs.md](./docs/agents/p1-briefs.md)
-- **Architecture Decision Records (`0001`–`0004`)**: [docs/adr/](./docs/adr/)
-
-### Worker Execution Skills (`.agents/skills/` — 仅放一线干活 Agent 执行流程)
-- **实现模块或修补行为（先挂 `contracttest` / 红灯单测，再写最小实现转绿）**: `.agents/skills/test-driven-development/SKILL.md`
-- **定位单测失败、并发竞态或协议异常（根因追踪，禁止盲猜乱改）**: `.agents/skills/systematic-debugging/SKILL.md`
-- **提交与汇报完成前的实跑验真门禁**: `.agents/skills/verification-before-completion/SKILL.md`
+- **全仓目录与文件功能速查**：[Architecture.md](./Architecture.md)
+- **Postgres 表结构与 2C2G 参数**：[deploy/migrations/0001_init.sql](./deploy/migrations/0001_init.sql) · [deploy/postgres-2c2g.conf](./deploy/postgres-2c2g.conf)
+- **P1 角色任务书与 ADR**：[docs/agents/p1-briefs.md](./docs/agents/p1-briefs.md) · [docs/adr/](./docs/adr/)
+- **干活 Skill（`.agents/skills/`）**：
+  - 写功能/实现契约：`.agents/skills/test-driven-development/SKILL.md`
+  - 查测试失败/竞态/异常：`.agents/skills/systematic-debugging/SKILL.md`
+  - 提交与报完工前实跑验真：`.agents/skills/verification-before-completion/SKILL.md`

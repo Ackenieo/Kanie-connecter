@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// TaskState is the lifecycle state of a task. See docs/architecture.md for
-// the diagram. The transition table below is normative.
+// TaskState is the lifecycle state of a task. The transition table below is
+// normative.
 type TaskState string
 
 const (
