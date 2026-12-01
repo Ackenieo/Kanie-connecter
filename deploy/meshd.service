@@ -1,0 +1,19 @@
+[Unit]
+Description=Machine Mesh Cloud Broker & VCS Server (meshd)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mesh
+Group=mesh
+Environment=GOMEMLIMIT=300MiB
+EnvironmentFile=/etc/mesh/meshd.env
+ExecStart=/usr/local/bin/meshd -addr :8080 -repos /var/lib/mesh/repos -max-git-packs 3
+Restart=on-failure
+RestartSec=3s
+MemoryMax=950M
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
