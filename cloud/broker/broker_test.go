@@ -505,10 +505,14 @@ func TestMeshToolsAndConfirmRequest(t *testing.T) {
 
 	// 5. mesh_promote (ConfirmGate issues Workspace promote grant -> VCS.Promote succeeds)
 	env.confirm.fn = func(_ context.Context, req c.ConfirmRequest, task c.Task, _ c.Machine) (c.ConfirmResult, error) {
-		g := env.ws.IssuePromoteGrant(task.Project, snap.Changeset, "main", time.Minute)
+		var pArgs c.PromoteArgs
+		if err := json.Unmarshal([]byte(req.Details), &pArgs); err != nil || pArgs.Changeset != snap.Changeset || pArgs.Target != "release" {
+			return c.ConfirmResult{Confirm: req.Confirm, Approved: false}, c.Errorf(c.CodeInvalidArgument, "unexpected confirm details %q", req.Details)
+		}
+		g := env.ws.IssuePromoteGrant(task.Project, pArgs.Changeset, pArgs.Target, time.Minute)
 		return c.ConfirmResult{Confirm: req.Confirm, Approved: true, By: task.CreatedBy, Grant: g}, nil
 	}
-	if promResp := callMesh(t, c1, parent.ID, epoch, c.ToolPromote, c.PromoteArgs{Changeset: snap.Changeset, Target: "main"}); promResp.Error != nil {
+	if promResp := callMesh(t, c1, parent.ID, epoch, c.ToolPromote, c.PromoteArgs{Changeset: snap.Changeset, Target: "release"}); promResp.Error != nil {
 		t.Fatalf("promote failed: %+v", promResp.Error)
 	}
 
