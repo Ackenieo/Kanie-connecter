@@ -280,9 +280,26 @@ func TestOfferClaimBriefLifecycleAndCancel(t *testing.T) {
 	if cancelEnv.Type != c.MsgTaskCancel {
 		t.Fatalf("expected task.cancel, got %s", cancelEnv.Type)
 	}
-	gotTask, _ := env.tasks.Get(ctx, task.ID)
+	gotTask := waitForTaskState(t, ctx, env.tasks, task.ID, c.TaskSucceeded, 2*time.Second)
 	if gotTask.State != c.TaskSucceeded {
 		t.Fatalf("expected succeeded task, got %s", gotTask.State)
+	}
+}
+
+func waitForTaskState(t *testing.T, ctx context.Context, tasks c.TaskService, id c.TaskID, want c.TaskState, timeout time.Duration) c.Task {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		got, err := tasks.Get(ctx, id)
+		if err == nil && got.State == want {
+			return got
+		}
+		if time.Now().After(deadline) {
+			return got
+		}
+		<-ticker.C
 	}
 }
 
@@ -517,6 +534,9 @@ func TestMeshToolsAndConfirmRequest(t *testing.T) {
 	}
 
 	// 6. MsgConfirmRequest -> TaskAwaitingConfirm -> ConfirmGate -> TaskRunning -> MsgConfirmResult
+	env.confirm.fn = func(_ context.Context, req c.ConfirmRequest, task c.Task, _ c.Machine) (c.ConfirmResult, error) {
+		return c.ConfirmResult{Confirm: req.Confirm, Approved: true, By: task.CreatedBy}, nil
+	}
 	cfmReqID := writeEnv(t, c1, c.MsgConfirmRequest, c.ConfirmRequest{
 		Confirm: c.NewConfirmID(), Task: parent.ID, Epoch: epoch, Tool: c.ToolPromote, Summary: "deploy prod",
 	})
