@@ -297,12 +297,17 @@ func (s *Server) execPromote(ctx context.Context, caller c.Machine, task c.Task,
 	if err := s.deps.Tasks.Transition(ctx, caller.ID, task.ID, epoch, c.TaskAwaitingConfirm, nil); err != nil {
 		return nil, toContractError(err)
 	}
+	detailsJSON, err := json.Marshal(args)
+	if err != nil {
+		return nil, c.Errorf(c.CodeInternal, "marshal confirm details")
+	}
 	cReq := c.ConfirmRequest{
 		Confirm: c.NewConfirmID(),
 		Task:    task.ID,
 		Epoch:   epoch,
 		Tool:    c.ToolPromote,
 		Summary: fmt.Sprintf("Promote %s to %s in project %s", args.Changeset, args.Target, task.Project),
+		Details: string(detailsJSON),
 	}
 	cRes, cErr := s.deps.Confirm.RequestConfirm(ctx, cReq, task, caller)
 	if cErr != nil {
