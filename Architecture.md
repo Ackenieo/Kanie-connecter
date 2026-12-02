@@ -25,7 +25,7 @@
 
 ### `cmd/` — 进程组装入口
 - `cmd/meshd/{main,app,http_api,migrate,audit_pg,grants_pg,meshd_test}.go`：云端单二进制组装、内嵌幂等 SQL 迁移、Postgres 审计/Grant、REST 管理接口与租约清扫
-- `cmd/meshagent/main.go`：机器端守护进程入口（支持 `mcp-stdio` 子模式及 `wsclient.NewGit` / `-inmemory` 切换）
+- `cmd/meshagent/{main,register,register_test}.go`：机器端守护进程入口（支持 `mcp-stdio` 子模式、免验证自注册与本地 `machine.json` 凭证持久化及 `wsclient.NewGit` / `-inmemory` 切换）
 - `cmd/meshctl/main.go`：管理员与派单 CLI 入口，转调 `cli.Run`
 
 ### `cloud/` — 云端业务实现
