@@ -3,7 +3,7 @@
 > 维护规则：仅用“一行一文件/目录”记录职责与关键入口；每个 Worktree 结束删除前，将 `.worktree/progress.md` 中的确定性结构变更合入本文件。
 
 ## 1. 运行形态与 2C2G 预算基线
-- **拓扑**：`cmd/meshd`（2C2G 单进程，无 LLM，`GOMEMLIMIT=300MiB`）+ Postgres 16（`<= 400MiB`）+ 裸 Git（`<= 3` 并发 Pack，`<= 600MiB`） ↔ 机器端 `cmd/meshagent`（专用系统账户、无沙箱、出站 WebSocket + `/git/`）。
+- **拓扑**：`cmd/meshd`（2C2G 单进程，无 LLM，`GOMEMLIMIT=300MiB`）+ Postgres 16（`<= 400MiB`，`MaxConns=20`）+ 裸 Git（`<= 3` 并发 Pack，`<= 600MiB`） ↔ 机器端 `cmd/meshagent`（专用系统账户、无沙箱、出站 WebSocket + `/git/`）。
 
 ## 2. 目录与文件索引
 
@@ -18,35 +18,36 @@
 - `contracts/memory.go`：零 LLM 分作用域记忆接口 `Memory`（`user`/`machine`/`project`）与预算受限 `Brief`
 - `contracts/im.go`：平台无关 IM 适配接口 `IM`（收消息、发消息、就地 `Edit`、确认卡片）
 - `contracts/audit.go`：只追加审计事件 `AuditEvent` 与 `AuditSink`
-- `contracts/services.go`：`Clock`、`Directory`/`DirectoryAdmin`、`TaskService`、`Broker` 服务接口
-- `contracts/fakes/*.go`：全接口内存参考实现（并行开发桩与行为基线）
+- `contracts/services.go`：`Clock`、`Directory`/`DirectoryAdmin`、`TaskService`、`Broker`、`GrantStore`、`ConfirmGate`、`VCSAdmin` 接口
+- `contracts/httpapi.go`：`meshctl <-> meshd` REST 路由常量、DTO 与 HTTP 状态码映射
+- `contracts/fakes/*.go`：全接口内存参考实现（含 `grants.go` 单次 SHA-256 Grant 桩）
 - `contracts/contracttest/suites.go`：真实模块必过的 4 套一致性测试（`RunDirectory`/`RunTaskService`/`RunWorkspace`/`RunMemory`）
 
 ### `cmd/` — 进程组装入口
-- `cmd/meshd/main.go`：云端单二进制入口，注入各模块、`/healthz` 与租约过期清扫协程
-- `cmd/meshagent/main.go`：机器端守护进程入口，加载本地工作区与 `daemon`
+- `cmd/meshd/{main,app,http_api,migrate,audit_pg,grants_pg,meshd_test}.go`：云端单二进制组装、内嵌幂等 SQL 迁移、Postgres 审计/Grant、REST 管理接口与租约清扫
+- `cmd/meshagent/main.go`：机器端守护进程入口（支持 `mcp-stdio` 子模式及 `wsclient.NewGit` / `-inmemory` 切换）
 - `cmd/meshctl/main.go`：管理员与派单 CLI 入口，转调 `cli.Run`
 
 ### `cloud/` — 云端业务实现
-- `cloud/identity/identity.go`：用户角色、Telegram `/bind` 一次性码、机器令牌哈希与吊销（待接 Postgres，P1）
-- `cloud/broker/broker.go`：`/v1/machine/connect` WebSocket 会话管理、跨机 `mesh_machine_call` 转发与 Kill Switch（P1）
-- `cloud/scheduler/scheduler.go`：任务队列、租约清扫循环 `RunLeaseSweeper`（待接 Postgres `SKIP LOCKED`，P1）
-- `cloud/memory/memory.go`：记忆存储与 `Brief` 编译（待接 Postgres `tsvector` + `pg_trgm`，P1）
-- `cloud/imgw/imgw.go`：Telegram 长轮询网关、5s 进度节流编辑与档 2 确认卡片超时控制（P3）
-- `cloud/vcs/vcs.go`：`/git/` 裸仓库 Smart-HTTP 服务，内置 3 并发 Pack 信号量（待补只追加 Hook，P1）
+- `cloud/identity/{identity,postgres,identity_test}.go`：Postgres 目录服务，令牌与一次性 `/bind` 码 SHA-256 哈希落库及吊销回调
+- `cloud/broker/{broker,session,rpc,mesh_tools,broker_test}.go`：`/v1/machine/connect` WebSocket 会话、`TaskOffer` 广播、`Hop<=1` 跨机调用路由与 `MsgKill`
+- `cloud/scheduler/{scheduler,postgres,offers,leases,events,scheduler_test}.go`：Postgres `SKIP LOCKED` 抢单、`(lease_holder,lease_epoch)` 栅栏、事件幂等与过期清扫
+- `cloud/memory/{memory,postgres,memory_test}.go`：Postgres `tsvector` + `pg_trgm` 检索与严格受 `BudgetBytes` 限制的 `Brief` 编译
+- `cloud/imgw/{imgw,telegram,router,progress,confirm,imgw_test,telegram_test}.go`：标准库 Telegram 长轮询网关、5s 节流编辑与档 2 确认卡片签发 `Grant`
+- `cloud/vcs/{vcs,backend,guard,promote,vcs_test}.go`：`/git/` 裸仓库 Smart-HTTP（3 并发信号量、pre-CGI pkt-line 与 `pre-receive` 双重只追加防线及 `Promoter`）
 
 ### `machine/` & `cli/` — 机器端与命令行实现
-- `machine/daemon/daemon.go`：出站 WebSocket 重连循环、心跳续租与本地 MCP Server 宿主（P1）
-- `machine/provider/provider.go`：Claude Code / Codex CLI 会话接口 `Provider`/`Session`（Windows Job Object 进程树清理，P1）
-- `machine/wsclient/wsclient.go`：Git 部分克隆、`sparse-checkout`、写后自动 Snapshot 与离线缓冲客户端（P1）
-- `cli/cli.go`：`meshctl` 子命令路由骨架（`user`/`machine`/`task`/`milestone`，P1）
+- `machine/daemon/{daemon,conn,runner,subagent,mcp_http,mcp_stdio,tools,daemon_test}.go`：出站 WebSocket 重连续租、`127.0.0.1:0` JSON-RPC MCP 宿主、15 工具路由及写后自动快照
+- `machine/provider/{provider,claude,codex,script,job_windows,job_unix,provider_test}.go`：Claude/Codex/Script CLI 适配与 Windows Job Object（`KILL_ON_JOB_CLOSE`）/ Unix 进程组清理
+- `machine/wsclient/{wsclient,git,repo,trailers,offline,wsclient_test}.go`：Git `--filter=blob:none` 部分克隆、`--no-cone` 稀疏检出、`SnapshotMeta` Trailer 与 `pending.jsonl` 离线补推
+- `cli/{cli,client,commands,cli_test}.go`：`meshctl` 完整 REST 客户端与 `user`/`machine`/`task`/`milestone` 子命令实现
 
-### `deploy/`、`.github/` & `test/` — CI/CD、部署与验收
-- `.github/workflows/ci-deploy.yml`：每次 Push 跑 `gofmt`/`vet`/`test -race` 并在 Runner 交叉编译静态二进制；`main` 分支经 GitHub Secrets 免泄露 SSH 自动部署并探活 `/healthz`
-- `deploy/migrations/0001_init.sql`：Postgres 16 表结构、部分索引、GIN 全文/三元组索引与按月分区 `audit_events`
-- `deploy/postgres-2c2g.conf`：400MiB 内存预算 Postgres 参数配置
-- `deploy/docker-compose.yml`、`deploy/docker-compose.runtime.yml`、`deploy/Dockerfile`、`deploy/Dockerfile.runtime`、`deploy/meshd.service`：源码构建与预编译二进制免编译上线配置
-- `test/e2e/p0_flow_test.go`：P0 全链路端到端契约闭环测试
+### `deploy/`、`.github/`、`docs/` & `test/` — CI/CD、部署、文档与验收
+- `.github/workflows/ci-deploy.yml`：每次 Push 跑 `gofmt`/`vet`/`test -race -p 1`（含 Postgres 16 Service）并交叉编译；`main` 经 SSH 自动部署探活
+- `deploy/migrations/{0001_init.sql,0002_mvp.sql,embed.go}`：Postgres 16 表结构、GIN/部分索引、`grants`/`schema_migrations` 表与嵌入式 SQL FS
+- `deploy/postgres-2c2g.conf`、`deploy/docker-compose*.yml`、`deploy/Dockerfile*`、`deploy/meshd.service`、`deploy/demo-mvp.ps1`：2C2G 部署配置与 Windows 一键 MVP 演示脚本
+- `docs/mvp-security-check.md`：四大系统不变量与依赖/Git 卫生审计报告
+- `test/e2e/{p0_flow_test,helpers_test,pg_rest_helpers_test,mvp_real_test,binary_smoke_test}.go`：P0 契约闭环、真栈 8 场景 E2E 与真实三端二进制冒烟测试
 
 ### `.agents/` — Agent 工程配置
 - `.agents/hooks.json` & `.agents/hooks/state_reminder.mjs`：新会话启动与上下文压缩时强制提醒回读 `.worktree/{design,progress,working}.md` 与 `Architecture.md`
