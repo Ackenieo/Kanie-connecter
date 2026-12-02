@@ -4,17 +4,18 @@ import "net/http"
 
 // HTTP REST routes for meshctl <-> meshd administration and task operations.
 const (
-	RouteHealthz           = "/healthz"
-	RouteAdminUsers        = "/v1/admin/users"
-	RouteAdminUserBindCode = "/v1/admin/users/{id}/bind-code"
-	RouteAdminMachines     = "/v1/admin/machines"
-	RouteAdminMachineRev   = "/v1/admin/machines/{id}/revoke"
-	RouteAdminPeerRules    = "/v1/admin/peer-rules"
-	RouteTasks             = "/v1/tasks"
-	RouteTaskByID          = "/v1/tasks/{id}"
-	RouteTaskCancel        = "/v1/tasks/{id}/cancel"
-	RouteProjectMilestones = "/v1/projects/{id}/milestones"
-	RouteProjectPromote    = "/v1/projects/{id}/promote"
+	RouteHealthz             = "/healthz"
+	RouteMachineSelfRegister = "/v1/machine/register"
+	RouteAdminUsers          = "/v1/admin/users"
+	RouteAdminUserBindCode   = "/v1/admin/users/{id}/bind-code"
+	RouteAdminMachines       = "/v1/admin/machines"
+	RouteAdminMachineRev     = "/v1/admin/machines/{id}/revoke"
+	RouteAdminPeerRules      = "/v1/admin/peer-rules"
+	RouteTasks               = "/v1/tasks"
+	RouteTaskByID            = "/v1/tasks/{id}"
+	RouteTaskCancel          = "/v1/tasks/{id}/cancel"
+	RouteProjectMilestones   = "/v1/projects/{id}/milestones"
+	RouteProjectPromote      = "/v1/projects/{id}/promote"
 )
 
 // CreateUserRequest creates a new team member.
@@ -35,6 +36,14 @@ type RegisterMachineRequest struct {
 	Owner        UserID   `json:"owner"`
 	Shared       bool     `json:"shared,omitempty"`
 	Dispatchers  []UserID `json:"dispatchers,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// SelfRegisterMachineRequest registers a machine directly on startup without admin auth.
+type SelfRegisterMachineRequest struct {
+	Name         string   `json:"name"`
+	Owner        UserID   `json:"owner,omitempty"`
+	Shared       bool     `json:"shared,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
