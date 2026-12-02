@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,18 +25,21 @@ func main() {
 	dsn := flag.String("dsn", os.Getenv("DATABASE_URL"), "Postgres DSN")
 	adminToken := flag.String("admin-token", os.Getenv("MESH_ADMIN_TOKEN"), "admin bearer token for meshctl REST API")
 	inMemory := flag.Bool("inmemory", false, "run with in-memory stores instead of Postgres")
+	allowOpenDefault := !strings.EqualFold(strings.TrimSpace(os.Getenv("MESH_ALLOW_OPEN_REGISTER")), "false")
+	allowOpenRegister := flag.Bool("allow-open-register", allowOpenDefault, "allow unauthenticated machine self-registration")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	app, err := buildMeshApp(ctx, appConfig{
-		ReposRoot:        *reposRoot,
-		MaxGitPacks:      *maxPacks,
-		DSN:              *dsn,
-		AdminToken:       *adminToken,
-		TelegramBotToken: os.Getenv("TELEGRAM_BOT_TOKEN"),
-		InMemory:         *inMemory,
+		ReposRoot:           *reposRoot,
+		MaxGitPacks:         *maxPacks,
+		DSN:                 *dsn,
+		AdminToken:          *adminToken,
+		TelegramBotToken:    os.Getenv("TELEGRAM_BOT_TOKEN"),
+		InMemory:            *inMemory,
+		DisableOpenRegister: !*allowOpenRegister,
 	})
 	if err != nil {
 		log.Fatal(err)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -8,8 +9,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/machine-mesh/mesh/cloud/broker"
 	"github.com/machine-mesh/mesh/cloud/identity"
 	"github.com/machine-mesh/mesh/cloud/vcs"
@@ -17,18 +21,25 @@ import (
 )
 
 type apiServer struct {
-	dir        identity.Service
-	tasks      c.TaskService
-	broker     *broker.Server
-	vcs        *vcs.Server
-	grants     c.GrantStore
-	audit      c.AuditSink
-	clock      c.Clock
-	adminToken string
-	devNoAuth  bool
+	pool              *pgxpool.Pool
+	dir               identity.Service
+	tasks             c.TaskService
+	broker            *broker.Server
+	vcs               *vcs.Server
+	grants            c.GrantStore
+	audit             c.AuditSink
+	clock             c.Clock
+	adminToken        string
+	devNoAuth         bool
+	allowOpenRegister bool
+
+	mu           sync.Mutex
+	defaultOwner c.UserID
+	resolving    chan struct{}
 }
 
 func (a *apiServer) registerRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST "+c.RouteMachineSelfRegister, a.handleSelfRegisterMachine)
 	mux.HandleFunc("POST "+c.RouteAdminUsers, a.requireAdmin(a.handleCreateUser))
 	mux.HandleFunc("POST "+c.RouteAdminUserBindCode, a.requireAdmin(a.handleCreateBindCode))
 	mux.HandleFunc("POST "+c.RouteAdminMachines, a.requireAdmin(a.handleRegisterMachine))
@@ -102,6 +113,114 @@ func (a *apiServer) handleCreateBindCode(w http.ResponseWriter, r *http.Request)
 	}
 	exp := a.clock.Now().Add(identity.BindCodeTTL).UTC().Format(time.RFC3339)
 	writeJSON(w, http.StatusOK, c.BindCodeResponse{Code: code, ExpiresAt: exp})
+}
+
+func (a *apiServer) handleSelfRegisterMachine(w http.ResponseWriter, r *http.Request) {
+	if !a.allowOpenRegister {
+		writeContractErr(w, c.Errorf(c.CodeDenied, "open machine registration disabled"))
+		return
+	}
+	var req c.SelfRegisterMachineRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		req.Name = "machine"
+	}
+	ownerID, err := a.resolveSelfRegisterOwner(r.Context(), req.Owner)
+	if err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	m, tok, err := a.dir.RegisterMachine(r.Context(), req.Name, ownerID)
+	if err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	m.Shared = req.Owner == "" || req.Shared
+	m.Capabilities = req.Capabilities
+	if err := a.dir.UpdateMachine(r.Context(), m); err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c.RegisterMachineResponse{Machine: m, Token: tok})
+}
+
+func (a *apiServer) resolveSelfRegisterOwner(ctx context.Context, requested c.UserID) (c.UserID, error) {
+	if requested != "" {
+		u, err := a.dir.User(ctx, requested)
+		if err != nil {
+			return "", err
+		}
+		if u.Disabled {
+			return "", c.Errorf(c.CodeDenied, "owner %s is disabled", requested)
+		}
+		return u.ID, nil
+	}
+
+	for {
+		a.mu.Lock()
+		if a.defaultOwner != "" {
+			owner := a.defaultOwner
+			a.mu.Unlock()
+			return owner, nil
+		}
+		waitCh := a.resolving
+		if waitCh == nil {
+			waitCh = make(chan struct{})
+			a.resolving = waitCh
+			a.mu.Unlock()
+			break
+		}
+		a.mu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return "", c.Errorf(c.CodeCancelled, "request cancelled")
+		}
+	}
+
+	owner, err := a.lookupOrCreateDefaultOwner(ctx)
+
+	a.mu.Lock()
+	if err == nil && a.defaultOwner == "" {
+		a.defaultOwner = owner
+	}
+	if a.defaultOwner != "" {
+		owner = a.defaultOwner
+	}
+	ch := a.resolving
+	a.resolving = nil
+	if ch != nil {
+		close(ch)
+	}
+	a.mu.Unlock()
+
+	if err != nil {
+		return "", err
+	}
+	return owner, nil
+}
+
+func (a *apiServer) lookupOrCreateDefaultOwner(ctx context.Context) (c.UserID, error) {
+	if a.pool != nil {
+		var id string
+		err := a.pool.QueryRow(ctx, `SELECT id FROM users ORDER BY created_at ASC LIMIT 1`).Scan(&id)
+		if err == nil && id != "" {
+			return c.UserID(id), nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", c.Errorf(c.CodeInternal, "lookup default owner failed")
+		}
+	}
+	u, err := a.dir.CreateUser(ctx, "default", c.RoleMember)
+	if err != nil {
+		return "", err
+	}
+	return u.ID, nil
 }
 
 func (a *apiServer) handleRegisterMachine(w http.ResponseWriter, r *http.Request) {

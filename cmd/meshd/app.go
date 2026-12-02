@@ -20,13 +20,14 @@ import (
 )
 
 type appConfig struct {
-	ReposRoot        string
-	MaxGitPacks      int
-	DSN              string
-	AdminToken       string
-	TelegramBotToken string
-	InMemory         bool
-	SweepInterval    time.Duration
+	ReposRoot           string
+	MaxGitPacks         int
+	DSN                 string
+	AdminToken          string
+	TelegramBotToken    string
+	InMemory            bool
+	DisableOpenRegister bool
+	SweepInterval       time.Duration
 }
 
 type meshApp struct {
@@ -148,15 +149,17 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 	vcsSrv.RegisterRoutes(mux)
 
 	api := &apiServer{
-		dir:        dir,
-		tasks:      tasks,
-		broker:     brokerSrv,
-		vcs:        vcsSrv,
-		grants:     grants,
-		audit:      audit,
-		clock:      clock,
-		adminToken: cfg.AdminToken,
-		devNoAuth:  cfg.InMemory && cfg.AdminToken == "",
+		pool:              pool,
+		dir:               dir,
+		tasks:             tasks,
+		broker:            brokerSrv,
+		vcs:               vcsSrv,
+		grants:            grants,
+		audit:             audit,
+		clock:             clock,
+		adminToken:        cfg.AdminToken,
+		devNoAuth:         cfg.InMemory && cfg.AdminToken == "",
+		allowOpenRegister: !cfg.DisableOpenRegister,
 	}
 	api.registerRoutes(mux)
 
