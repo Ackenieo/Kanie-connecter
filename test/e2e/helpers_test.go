@@ -53,6 +53,7 @@ func newRealStack(t *testing.T) *realStack {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	clk := fakes.NewClock()
+	clk.Advance(time.Since(clk.Now()))
 
 	var (
 		pool       *pgxpool.Pool
