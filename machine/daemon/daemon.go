@@ -41,11 +41,12 @@ type Config struct {
 
 // Daemon owns the control loop and local MCP server for one machine.
 type Daemon struct {
-	cfg    Config
-	ws     c.Workspace
-	prov   provider.Provider
-	clock  c.Clock
-	mcpBin string
+	cfg         Config
+	ws          c.Workspace
+	prov        provider.Provider
+	clock       c.Clock
+	mcpBin      string
+	providerErr error
 
 	mu             sync.Mutex
 	tasks          map[c.TaskID]*activeTask
@@ -132,8 +133,9 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		clk = c.SystemClock{}
 	}
 	prov := cfg.ProviderImpl
+	var providerErr error
 	if prov == nil {
-		prov = resolveProvider(cfg.Provider, cfg.ProviderBin)
+		prov, providerErr = resolveProvider(cfg.Provider, cfg.ProviderBin)
 	}
 	mcpBin := cfg.MCPBinaryPath
 	if mcpBin == "" {
@@ -145,6 +147,7 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		cfg:            cfg,
 		ws:             ws,
 		prov:           prov,
+		providerErr:    providerErr,
 		clock:          clk,
 		mcpBin:         mcpBin,
 		tasks:          make(map[c.TaskID]*activeTask),
@@ -156,15 +159,11 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 	}
 }
 
-func resolveProvider(name, bin string) provider.Provider {
-	switch name {
-	case "codex":
-		return provider.NewCodex(bin)
-	case "script":
-		return provider.NewScript()
-	default:
-		return provider.NewClaude(bin)
+func resolveProvider(name, bin string) (provider.Provider, error) {
+	if !provider.IsSupportedProvider(name, bin) {
+		return nil, c.Errorf(c.CodeInvalidArgument, "unsupported provider: %q (configured CLI: %q)", name, bin)
 	}
+	return provider.NewProvider(name, bin), nil
 }
 
 // ToolSpecs returns the normative MCP tool surface exposed to the local

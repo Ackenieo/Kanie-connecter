@@ -36,7 +36,7 @@ func main() {
 	name := flag.String("name", "", "machine name (defaults to hostname)")
 	owner := flag.String("owner", "", "optional owner user id")
 	workDir := flag.String("workdir", "./data/agent", "local workspaces directory")
-	prov := flag.String("provider", "claude", "authority agent CLI provider (claude|codex|script)")
+	prov := flag.String("provider", "claude", "authority agent CLI provider (claude|codex|antigravity|dsh|opencode|script)")
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
 	flag.Parse()
