@@ -107,9 +107,14 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		imAdapter = imgw.NewTelegram(cfg.TelegramBotToken, "", nil)
 	}
 	gw := imgw.NewGateway(imgw.Config{TelegramBotToken: cfg.TelegramBotToken}, imgw.Deps{
-		IM:     imAdapter,
-		Dir:    dir,
-		Tasks:  tasks,
+		IM:  imAdapter,
+		Dir: dir,
+		Tasks: notifyingTaskService{
+			TaskService: tasks,
+			notify: func(ctx context.Context, task c.Task) {
+				brokerSrv.NotifyOffer(ctx, task)
+			},
+		},
 		Audit:  audit,
 		Clock:  clock,
 		Grants: grants,
