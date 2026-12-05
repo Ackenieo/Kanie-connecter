@@ -79,6 +79,9 @@ func (s *wsSession) writeLoop(ctx context.Context) {
 // runs the local MCP server, and drives claimed tasks until ctx is cancelled or
 // MsgKill is received.
 func (d *Daemon) Run(ctx context.Context) error {
+	if d.providerErr != nil {
+		return d.providerErr
+	}
 	if d.cfg.CloudURL == "" {
 		return c.Errorf(c.CodeInvalidArgument, "cloud url is required")
 	}

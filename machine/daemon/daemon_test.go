@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -519,4 +521,41 @@ func sendFrame(ctx context.Context, conn *websocket.Conn, typ c.MsgType, payload
 	env, _ := c.NewEnvelope(typ, payload)
 	b, _ := json.Marshal(env)
 	_ = conn.Write(ctx, websocket.MessageText, b)
+}
+
+func TestResolveProvider(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"":            "claude",
+		"claude":      "claude",
+		"codex":       "codex",
+		"script":      "script",
+		"antigravity": "antigravity",
+		"dsh":         "dsh",
+		"opencode":    "opencode",
+	} {
+		prov, err := resolveProvider(name, bin)
+		if err != nil {
+			t.Fatalf("resolveProvider(%q): %v", name, err)
+		}
+		if got := prov.Name(); got != want {
+			t.Errorf("resolveProvider(%q) = %q, want %q", name, got, want)
+		}
+	}
+
+	missing := filepath.Join(t.TempDir(), "missing-cli")
+	if _, err := resolveProvider("antigravity", missing); !c.IsCode(err, c.CodeInvalidArgument) {
+		t.Errorf("resolveProvider with missing CLI = %v, want invalid argument", err)
+	}
+	if _, err := resolveProvider("script", missing); err != nil {
+		t.Errorf("resolveProvider for built-in script: %v", err)
+	}
+
+	d := New(Config{Provider: "typo"}, nil)
+	if err := d.Run(context.Background()); !c.IsCode(err, c.CodeInvalidArgument) || !strings.Contains(err.Error(), "typo") {
+		t.Errorf("Run with unknown provider = %v, want invalid argument for typo", err)
+	}
 }
