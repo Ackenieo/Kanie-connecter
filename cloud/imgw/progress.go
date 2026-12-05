@@ -2,6 +2,7 @@ package imgw
 
 import (
 	"context"
+	"log"
 	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
@@ -13,6 +14,7 @@ type taskProgress struct {
 	lastSentText string
 	pendingText  string
 	dirty        bool
+	submitted    bool
 }
 
 func (g *Gateway) trackTaskProgress(taskID c.TaskID, ref c.IMMessageRef, initialText string) {
@@ -24,8 +26,46 @@ func (g *Gateway) trackTaskProgress(taskID c.TaskID, ref c.IMMessageRef, initial
 		ref:          ref,
 		lastSentAt:   g.now(),
 		lastSentText: initialText,
+		submitted:    true,
 	}
 	g.mu.Unlock()
+}
+
+func (g *Gateway) refreshSubmittedTasks(ctx context.Context) {
+	if g.deps.Tasks == nil {
+		return
+	}
+	g.mu.Lock()
+	var ids []c.TaskID
+	for id, p := range g.progress {
+		if p.submitted {
+			ids = append(ids, id)
+		}
+	}
+	g.mu.Unlock()
+
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		task, err := g.deps.Tasks.Get(ctx, id)
+		if err != nil {
+			log.Printf("imgw: refresh task %s: %s", id, safeErrorText(err))
+			continue
+		}
+		text := formatTaskSummary(task)
+		if err := g.NotifyTaskProgress(ctx, id, text); err != nil {
+			log.Printf("imgw: update task %s: %s", id, safeErrorText(err))
+			continue
+		}
+		if task.State.Terminal() {
+			g.mu.Lock()
+			if p := g.progress[id]; p != nil && !p.dirty && p.lastSentText == text {
+				delete(g.progress, id)
+			}
+			g.mu.Unlock()
+		}
+	}
 }
 
 // NotifyTaskProgress feeds a live task progress line into the per-task 5s

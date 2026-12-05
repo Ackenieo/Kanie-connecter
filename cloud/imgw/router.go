@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -37,12 +38,18 @@ func (g *Gateway) Run(ctx context.Context) error {
 func (g *Gateway) runProgressFlusher(ctx context.Context) {
 	ticker := time.NewTicker(progressFlushInterval)
 	defer ticker.Stop()
+	refresh := time.NewTicker(ProgressDebounce)
+	defer refresh.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-refresh.C:
+			g.refreshSubmittedTasks(ctx)
 		case <-ticker.C:
-			_ = g.FlushProgress(ctx)
+			if err := g.FlushProgress(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("imgw: flush task progress: %s", safeErrorText(err))
+			}
 		}
 	}
 }

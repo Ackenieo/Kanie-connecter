@@ -458,3 +458,41 @@ func TestGatewayConfirmDenyTimeoutAndNoBoundChat(t *testing.T) {
 		t.Fatalf("expected AuditConfirm(allowed=false) on timeout, got %+v", ev)
 	}
 }
+
+func TestGatewayRefreshesSubmittedTaskMessage(t *testing.T) {
+	env := newTestEnv(c.NewProjectID())
+	ctx := startGateway(t, env.gw)
+	alice, err := env.dir.CreateUser(ctx, "alice", c.RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceID := c.IMIdentity{Platform: "telegram", UserID: "101"}
+	chat := c.IMChat{Platform: "telegram", ChatID: "101"}
+	bindThroughGateway(t, ctx, env, alice, aliceID, chat)
+	env.im.SimulateInbound(ctx, c.IMInbound{From: aliceID, Chat: chat, Command: "task", Args: "run tests"})
+	initial := awaitSent(t, env.im.sent)
+	tasks, err := env.tasks.ListByUser(ctx, alice.ID, true)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("list submitted task: %v, %v", tasks, err)
+	}
+	if err := env.tasks.Cancel(ctx, tasks[0].ID, alice); err != nil {
+		t.Fatal(err)
+	}
+	env.clk.Advance(imgw.ProgressDebounce)
+
+	deadline := time.After(7 * time.Second)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		for _, msg := range env.im.Messages() {
+			if msg.Ref == initial.Ref && strings.Contains(msg.Text, "[cancelled]") {
+				return
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("original task message was not updated to cancelled")
+		case <-ticker.C:
+		}
+	}
+}
