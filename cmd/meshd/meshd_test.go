@@ -356,3 +356,29 @@ func TestMeshdOpenSelfRegister(t *testing.T) {
 		})
 	}
 }
+
+type recordingTaskSubmitter struct {
+	c.TaskService
+	task c.Task
+}
+
+func (s recordingTaskSubmitter) Submit(context.Context, c.SubmitRequest) (c.Task, error) {
+	return s.task, nil
+}
+
+func TestIMTaskSubmitNotifiesOnlineMachines(t *testing.T) {
+	task := c.Task{ID: c.NewTaskID()}
+	var offered c.TaskID
+	service := notifyingTaskService{
+		TaskService: recordingTaskSubmitter{task: task},
+		notify: func(_ context.Context, offeredTask c.Task) {
+			offered = offeredTask.ID
+		},
+	}
+	if _, err := service.Submit(context.Background(), c.SubmitRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if offered != task.ID {
+		t.Fatalf("offered task = %q, want %q", offered, task.ID)
+	}
+}
