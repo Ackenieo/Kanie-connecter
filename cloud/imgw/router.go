@@ -57,9 +57,11 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	switch cmd {
 	case "":
 		return
+	case "start", "help":
+		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /status <task_id>, /cancel <task_id> (or send a plain message after binding to run a task).")
 	case "bind":
 		g.handleBind(ctx, in)
-	case "task":
+	case "task", "chat":
 		g.handleTask(ctx, in)
 	case "status":
 		g.handleStatus(ctx, in)
@@ -128,6 +130,9 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
 		g.reply(ctx, in.Chat, fmt.Sprintf("task rejected: %s", safeErrorText(err)))
 		return
 	}
+	if g.deps.OnTaskSubmitted != nil {
+		g.deps.OnTaskSubmitted(ctx, task)
+	}
 
 	initialText := formatTaskSummary(task)
 	if g.deps.IM != nil {
@@ -172,9 +177,13 @@ func (g *Gateway) handleCancel(ctx context.Context, in c.IMInbound) {
 		g.reply(ctx, in.Chat, "usage: /cancel <task_id>")
 		return
 	}
+	before, _ := g.deps.Tasks.Get(ctx, id)
 	if err := g.deps.Tasks.Cancel(ctx, id, user); err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("cancel failed: %s", safeErrorText(err)))
 		return
+	}
+	if g.deps.OnTaskCancelled != nil && before.Assigned != "" {
+		g.deps.OnTaskCancelled(ctx, before)
 	}
 	g.reply(ctx, in.Chat, fmt.Sprintf("cancelled task %s", id))
 }
