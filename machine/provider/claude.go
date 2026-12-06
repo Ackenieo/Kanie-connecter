@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // ClaudeProvider spawns Claude Code CLI in headless stream-json mode.
@@ -27,11 +29,25 @@ func (p *ClaudeProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, er
 		"--output-format", "stream-json",
 		"--verbose",
 	}
-	if spec.MCPConfigPath != "" {
-		args = append(args, "--mcp-config", spec.MCPConfigPath)
+	mcpPath := spec.MCPConfigPath
+	var cleanup func()
+	if len(spec.MCPServers) > 0 {
+		raw, err := FormatClaudeMCPJSON(spec.MCPServers)
+		if err != nil {
+			return nil, c.Errorf(c.CodeInternal, "format claude mcp config: %v", err)
+		}
+		tmpPath, rm, err := writeTempMCPFile("mesh-claude-mcp-*.json", raw)
+		if err != nil {
+			return nil, c.Errorf(c.CodeInternal, "write claude mcp config: %v", err)
+		}
+		mcpPath = tmpPath
+		cleanup = rm
+	}
+	if mcpPath != "" {
+		args = append(args, "--mcp-config", mcpPath)
 	}
 	args = append(args, "--dangerously-skip-permissions")
-	return startCLISession(ctx, p.binary, args, spec, parseClaudeLine)
+	return startCLISessionWithCleanup(ctx, p.binary, args, spec, parseClaudeLine, cleanup)
 }
 
 func parseClaudeLine(line string) []Event {

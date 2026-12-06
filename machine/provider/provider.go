@@ -28,6 +28,7 @@ type SpawnSpec struct {
 	Brief         string
 	WorkspaceRoot string
 	MCPConfigPath string
+	MCPServers    []MCPServerConfig
 	Env           map[string]string
 }
 
@@ -147,9 +148,19 @@ type cliSession struct {
 	done       chan struct{}
 	cancelCh   chan struct{}
 	cancelOnce sync.Once
+	cleanup    func()
 }
 
 func startCLISession(ctx context.Context, binary string, args []string, spec SpawnSpec, parse lineParser) (Session, error) {
+	return startCLISessionWithCleanup(ctx, binary, args, spec, parse, nil)
+}
+
+func startCLISessionWithCleanup(ctx context.Context, binary string, args []string, spec SpawnSpec, parse lineParser, cleanup func()) (Session, error) {
+	runCleanup := func() {
+		if cleanup != nil {
+			cleanup()
+		}
+	}
 	cmd := exec.Command(binary, args...)
 	if spec.WorkspaceRoot != "" {
 		cmd.Dir = spec.WorkspaceRoot
@@ -159,19 +170,23 @@ func startCLISession(ctx context.Context, binary string, args []string, spec Spa
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		runCleanup()
 		return nil, c.Errorf(c.CodeInternal, "stdout pipe: %v", err)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		runCleanup()
 		return nil, c.Errorf(c.CodeInternal, "stderr pipe: %v", err)
 	}
 	if err := cmd.Start(); err != nil {
+		runCleanup()
 		return nil, c.Errorf(c.CodeInternal, "spawn %s: %v", binary, err)
 	}
 	tree, err := attachProcessTree(cmd)
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		runCleanup()
 		return nil, c.Errorf(c.CodeInternal, "attach %s process tree: %v", binary, err)
 	}
 
@@ -182,6 +197,7 @@ func startCLISession(ctx context.Context, binary string, args []string, spec Spa
 		events:   make(chan Event, 64),
 		done:     make(chan struct{}),
 		cancelCh: make(chan struct{}),
+		cleanup:  cleanup,
 	}
 
 	go s.watchContext(ctx)
@@ -221,6 +237,11 @@ func (s *cliSession) run(stdout, stderr io.ReadCloser, parse lineParser) {
 	defer close(s.done)
 	defer close(s.events)
 	defer s.tree.Close()
+	defer func() {
+		if s.cleanup != nil {
+			s.cleanup()
+		}
+	}()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -267,6 +288,14 @@ func buildFullPrompt(spec SpawnSpec) string {
 		return spec.Prompt
 	}
 	return spec.Brief + "\n\n" + spec.Prompt
+}
+
+func cloneEnv(extra map[string]string) map[string]string {
+	out := make(map[string]string, len(extra)+2)
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
 }
 
 func mergeEnv(extra map[string]string) []string {

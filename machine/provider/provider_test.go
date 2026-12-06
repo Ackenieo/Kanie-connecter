@@ -196,6 +196,22 @@ func TestClaudeAndCodexProviders(t *testing.T) {
 	if len(evCodexCmd) != 1 || evCodexCmd[0].Kind != "tool_call" || evCodexCmd[0].Text != "go test" {
 		t.Fatalf("unexpected parseCodexLine cmd: %+v", evCodexCmd)
 	}
+
+	evOCText := parseOpenCodeLine(`{"type":"text","part":{"type":"text","text":"snake ready"}}`)
+	if len(evOCText) != 1 || evOCText[0].Kind != "text" || evOCText[0].Text != "snake ready" {
+		t.Fatalf("unexpected parseOpenCodeLine text: %+v", evOCText)
+	}
+	evOCWrite := parseOpenCodeLine(`{"type":"tool_use","part":{"type":"tool","tool":"write"}}`)
+	if len(evOCWrite) != 1 || evOCWrite[0].Kind != "tool_write" || !evOCWrite[0].WroteFile {
+		t.Fatalf("unexpected parseOpenCodeLine write: %+v", evOCWrite)
+	}
+	evOCBash := parseOpenCodeLine(`{"type":"tool_use","part":{"type":"tool","tool":"bash"}}`)
+	if len(evOCBash) != 1 || evOCBash[0].Kind != "tool_call" || evOCBash[0].Text != "bash" {
+		t.Fatalf("unexpected parseOpenCodeLine bash: %+v", evOCBash)
+	}
+	if NewOpenCode("").Name() != "opencode" {
+		t.Fatalf("expected opencode provider name")
+	}
 }
 
 func TestScriptProviderMCPAndCancel(t *testing.T) {
