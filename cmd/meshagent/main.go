@@ -16,16 +16,26 @@ import (
 
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/machine/daemon"
+	"github.com/machine-mesh/mesh/machine/provider"
 	"github.com/machine-mesh/mesh/machine/wsclient"
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "mcp-stdio" {
-		if err := daemon.RunMCPStdio(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "mcp-stdio:", err)
-			os.Exit(1)
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "mcp-stdio":
+			if err := daemon.RunMCPStdio(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, "mcp-stdio:", err)
+				os.Exit(1)
+			}
+			return
+		case "mcp-config":
+			if err := runMCPConfigCmd(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, "mcp-config:", err)
+				os.Exit(1)
+			}
+			return
 		}
-		return
 	}
 
 	cloudURL := flag.String("cloud", "ws://127.0.0.1:8080/v1/machine/connect", "meshd WebSocket URL")
@@ -36,7 +46,8 @@ func main() {
 	name := flag.String("name", "", "machine name (defaults to hostname)")
 	owner := flag.String("owner", "", "optional owner user id")
 	workDir := flag.String("workdir", "./data/agent", "local workspaces directory")
-	prov := flag.String("provider", "claude", "authority agent CLI provider (claude|codex|script)")
+	prov := flag.String("provider", "claude", "authority agent CLI provider (agy|claude|codex|opencode|gemini|script)")
+	clis := flag.String("clis", "", "comma-separated available CLIs to register (defaults to auto-detecting PATH + -provider)")
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
 	flag.Parse()
@@ -49,7 +60,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	availCLIs := resolveAvailableCLIs(*clis, *prov)
 	extraCaps := splitCaps(*caps)
+	regCaps := appendCLICaps(extraCaps, *prov, availCLIs)
 	id, err := resolveMachineIdentity(ctx, registerOpts{
 		CloudURL:    *cloudURL,
 		RegisterURL: *registerURL,
@@ -57,7 +70,7 @@ func main() {
 		Name:        *name,
 		Owner:       c.UserID(strings.TrimSpace(*owner)),
 		Token:       *token,
-		ExtraCaps:   extraCaps,
+		ExtraCaps:   regCaps,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -80,20 +93,99 @@ func main() {
 	}
 
 	d := daemon.New(daemon.Config{
-		CloudURL:  *cloudURL,
-		Token:     id.Token,
-		MachineID: id.MachineID,
-		WorkDir:   *workDir,
-		Provider:  *prov,
-		MaxTasks:  *maxTasks,
-		ExtraCaps: extraCaps,
+		CloudURL:      *cloudURL,
+		Token:         id.Token,
+		MachineID:     id.MachineID,
+		WorkDir:       *workDir,
+		Provider:      *prov,
+		AvailableCLIs: availCLIs,
+		MaxTasks:      *maxTasks,
+		ExtraCaps:     extraCaps,
 	}, ws)
 
-	log.Printf("meshagent starting (machine_id=%s, name=%s, cloud=%s, vcs=%s, inmemory=%v, provider=%s, tools=%d)",
-		id.MachineID, id.Name, *cloudURL, derivedVCS, *inMemory, *prov, len(d.ToolSpecs()))
+	log.Printf("meshagent starting (machine_id=%s, name=%s, cloud=%s, vcs=%s, inmemory=%v, provider=%s, clis=%v, tools=%d)",
+		id.MachineID, id.Name, *cloudURL, derivedVCS, *inMemory, *prov, availCLIs, len(d.ToolSpecs()))
 	if err := d.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func resolveAvailableCLIs(clisFlag, primary string) []string {
+	var list []string
+	if strings.TrimSpace(clisFlag) != "" {
+		list = splitCaps(clisFlag)
+	} else {
+		list = provider.DetectAvailableCLIs()
+	}
+	if p := strings.ToLower(strings.TrimSpace(primary)); p != "" && p != "script" {
+		list = append([]string{p}, list...)
+	}
+	return provider.NormalizeCLIList(list)
+}
+
+func appendCLICaps(extra []string, primary string, clis []string) []string {
+	out := make([]string, 0, len(extra)+len(clis)+1)
+	if p := strings.ToLower(strings.TrimSpace(primary)); p != "" {
+		out = append(out, "provider:"+p)
+	}
+	for _, cliName := range clis {
+		out = append(out, "cli:"+cliName)
+	}
+	out = append(out, extra...)
+	return out
+}
+
+func runMCPConfigCmd(args []string) error {
+	fs := flag.NewFlagSet("mcp-config", flag.ContinueOnError)
+	cliName := fs.String("cli", "opencode", "target CLI format (agy|claude|codex|codex-args|opencode|gemini)")
+	url := fs.String("url", "http://127.0.0.1:8080/mcp/example", "local MCP HTTP endpoint URL")
+	bin := fs.String("bin", "", "path to meshagent binary (defaults to current executable)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	exe := *bin
+	if exe == "" {
+		exe, _ = os.Executable()
+	}
+	servers := []provider.MCPServerConfig{{
+		Name:    "mesh",
+		Command: exe,
+		Args:    []string{"mcp-stdio", "-url", *url},
+		URL:     *url,
+	}}
+	switch strings.ToLower(strings.TrimSpace(*cliName)) {
+	case "agy":
+		b, err := provider.MergeAgyMCPConfigJSON(nil, servers)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+	case "claude":
+		b, err := provider.FormatClaudeMCPJSON(servers)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+	case "opencode":
+		b, err := provider.FormatOpenCodeConfigJSON(servers)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+	case "codex":
+		fmt.Print(provider.FormatCodexMCPTOML(servers))
+	case "codex-args":
+		fmt.Println(strings.Join(provider.FormatCodexMCPConfigArgs(servers), " "))
+	case "gemini":
+		b, err := provider.MergeGeminiSettingsJSON(nil, servers)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+	default:
+		return c.Errorf(c.CodeInvalidArgument, "unsupported cli %q (expected agy|claude|codex|codex-args|opencode|gemini)", *cliName)
+	}
+	return nil
 }
 
 func deriveVCSURL(cloudURL string) string {

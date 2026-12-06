@@ -25,6 +25,7 @@ type Config struct {
 	Token             string
 	WorkDir           string
 	Provider          string // default "claude"
+	AvailableCLIs     []string
 	MaxTasks          int
 	ExtraCaps         []string
 	AgentVersion      string
@@ -158,8 +159,14 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 
 func resolveProvider(name, bin string) provider.Provider {
 	switch name {
+	case "agy":
+		return provider.NewAgy(bin)
 	case "codex":
 		return provider.NewCodex(bin)
+	case "opencode":
+		return provider.NewOpenCode(bin)
+	case "gemini":
+		return provider.NewGemini(bin)
 	case "script":
 		return provider.NewScript()
 	default:

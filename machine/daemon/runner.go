@@ -4,8 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
+	"strings"
 	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
@@ -82,26 +81,15 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	}()
 
 	mcpURL := d.taskMCPURL(at.task.ID)
-	mcpConfigPath, cleanupCfg, cfgErr := d.writeMCPConfig(at.task.ID, mcpURL)
-	if cfgErr != nil {
-		d.sendTaskResult(at, c.TaskFailed, c.TaskResult{
-			Summary: "failed to write mcp config",
-			Error:   asContractErr(cfgErr),
-		})
-		return
-	}
-	defer cleanupCfg()
+	mcpServers := d.buildTaskMCPServers(mcpURL)
 
-	briefText := ""
-	if brief != nil {
-		briefText = brief.Text
-	}
+	briefText := d.buildAuthorityBrief(brief)
 	sess, err := d.prov.Spawn(ctx, provider.SpawnSpec{
 		Task:          at.task.ID,
 		Prompt:        at.task.Prompt,
 		Brief:         briefText,
 		WorkspaceRoot: wsHandle.Root,
-		MCPConfigPath: mcpConfigPath,
+		MCPServers:    mcpServers,
 		Env: map[string]string{
 			"MESH_MCP_URL": mcpURL,
 			"MESH_TASK_ID": string(at.task.ID),
@@ -183,32 +171,32 @@ func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess prov
 	return lastSummary, exitCode, sawExit
 }
 
-func (d *Daemon) writeMCPConfig(taskID c.TaskID, mcpURL string) (string, func(), error) {
-	if d.mcpBin == "" {
-		return "", func() {}, nil
+func (d *Daemon) buildTaskMCPServers(mcpURL string) []provider.MCPServerConfig {
+	if d.mcpBin == "" || mcpURL == "" {
+		return nil
 	}
-	dir := os.TempDir()
-	if d.cfg.WorkDir != "" {
-		_ = os.MkdirAll(d.cfg.WorkDir, 0o755)
-		dir = d.cfg.WorkDir
+	return []provider.MCPServerConfig{{
+		Name:    "mesh",
+		Command: d.mcpBin,
+		Args:    []string{"mcp-stdio", "-url", mcpURL},
+		URL:     mcpURL,
+	}}
+}
+
+func (d *Daemon) buildAuthorityBrief(brief *c.Brief) string {
+	var parts []string
+	if len(d.cfg.AvailableCLIs) > 1 {
+		parts = append(parts, fmt.Sprintf(
+			"[Mesh Authority Runtime] Available local CLIs on this machine: %s (authority: %s). "+
+				"You may execute directly or invoke MCP tool `agent_spawn(provider, prompt)` to delegate to another local CLI, "+
+				"or `mesh_machine_list` / `mesh_delegate` for other machines.",
+			strings.Join(d.cfg.AvailableCLIs, ", "), d.prov.Name(),
+		))
 	}
-	path := filepath.Join(dir, fmt.Sprintf("mesh-mcp-%s.json", taskID))
-	cfg := map[string]any{
-		"mcpServers": map[string]any{
-			"mesh": map[string]any{
-				"command": d.mcpBin,
-				"args":    []string{"mcp-stdio", "--url", mcpURL},
-			},
-		},
+	if brief != nil && strings.TrimSpace(brief.Text) != "" {
+		parts = append(parts, brief.Text)
 	}
-	raw, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return "", func() {}, err
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		return "", func() {}, err
-	}
-	return path, func() { _ = os.Remove(path) }, nil
+	return strings.Join(parts, "\n\n")
 }
 
 func (d *Daemon) sendTaskResult(at *activeTask, state c.TaskState, res c.TaskResult) {
