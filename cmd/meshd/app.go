@@ -113,27 +113,46 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Audit:  audit,
 		Clock:  clock,
 		Grants: grants,
+		OnTaskSubmitted: func(ctx context.Context, task c.Task) {
+			if brokerSrv != nil {
+				brokerSrv.NotifyOffer(ctx, task)
+			}
+		},
+		OnTaskCancelled: func(ctx context.Context, task c.Task) {
+			if brokerSrv != nil && task.Assigned != "" {
+				_ = brokerSrv.CancelTask(ctx, task.Assigned, task.ID, "cancelled via IM")
+			}
+		},
 	})
 
+	onProgress := func(ctx context.Context, taskID c.TaskID, text string) {
+		if imEnabled {
+			// Best-effort debounced IM progress update.
+			_ = gw.NotifyTaskProgress(ctx, taskID, text)
+		}
+	}
+
 	router := broker.NewRouter(broker.Deps{
-		Dir:     dir,
-		Tasks:   tasks,
-		Mem:     mem,
-		Audit:   audit,
-		Clock:   clock,
-		Grants:  grants,
-		Confirm: gw,
-		VCS:     vcsSrv,
+		Dir:            dir,
+		Tasks:          tasks,
+		Mem:            mem,
+		Audit:          audit,
+		Clock:          clock,
+		Grants:         grants,
+		Confirm:        gw,
+		VCS:            vcsSrv,
+		OnTaskProgress: onProgress,
 	})
 	brokerSrv = broker.NewServer(broker.Deps{
-		Dir:     dir,
-		Tasks:   tasks,
-		Mem:     mem,
-		Audit:   audit,
-		Clock:   clock,
-		Grants:  grants,
-		Confirm: gw,
-		VCS:     vcsSrv,
+		Dir:            dir,
+		Tasks:          tasks,
+		Mem:            mem,
+		Audit:          audit,
+		Clock:          clock,
+		Grants:         grants,
+		Confirm:        gw,
+		VCS:            vcsSrv,
+		OnTaskProgress: onProgress,
 	}, router)
 
 	mux := http.NewServeMux()

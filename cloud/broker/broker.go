@@ -27,14 +27,15 @@ const (
 
 // Deps bundles the collaborators injected by cmd/meshd.
 type Deps struct {
-	Dir     c.Directory
-	Tasks   c.TaskService
-	Mem     c.Memory
-	Audit   c.AuditSink
-	Clock   c.Clock
-	Grants  c.GrantStore
-	Confirm c.ConfirmGate
-	VCS     c.VCSAdmin
+	Dir            c.Directory
+	Tasks          c.TaskService
+	Mem            c.Memory
+	Audit          c.AuditSink
+	Clock          c.Clock
+	Grants         c.GrantStore
+	Confirm        c.ConfirmGate
+	VCS            c.VCSAdmin
+	OnTaskProgress func(ctx context.Context, taskID c.TaskID, text string)
 }
 
 // Router implements contracts.Broker over active machine WebSocket sessions.
