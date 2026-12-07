@@ -10,6 +10,7 @@ const (
 	RouteAdminUserBindCode   = "/v1/admin/users/{id}/bind-code"
 	RouteAdminMachines       = "/v1/admin/machines"
 	RouteAdminMachineRev     = "/v1/admin/machines/{id}/revoke"
+	RouteAdminMachineByID    = "/v1/admin/machines/{id}"
 	RouteAdminPeerRules      = "/v1/admin/peer-rules"
 	RouteTasks               = "/v1/tasks"
 	RouteTaskByID            = "/v1/tasks/{id}"
@@ -51,6 +52,11 @@ type SelfRegisterMachineRequest struct {
 type RegisterMachineResponse struct {
 	Machine Machine `json:"machine"`
 	Token   string  `json:"token"`
+}
+
+// RenameMachineRequest changes the display name for an existing machine.
+type RenameMachineRequest struct {
+	Name string `json:"name"`
 }
 
 // MachineStatus enriches Machine with live broker presence.
