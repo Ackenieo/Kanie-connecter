@@ -4,6 +4,8 @@
 //	meshctl machine register|list|rename|grant-peer|revoke
 //	meshctl task submit|status|cancel
 //	meshctl milestone tag|promote
+//	meshctl ide install|uninstall|status
+//	meshctl mcp-serve
 //
 // Owner: Daemon Agent (machine/daemon + machine/provider + cli).
 package cli
@@ -61,6 +63,10 @@ func RunWithClient(ctx context.Context, args []string, out io.Writer, httpClient
 		return runTask(ctx, cl, &opts, subArgs, out)
 	case "milestone":
 		return runMilestone(ctx, cl, &opts, subArgs, out)
+	case "ide":
+		return runIDE(&opts, subArgs, out)
+	case "mcp-serve":
+		return runMCPServe(ctx, cl, &opts, subArgs, out)
 	default:
 		return c.Errorf(c.CodeInvalidArgument, "unknown command %q", group)
 	}
@@ -74,6 +80,6 @@ func envOr(key, fallback string) string {
 }
 
 func printHelp(out io.Writer) {
-	fmt.Fprintln(out, "meshctl — Machine Mesh admin & task CLI")
-	fmt.Fprintln(out, "Usage: meshctl [--server URL] [--token TOK] [--json] <user|machine|task|milestone> <subcommand> [flags]")
+	fmt.Fprintln(out, "meshctl — Machine Mesh admin, task & IDE MCP CLI")
+	fmt.Fprintln(out, "Usage: meshctl [--server URL] [--token TOK] [--json] <user|machine|task|milestone|ide|mcp-serve> [subcommand] [flags]")
 }

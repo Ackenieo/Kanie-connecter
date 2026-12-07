@@ -75,7 +75,7 @@ type ConsoleExecResult struct {
 }
 
 type AgentSpawnArgs struct {
-	Provider      string      `json:"provider"` // "claude" | "codex"
+	Provider      string      `json:"provider"` // "agy" | "claude" | "codex" | "opencode" | "gemini"
 	Prompt        string      `json:"prompt"`
 	Project       ProjectID   `json:"project,omitempty"`
 	BaseChangeset ChangesetID `json:"base_changeset,omitempty"`
@@ -182,8 +182,8 @@ var ToolSpecs = []ToolSpec{
 	{ToolConsoleExec, "Run a shell command on this machine as the agent OS user. No sandbox; output truncated.",
 		raw(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":3600},"env":{"type":"object","additionalProperties":{"type":"string"}}}}`),
 		ConsoleExecArgs{}},
-	{ToolAgentSpawn, "Start a coding agent CLI session (claude/codex) in a fresh workspace.",
-		raw(`{"type":"object","required":["provider","prompt"],"properties":{"provider":{"type":"string","enum":["claude","codex"]},"prompt":{"type":"string"},"project":{"type":"string"},"base_changeset":{"type":"string"}}}`),
+	{ToolAgentSpawn, "Start a coding agent CLI session (agy/claude/codex/opencode/gemini) in a fresh workspace.",
+		raw(`{"type":"object","required":["provider","prompt"],"properties":{"provider":{"type":"string","enum":["agy","claude","codex","opencode","gemini"]},"prompt":{"type":"string"},"project":{"type":"string"},"base_changeset":{"type":"string"}}}`),
 		AgentSpawnArgs{}},
 	{ToolAgentList, "List agent CLI sessions on this machine.",
 		raw(`{"type":"object","properties":{}}`), struct{}{}},

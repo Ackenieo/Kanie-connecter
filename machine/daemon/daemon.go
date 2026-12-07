@@ -9,6 +9,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"os"
 	"sync"
@@ -25,6 +26,7 @@ type Config struct {
 	Token             string
 	WorkDir           string
 	Provider          string // default "claude"
+	AvailableCLIs     []string
 	MaxTasks          int
 	ExtraCaps         []string
 	AgentVersion      string
@@ -133,9 +135,8 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		clk = c.SystemClock{}
 	}
 	prov := cfg.ProviderImpl
-	var providerErr error
 	if prov == nil {
-		prov, providerErr = resolveProvider(cfg.Provider, cfg.ProviderBin)
+		prov = resolveProviderOrDefault(cfg.Provider, cfg.ProviderBin, nil)
 	}
 	mcpBin := cfg.MCPBinaryPath
 	if mcpBin == "" {
@@ -147,7 +148,6 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		cfg:            cfg,
 		ws:             ws,
 		prov:           prov,
-		providerErr:    providerErr,
 		clock:          clk,
 		mcpBin:         mcpBin,
 		tasks:          make(map[c.TaskID]*activeTask),
@@ -164,6 +164,18 @@ func resolveProvider(name, bin string) (provider.Provider, error) {
 		return nil, c.Errorf(c.CodeInvalidArgument, "unsupported provider: %q (configured CLI: %q)", name, bin)
 	}
 	return provider.NewProvider(name, bin), nil
+}
+
+func resolveProviderOrDefault(name, bin string, fallback provider.Provider) provider.Provider {
+	prov, err := resolveProvider(name, bin)
+	if err == nil {
+		return prov
+	}
+	slog.Warn("provider resolve failed, falling back to default agent", "provider", name, "err", err)
+	if fallback != nil {
+		return fallback
+	}
+	return provider.NewClaude(bin)
 }
 
 // ToolSpecs returns the normative MCP tool surface exposed to the local

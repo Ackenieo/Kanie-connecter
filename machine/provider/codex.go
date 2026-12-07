@@ -22,12 +22,13 @@ func NewCodex(binary string) Provider {
 func (p *CodexProvider) Name() string { return "codex" }
 
 func (p *CodexProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, error) {
-	args := []string{"exec", "--json", buildFullPrompt(spec)}
+	args := make([]string, 0, 8)
+	if len(spec.MCPServers) > 0 {
+		args = append(args, FormatCodexMCPConfigArgs(spec.MCPServers)...)
+	}
+	args = append(args, "exec", "--json", "--full-auto", buildFullPrompt(spec))
 	if spec.MCPConfigPath != "" {
-		env := make(map[string]string, len(spec.Env)+1)
-		for k, v := range spec.Env {
-			env[k] = v
-		}
+		env := cloneEnv(spec.Env)
 		env["MESH_MCP_CONFIG"] = spec.MCPConfigPath
 		spec.Env = env
 	}

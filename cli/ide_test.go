@@ -1,0 +1,219 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+)
+
+func TestIDEMCPServerLifecycleAndTools(t *testing.T) {
+	uid := c.NewUserID()
+	mid := c.NewMachineID()
+	tid := c.NewTaskID()
+	pid := c.NewProjectID()
+	cs := c.ChangesetFromHash("0123456789abcdef0123456789abcdef01234567")
+
+	var gotSubmit c.SubmitRequest
+	var gotCancel bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer adm_tok" {
+			http.Error(w, "unauth", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == c.RouteAdminMachines:
+			_ = json.NewEncoder(w).Encode(c.ListMachinesResponse{
+				Machines: []c.MachineStatus{
+					{Machine: c.Machine{ID: mid, Name: "win-1", Capabilities: []string{"os:windows", "cli:opencode", "cli:codex"}}, Online: true},
+					{Machine: c.Machine{ID: c.NewMachineID(), Name: "off-2", Capabilities: []string{"os:linux"}}, Online: false},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == c.RouteTasks:
+			_ = json.NewDecoder(r.Body).Decode(&gotSubmit)
+			_ = json.NewEncoder(w).Encode(c.Task{ID: tid, Project: gotSubmit.Project, CreatedBy: gotSubmit.CreatedBy, State: c.TaskQueued})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/tasks/"+string(tid):
+			_ = json.NewEncoder(w).Encode(c.TaskStatusResponse{
+				Task: c.Task{ID: tid, Project: pid, State: c.TaskSucceeded, HeadChangeset: cs},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/tasks/"+string(tid)+"/cancel":
+			gotCancel = true
+			_ = json.NewEncoder(w).Encode(c.OKResponse{OK: true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mcp := &ideMCPServer{
+		cl:          NewClient(srv.URL, "adm_tok", srv.Client()),
+		defaultUser: uid,
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mesh_machine_list","arguments":{"online_only":true,"capability":"cli:codex"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mesh_task_submit","arguments":{"prompt":"build snake","machine":"` + string(mid) + `"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mesh_task_status","arguments":{"task":"` + string(tid) + `","wait_s":5}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"mesh_task_cancel","arguments":{"task":"` + string(tid) + `"}}}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	if err := mcp.serveStdio(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("serveStdio: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("expected 6 JSON-RPC responses (notification omitted), got %d:\n%s", len(lines), out.String())
+	}
+
+	// Verify initialize & tools/list
+	if !strings.Contains(lines[0], `"machine-mesh-ide"`) {
+		t.Fatalf("unexpected initialize response: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"mesh_task_submit"`) || !strings.Contains(lines[1], `"mesh_machine_list"`) {
+		t.Fatalf("unexpected tools/list response: %s", lines[1])
+	}
+	// Verify filtered machine list returns only win-1
+	var listResp struct {
+		Result c.ToolResult `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &listResp); err != nil || len(listResp.Result.Content) == 0 {
+		t.Fatalf("decode mesh_machine_list response: %v (%s)", err, lines[2])
+	}
+	if !strings.Contains(listResp.Result.Content[0].Text, `"win-1"`) || strings.Contains(listResp.Result.Content[0].Text, `"off-2"`) {
+		t.Fatalf("unexpected mesh_machine_list response: %s", listResp.Result.Content[0].Text)
+	}
+	// Verify task submit used defaultUser and generated project id
+	if gotSubmit.CreatedBy != uid || !gotSubmit.Project.Valid() || gotSubmit.TargetMachine != mid {
+		t.Fatalf("unexpected submit payload: %+v", gotSubmit)
+	}
+	if !strings.Contains(lines[4], string(cs)) {
+		t.Fatalf("expected head_changeset in status output: %s", lines[4])
+	}
+	if !gotCancel {
+		t.Fatal("expected cancel endpoint invoked")
+	}
+}
+
+func TestIDEInstallStatusUninstallAgyAndCodex(t *testing.T) {
+	home := t.TempDir()
+	proj := t.TempDir()
+
+	// Seed pre-existing Antigravity (both ~/.gemini/config and ~/.gemini/antigravity) & Codex configs.
+	agGlobalDir := filepath.Join(home, ".gemini", "config")
+	agLegacyDir := filepath.Join(home, ".gemini", "antigravity")
+	codexDir := filepath.Join(home, ".codex")
+	for _, d := range []string{agGlobalDir, agLegacyDir, codexDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(agGlobalDir, "mcp_config.json"), []byte(`{"mcpServers":{"existing":{"command":"keep-me"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte("model = \"gpt-5-codex\"\n\n[mcp_servers.keep]\ncommand = \"uvx\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Install global agyide + gptide
+	var buf bytes.Buffer
+	err := Run([]string{
+		"--server", "http://10.0.0.1:8080",
+		"--token", "adm_secret_do_not_leak",
+		"--json",
+		"ide", "install",
+		"--target", "agyide,gptide",
+		"--home", home,
+		"--bin", `/usr/local/bin/meshctl`,
+		"--default-user", "usr_01test0000000000000000000000",
+	}, &buf)
+	if err != nil {
+		t.Fatalf("ide install global: %v", err)
+	}
+
+	// Verify Antigravity config preserved existing server and did NOT embed token without --embed-token.
+	agRaw, err := os.ReadFile(filepath.Join(agGlobalDir, "mcp_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(agRaw), `"existing"`) || !strings.Contains(string(agRaw), `"mesh"`) {
+		t.Fatalf("unexpected agyide mcp_config.json:\n%s", agRaw)
+	}
+	if strings.Contains(string(agRaw), "adm_secret_do_not_leak") {
+		t.Fatal("token must not be embedded unless --embed-token is explicitly passed")
+	}
+	// Verify legacy ~/.gemini/antigravity/mcp_config.json also updated.
+	if !hasJSONMCPEntry(filepath.Join(agLegacyDir, "mcp_config.json"), "mcpServers", "mesh") {
+		t.Fatal("expected ~/.gemini/antigravity/mcp_config.json to contain mesh entry")
+	}
+
+	// Verify Codex config.toml preserved model & [mcp_servers.keep] and added [mcp_servers.mesh].
+	codexRaw, err := os.ReadFile(filepath.Join(codexDir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexText := string(codexRaw)
+	if !strings.Contains(codexText, `model = "gpt-5-codex"`) || !strings.Contains(codexText, `[mcp_servers.keep]`) || !strings.Contains(codexText, `[mcp_servers.mesh]`) {
+		t.Fatalf("unexpected codex config.toml:\n%s", codexText)
+	}
+
+	// Verify companion skills written for both IDEs.
+	for _, sp := range []string{
+		filepath.Join(home, ".gemini", "config", "skills", skillFolderName, "SKILL.md"),
+		filepath.Join(home, ".codex", "skills", skillFolderName, "SKILL.md"),
+	} {
+		if b, err := os.ReadFile(sp); err != nil || !strings.Contains(string(b), "mesh_machine_list") {
+			t.Fatalf("expected skill file at %s: err=%v", sp, err)
+		}
+	}
+
+	// Re-installing gptide must be idempotent (single [mcp_servers.mesh] block).
+	buf.Reset()
+	if err := Run([]string{"--server", "http://10.0.0.1:8080", "ide", "install", "--target", "gptide", "--home", home, "--bin", "/usr/local/bin/meshctl"}, &buf); err != nil {
+		t.Fatalf("idempotent reinstall: %v", err)
+	}
+	codexRaw2, _ := os.ReadFile(filepath.Join(codexDir, "config.toml"))
+	if strings.Count(string(codexRaw2), "[mcp_servers.mesh]") != 1 {
+		t.Fatalf("expected exactly one [mcp_servers.mesh] block, got:\n%s", codexRaw2)
+	}
+
+	// 2. Project scope must forbid --embed-token.
+	err = Run([]string{"--server", "http://10.0.0.1:8080", "--token", "secret", "ide", "install", "--target", "agyide", "--scope", "project", "--dir", proj, "--embed-token"}, &buf)
+	if !c.IsCode(err, c.CodeInvalidArgument) {
+		t.Fatalf("expected CodeInvalidArgument for --scope project --embed-token, got %v", err)
+	}
+
+	// 3. Status reports configured=true & skill=true, then uninstall cleans cleanly.
+	buf.Reset()
+	if err := Run([]string{"--json", "ide", "status", "--target", "agyide,gptide", "--home", home}, &buf); err != nil {
+		t.Fatalf("ide status: %v", err)
+	}
+	if !strings.Contains(buf.String(), `"configured": true`) || !strings.Contains(buf.String(), `"skill_ready": true`) {
+		t.Fatalf("unexpected ide status output:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	if err := Run([]string{"ide", "uninstall", "--target", "agyide,gptide", "--home", home}, &buf); err != nil {
+		t.Fatalf("ide uninstall: %v", err)
+	}
+	agAfter, _ := os.ReadFile(filepath.Join(agGlobalDir, "mcp_config.json"))
+	if !strings.Contains(string(agAfter), `"existing"`) || strings.Contains(string(agAfter), `"mesh"`) {
+		t.Fatalf("unexpected agyide config after uninstall:\n%s", agAfter)
+	}
+	codexAfter, _ := os.ReadFile(filepath.Join(codexDir, "config.toml"))
+	if !strings.Contains(string(codexAfter), `[mcp_servers.keep]`) || strings.Contains(string(codexAfter), `[mcp_servers.mesh]`) {
+		t.Fatalf("unexpected codex config after uninstall:\n%s", codexAfter)
+	}
+}

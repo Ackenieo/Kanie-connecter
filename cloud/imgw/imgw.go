@@ -34,10 +34,12 @@ type Deps struct {
 		c.Directory
 		c.DirectoryAdmin
 	}
-	Tasks  c.TaskService
-	Audit  c.AuditSink
-	Clock  c.Clock
-	Grants c.GrantStore
+	Tasks           c.TaskService
+	Audit           c.AuditSink
+	Clock           c.Clock
+	Grants          c.GrantStore
+	OnTaskSubmitted func(context.Context, c.Task)
+	OnTaskCancelled func(context.Context, c.Task)
 }
 
 // Gateway coordinates inbound IM commands/callbacks and outbound task updates.

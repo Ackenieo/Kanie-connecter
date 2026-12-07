@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -425,7 +426,9 @@ func (s *Server) handleTaskStart(sess *session, env c.Envelope) {
 	}
 	if err := s.deps.Tasks.Start(sess.ctx, sess.machineID, req.Task, req.Epoch); err != nil {
 		s.sendReplyError(sess, env.ID, toContractError(err))
+		return
 	}
+	s.emitProgress(sess, req.Task, fmt.Sprintf("Task %s [running] machine=%s", req.Task, sess.machineID))
 }
 
 func (s *Server) handleTaskEvent(sess *session, env c.Envelope) {
@@ -439,6 +442,10 @@ func (s *Server) handleTaskEvent(sess *session, env c.Envelope) {
 	}
 	if err := s.deps.Tasks.RecordEvent(sess.ctx, sess.machineID, ev); err != nil {
 		s.sendReplyError(sess, env.ID, toContractError(err))
+		return
+	}
+	if ev.Text != "" && (ev.Kind == c.EventProgress || ev.Kind == c.EventToolCall || ev.Kind == c.EventSnapshot) {
+		s.emitProgress(sess, ev.Task, fmt.Sprintf("Task %s [running] %s: %s", ev.Task, ev.Kind, truncateString(ev.Text, 512)))
 	}
 }
 
@@ -456,6 +463,7 @@ func (s *Server) handleTaskResult(sess *session, env c.Envelope) {
 		return
 	}
 	s.core.notifyTaskUpdate(msg.Task)
+	s.emitProgress(sess, msg.Task, formatTaskResultProgress(msg.Task, msg.State, sess.machineID, msg.Result))
 	if s.deps.Audit != nil {
 		_ = s.deps.Audit.Append(sess.ctx, c.AuditEvent{
 			Kind:    c.AuditTaskTransition,
@@ -466,6 +474,33 @@ func (s *Server) handleTaskResult(sess *session, env c.Envelope) {
 			Detail:  string(msg.State),
 		})
 	}
+}
+
+func (s *Server) emitProgress(sess *session, taskID c.TaskID, text string) {
+	if s.deps.OnTaskProgress == nil {
+		return
+	}
+	cb := s.deps.OnTaskProgress
+	s.spawnSessionWork(sess, func() {
+		pCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cb(pCtx, taskID, text)
+	})
+}
+
+func formatTaskResultProgress(id c.TaskID, state c.TaskState, m c.MachineID, res c.TaskResult) string {
+	var parts []string
+	parts = append(parts, fmt.Sprintf("Task %s [%s] machine=%s", id, state, m))
+	if res.Changeset != "" {
+		parts = append(parts, "changeset="+string(res.Changeset))
+	}
+	if res.Summary != "" {
+		parts = append(parts, "summary="+truncateString(res.Summary, 1024))
+	}
+	if res.Error != nil {
+		parts = append(parts, "error="+res.Error.Error())
+	}
+	return strings.Join(parts, "\n")
 }
 
 func (s *Server) sendReply(sess *session, replyTo c.MessageID, typ c.MsgType, payload any) {
