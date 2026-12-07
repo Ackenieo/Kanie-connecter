@@ -1,7 +1,7 @@
 // Package cli implements the meshctl operator/admin subcommands:
 //
 //	meshctl user create|bind-code
-//	meshctl machine register|list|grant-peer|revoke
+//	meshctl machine register|list|rename|grant-peer|revoke
 //	meshctl task submit|status|cancel
 //	meshctl milestone tag|promote
 //

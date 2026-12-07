@@ -7,6 +7,7 @@ package contracttest
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 func RunDirectory(t *testing.T, dir interface {
 	c.Directory
 	c.DirectoryAdmin
+	c.MachineMetadataAdmin
 }) {
 	t.Helper()
 	ctx := context.Background()
@@ -52,12 +54,38 @@ func RunDirectory(t *testing.T, dir interface {
 	if err != nil || authM.ID != m.ID {
 		t.Fatalf("AuthenticateMachine: %v", err)
 	}
+	testMachineNameAndMetadata(t, ctx, dir, m.ID, tok)
 	// Kill switch must immediately invalidate token.
 	if err := dir.RevokeMachine(ctx, m.ID); err != nil {
 		t.Fatalf("RevokeMachine: %v", err)
 	}
 	if _, err := dir.AuthenticateMachine(ctx, tok); !c.IsCode(err, c.CodeUnauthenticated) {
 		t.Fatalf("revoked machine token still authenticated: %v", err)
+	}
+}
+
+func testMachineNameAndMetadata(t *testing.T, ctx context.Context, dir interface {
+	c.Directory
+	c.MachineMetadataAdmin
+}, id c.MachineID, token string) {
+	t.Helper()
+	if err := dir.RenameMachine(ctx, id, " office "); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.UpdateMachineMetadata(ctx, id, []string{"gpu"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	m, err := dir.AuthenticateMachine(ctx, token)
+	if err != nil || m.ID != id || m.Name != "office" ||
+		!slices.Equal(m.Capabilities, []string{"gpu"}) || !slices.Equal(m.Tools, c.LocalTools) {
+		t.Fatalf("machine after rename and Hello metadata update: %+v, %v", m, err)
+	}
+	if err := dir.UpdateMachineMetadata(ctx, id, []string{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	m, err = dir.Machine(ctx, id)
+	if err != nil || len(m.Capabilities) != 0 {
+		t.Fatalf("explicitly empty capabilities should clear the field: %+v, %v", m, err)
 	}
 }
 

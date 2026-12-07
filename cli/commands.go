@@ -68,7 +68,7 @@ func runUser(ctx context.Context, cl *Client, opts *globalOpts, args []string, o
 
 func runMachine(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl machine <register|list|grant-peer|revoke> [flags]")
+		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl machine <register|list|rename|grant-peer|revoke> [flags]")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -117,6 +117,9 @@ func runMachine(ctx context.Context, cl *Client, opts *globalOpts, args []string
 				m.ID, m.Name, m.Owner, m.Online, m.Shared, strings.Join(m.Capabilities, ","))
 		}
 		return nil
+
+	case "rename":
+		return runMachineRename(ctx, cl, opts, rest, out)
 
 	case "grant-peer":
 		fs := newSubFlagSet("machine grant-peer", opts)

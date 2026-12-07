@@ -25,6 +25,7 @@ type Config struct {
 type Service interface {
 	c.Directory
 	c.DirectoryAdmin
+	c.MachineMetadataAdmin
 }
 
 // NewInMemory returns the reference in-memory directory for local dev and P0
