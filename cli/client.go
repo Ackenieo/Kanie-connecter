@@ -118,6 +118,13 @@ func (cl *Client) GrantPeer(ctx context.Context, rule c.PeerRule) (c.OKResponse,
 	return out, err
 }
 
+func (cl *Client) RenameMachine(ctx context.Context, id c.MachineID, name string) (c.OKResponse, error) {
+	var out c.OKResponse
+	path := strings.Replace(c.RouteAdminMachineByID, "{id}", url.PathEscape(string(id)), 1)
+	err := cl.doJSON(ctx, http.MethodPatch, path, c.RenameMachineRequest{Name: name}, &out)
+	return out, err
+}
+
 func (cl *Client) RevokeMachine(ctx context.Context, machineID c.MachineID) (c.OKResponse, error) {
 	var out c.OKResponse
 	path := fmt.Sprintf("/v1/admin/machines/%s/revoke", url.PathEscape(string(machineID)))

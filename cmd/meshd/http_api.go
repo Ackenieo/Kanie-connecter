@@ -44,6 +44,7 @@ func (a *apiServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+c.RouteAdminUserBindCode, a.requireAdmin(a.handleCreateBindCode))
 	mux.HandleFunc("POST "+c.RouteAdminMachines, a.requireAdmin(a.handleRegisterMachine))
 	mux.HandleFunc("GET "+c.RouteAdminMachines, a.requireAdmin(a.handleListMachines))
+	mux.HandleFunc("PATCH "+c.RouteAdminMachineByID, a.requireAdmin(a.handleRenameMachine))
 	mux.HandleFunc("POST "+c.RouteAdminPeerRules, a.requireAdmin(a.handleSetPeerRule))
 	mux.HandleFunc("POST "+c.RouteAdminMachineRev, a.requireAdmin(a.handleRevokeMachine))
 

@@ -38,6 +38,14 @@ type DirectoryAdmin interface {
 	RevokeMachine(ctx context.Context, id MachineID) error
 }
 
+// MachineMetadataAdmin updates disjoint fields without replacing the machine.
+type MachineMetadataAdmin interface {
+	RenameMachine(ctx context.Context, id MachineID, name string) error
+	// UpdateMachineMetadata stores the machine's advertised capabilities and tools.
+	// Nil fields preserve the corresponding directory values.
+	UpdateMachineMetadata(ctx context.Context, id MachineID, capabilities, tools []string) error
+}
+
 // TaskService is the scheduler. Implemented by cloud/scheduler.
 //
 // Invariants (contracttest.TaskService):
