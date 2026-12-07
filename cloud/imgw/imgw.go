@@ -45,10 +45,11 @@ type Gateway struct {
 	cfg  Config
 	deps Deps
 
-	mu        sync.Mutex
-	userChats map[c.UserID]c.IMChat
-	progress  map[c.TaskID]*taskProgress
-	confirms  map[c.ConfirmID]*pendingConfirm
+	mu         sync.Mutex
+	userChats  map[c.UserID]c.IMChat
+	progress   map[c.TaskID]*taskProgress
+	confirms   map[c.ConfirmID]*pendingConfirm
+	taskDrafts map[string]*taskDraft
 }
 
 var _ c.ConfirmGate = (*Gateway)(nil)
@@ -58,11 +59,12 @@ func NewGateway(cfg Config, deps Deps) *Gateway {
 		deps.Clock = c.SystemClock{}
 	}
 	return &Gateway{
-		cfg:       cfg,
-		deps:      deps,
-		userChats: make(map[c.UserID]c.IMChat),
-		progress:  make(map[c.TaskID]*taskProgress),
-		confirms:  make(map[c.ConfirmID]*pendingConfirm),
+		cfg:        cfg,
+		deps:       deps,
+		userChats:  make(map[c.UserID]c.IMChat),
+		progress:   make(map[c.TaskID]*taskProgress),
+		confirms:   make(map[c.ConfirmID]*pendingConfirm),
+		taskDrafts: make(map[string]*taskDraft),
 	}
 }
 
