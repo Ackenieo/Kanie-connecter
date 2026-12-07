@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // RunDirectory verifies contracts.Directory + contracts.DirectoryAdmin invariants.

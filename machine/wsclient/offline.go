@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 type pendingEntry struct {

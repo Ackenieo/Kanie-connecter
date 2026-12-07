@@ -3,8 +3,8 @@ package daemon
 import (
 	"context"
 
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/machine/provider"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/machine/provider"
 )
 
 func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, args c.AgentSpawnArgs) (c.AgentSession, error) {

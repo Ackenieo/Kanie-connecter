@@ -4,7 +4,7 @@ import (
 	"context"
 	"slices"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // Offers lists queued tasks machine m is eligible for, pinned tasks first,

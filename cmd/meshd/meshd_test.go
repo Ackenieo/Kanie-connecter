@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/machine-mesh/mesh/cli"
-	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/Ackenieo/ssrconnecter/cli"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 func TestMeshdAppRESTAndAuth(t *testing.T) {

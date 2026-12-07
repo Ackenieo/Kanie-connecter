@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"sync"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // Directory is an in-memory contracts.Directory + contracts.DirectoryAdmin.

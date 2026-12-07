@@ -22,7 +22,7 @@ import (
 	"strings"
 	"sync"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // DefaultMaxConcurrentPacks bounds peak git pack memory on a 2C2G host.

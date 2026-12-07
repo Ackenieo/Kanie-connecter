@@ -14,7 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 var errKilled = errors.New("machine killed")

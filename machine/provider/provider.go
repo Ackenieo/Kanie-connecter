@@ -18,7 +18,7 @@ import (
 	"os/exec"
 	"sync"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // SpawnSpec describes one coding-agent CLI invocation.

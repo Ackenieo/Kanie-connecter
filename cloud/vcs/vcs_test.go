@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/machine-mesh/mesh/cloud/vcs"
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/fakes"
+	"github.com/Ackenieo/ssrconnecter/cloud/vcs"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 )
 
 func newTestVCS(t *testing.T, auth bool) (*vcs.Server, *httptest.Server, *fakes.GrantStore, *fakes.Clock, string) {

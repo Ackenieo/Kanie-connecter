@@ -17,12 +17,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Ackenieo/ssrconnecter/cloud/broker"
+	"github.com/Ackenieo/ssrconnecter/cloud/identity"
+	"github.com/Ackenieo/ssrconnecter/cloud/vcs"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/deploy/migrations"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/machine-mesh/mesh/cloud/broker"
-	"github.com/machine-mesh/mesh/cloud/identity"
-	"github.com/machine-mesh/mesh/cloud/vcs"
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/deploy/migrations"
 )
 
 type restAPI struct {

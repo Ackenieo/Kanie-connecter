@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Ackenieo/ssrconnecter/deploy/migrations"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/machine-mesh/mesh/deploy/migrations"
 )
 
 func runMigrations(ctx context.Context, pool *pgxpool.Pool) error {

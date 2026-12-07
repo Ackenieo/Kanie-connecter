@@ -8,9 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/machine-mesh/mesh/cloud/scheduler"
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/fakes"
+	"github.com/Ackenieo/ssrconnecter/cloud/scheduler"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 )
 
 // pgTestDir mirrors DirectoryAdmin writes into Postgres users/machines tables

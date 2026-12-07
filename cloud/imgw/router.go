@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 const progressFlushInterval = 1 * time.Second

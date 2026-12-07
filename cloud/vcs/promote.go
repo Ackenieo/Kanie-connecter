@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 var validTagName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)

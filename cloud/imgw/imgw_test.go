@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/machine-mesh/mesh/cloud/imgw"
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/fakes"
+	"github.com/Ackenieo/ssrconnecter/cloud/imgw"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 )
 
 type testIM struct {

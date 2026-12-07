@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/machine-mesh/mesh/cloud/imgw"
-	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/Ackenieo/ssrconnecter/cloud/imgw"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 func TestTelegramHTTPClientAdapter(t *testing.T) {

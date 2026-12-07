@@ -10,7 +10,7 @@ import (
 	"os"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // RunMCPStdio bridges line-delimited JSON-RPC 2.0 on stdin/stdout to the

@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/machine/provider"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/machine/provider"
 )
 
 func (d *Daemon) handleCallInvoke(ctx context.Context, msgID c.MessageID, inv c.CallInvoke) {

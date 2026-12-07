@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 func TestCLIAllCommands(t *testing.T) {

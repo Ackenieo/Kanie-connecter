@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 func runUser(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {

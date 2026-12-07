@@ -1,4 +1,4 @@
-module github.com/machine-mesh/mesh
+module github.com/Ackenieo/ssrconnecter
 
 go 1.26.0
 

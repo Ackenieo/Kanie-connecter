@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 func TestResolveMachineIdentity_FirstBootRegistersAndPersists(t *testing.T) {

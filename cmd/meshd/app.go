@@ -8,15 +8,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Ackenieo/ssrconnecter/cloud/broker"
+	"github.com/Ackenieo/ssrconnecter/cloud/identity"
+	"github.com/Ackenieo/ssrconnecter/cloud/imgw"
+	"github.com/Ackenieo/ssrconnecter/cloud/memory"
+	"github.com/Ackenieo/ssrconnecter/cloud/scheduler"
+	"github.com/Ackenieo/ssrconnecter/cloud/vcs"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/machine-mesh/mesh/cloud/broker"
-	"github.com/machine-mesh/mesh/cloud/identity"
-	"github.com/machine-mesh/mesh/cloud/imgw"
-	"github.com/machine-mesh/mesh/cloud/memory"
-	"github.com/machine-mesh/mesh/cloud/scheduler"
-	"github.com/machine-mesh/mesh/cloud/vcs"
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/fakes"
 )
 
 type appConfig struct {

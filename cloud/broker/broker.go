@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/coder/websocket"
-	c "github.com/machine-mesh/mesh/contracts"
 )
 
 const (

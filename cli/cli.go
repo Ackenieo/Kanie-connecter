@@ -16,7 +16,7 @@ import (
 	"net/http"
 	"os"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 type globalOpts struct {

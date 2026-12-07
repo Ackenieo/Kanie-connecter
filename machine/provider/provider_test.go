@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 func TestHelperProcess(t *testing.T) {

@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/contracttest"
-	"github.com/machine-mesh/mesh/contracts/fakes"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/contracttest"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 )
 
 func TestFakesPassConformance(t *testing.T) {

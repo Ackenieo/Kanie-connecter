@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 func (s *pgStore) RecordEvent(ctx context.Context, m c.MachineID, ev c.TaskEvent) error {
