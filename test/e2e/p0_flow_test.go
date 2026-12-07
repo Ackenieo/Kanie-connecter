@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/fakes"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 )
 
 // TestP0EndToEndMeshFlow exercises the complete v1 contract chain across

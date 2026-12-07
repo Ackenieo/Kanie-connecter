@@ -5,7 +5,7 @@ import (
 	"log"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 type taskProgress struct {

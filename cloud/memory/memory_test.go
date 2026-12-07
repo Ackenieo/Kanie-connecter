@@ -11,9 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/contracttest"
-	"github.com/machine-mesh/mesh/contracts/fakes"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/contracttest"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 )
 
 func openTestPool(t *testing.T) *pgxpool.Pool {

@@ -9,8 +9,8 @@ package identity
 import (
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/fakes"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 )
 
 // BindCodeTTL is the validity window of a one-time /bind code.

@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // notifyingTaskService announces tasks submitted through the IM gateway.

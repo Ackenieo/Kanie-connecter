@@ -10,11 +10,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/machine-mesh/mesh/cloud/vcs"
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/contracttest"
-	"github.com/machine-mesh/mesh/contracts/fakes"
-	"github.com/machine-mesh/mesh/machine/wsclient"
+	"github.com/Ackenieo/ssrconnecter/cloud/vcs"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/contracttest"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
+	"github.com/Ackenieo/ssrconnecter/machine/wsclient"
 )
 
 func newGitTestEnv(t *testing.T) (c.Workspace, *vcs.Server, *fakes.GrantStore, string, string) {

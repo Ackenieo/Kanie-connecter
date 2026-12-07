@@ -4,8 +4,8 @@ import (
 	"context"
 	"unicode/utf8"
 
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/jackc/pgx/v5/pgxpool"
-	c "github.com/machine-mesh/mesh/contracts"
 )
 
 type pgAuditSink struct {

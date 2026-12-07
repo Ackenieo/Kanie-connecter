@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 func (g *gitWorkspace) remoteURL(project c.ProjectID) string {
