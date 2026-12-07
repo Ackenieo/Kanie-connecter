@@ -9,8 +9,8 @@ package identity
 import (
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/fakes"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 )
 
 // BindCodeTTL is the validity window of a one-time /bind code.
@@ -25,6 +25,7 @@ type Config struct {
 type Service interface {
 	c.Directory
 	c.DirectoryAdmin
+	c.MachineMetadataAdmin
 }
 
 // NewInMemory returns the reference in-memory directory for local dev and P0

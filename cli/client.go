@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // Client calls meshd's HTTP REST API (contracts/httpapi.go).
@@ -115,6 +115,13 @@ func (cl *Client) ListMachines(ctx context.Context) (c.ListMachinesResponse, err
 func (cl *Client) GrantPeer(ctx context.Context, rule c.PeerRule) (c.OKResponse, error) {
 	var out c.OKResponse
 	err := cl.doJSON(ctx, http.MethodPost, c.RouteAdminPeerRules, rule, &out)
+	return out, err
+}
+
+func (cl *Client) RenameMachine(ctx context.Context, id c.MachineID, name string) (c.OKResponse, error) {
+	var out c.OKResponse
+	path := strings.Replace(c.RouteAdminMachineByID, "{id}", url.PathEscape(string(id)), 1)
+	err := cl.doJSON(ctx, http.MethodPatch, path, c.RenameMachineRequest{Name: name}, &out)
 	return out, err
 }
 

@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // PeerHandler handles an inbound CallInvoke on a simulated machine.

@@ -9,8 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/contracttest"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/contracttest"
 )
 
 func TestPostgresContract(t *testing.T) {

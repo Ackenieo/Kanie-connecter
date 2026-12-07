@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 const (
@@ -183,6 +183,14 @@ func parseSlashCommand(text string) (cmd, args string, ok bool) {
 }
 
 func parseCallbackInbound(cb *tgCallbackQuery) (c.IMInbound, bool) {
+	if data, ok := strings.CutPrefix(cb.Data, taskPickerPrefix); ok && cb.Message != nil {
+		return c.IMInbound{
+			From:    c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(cb.From.ID, 10)},
+			Chat:    c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(cb.Message.Chat.ID, 10)},
+			Command: taskPickerCommand,
+			Args:    data,
+		}, true
+	}
 	var confirmID c.ConfirmID
 	var approved bool
 	switch {

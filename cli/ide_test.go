@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 func TestIDEMCPServerLifecycleAndTools(t *testing.T) {

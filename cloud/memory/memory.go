@@ -7,8 +7,8 @@
 package memory
 
 import (
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/contracts/fakes"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 )
 
 // NewInMemory returns the reference Memory store for P0 dev wiring.

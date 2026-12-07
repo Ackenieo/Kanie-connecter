@@ -18,7 +18,7 @@ import (
 	"os/exec"
 	"sync"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // SpawnSpec describes one coding-agent CLI invocation.
@@ -53,6 +53,34 @@ type Session interface {
 type Provider interface {
 	Name() string
 	Spawn(ctx context.Context, spec SpawnSpec) (Session, error)
+}
+
+// IsSupportedProvider reports whether the provider is registered and its CLI is available.
+func IsSupportedProvider(name, bin string) bool {
+	definition, ok := lookupProvider(name)
+	if !ok {
+		return false
+	}
+	if definition.defaultBin == "" {
+		return true
+	}
+	if bin == "" {
+		bin = definition.defaultBin
+	}
+	_, err := exec.LookPath(bin)
+	return err == nil
+}
+
+// NewProvider constructs the named provider, or returns nil for an unknown name.
+func NewProvider(name, bin string) Provider {
+	definition, ok := lookupProvider(name)
+	if !ok {
+		return nil
+	}
+	if bin == "" {
+		bin = definition.defaultBin
+	}
+	return definition.new(bin)
 }
 
 // RunCommand executes cmdline via the OS shell bound to the same OS process-tree

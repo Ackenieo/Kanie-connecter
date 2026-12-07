@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
-	c "github.com/machine-mesh/mesh/contracts"
 )
 
 type outboundMsg struct {
@@ -265,23 +265,12 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) syncMachineMeta(ctx context.Context, m c.Machine, hello c.Hello) {
-	admin, ok := s.deps.Dir.(c.DirectoryAdmin)
-	if !ok {
+	admin, ok := s.deps.Dir.(c.MachineMetadataAdmin)
+	if !ok || (hello.Capabilities == nil && hello.Tools == nil) {
 		return
 	}
-	updated := m
-	changed := false
-	if hello.Capabilities != nil {
-		updated.Capabilities = slices.Clone(hello.Capabilities)
-		changed = true
-	}
-	if hello.Tools != nil {
-		updated.Tools = slices.Clone(hello.Tools)
-		changed = true
-	}
-	if changed {
-		_ = admin.UpdateMachine(ctx, updated)
-	}
+	// Best effort: a metadata failure must not prevent the control handshake.
+	_ = admin.UpdateMachineMetadata(ctx, m.ID, hello.Capabilities, hello.Tools)
 }
 
 func (s *Server) loadHandshakeState(ctx context.Context, mid c.MachineID, running []c.RunningTask) ([]c.TaskID, []c.TaskOffer) {

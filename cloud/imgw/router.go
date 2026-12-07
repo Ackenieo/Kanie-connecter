@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 const progressFlushInterval = 1 * time.Second
@@ -37,12 +38,18 @@ func (g *Gateway) Run(ctx context.Context) error {
 func (g *Gateway) runProgressFlusher(ctx context.Context) {
 	ticker := time.NewTicker(progressFlushInterval)
 	defer ticker.Stop()
+	refresh := time.NewTicker(ProgressDebounce)
+	defer refresh.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-refresh.C:
+			g.refreshSubmittedTasks(ctx)
 		case <-ticker.C:
-			_ = g.FlushProgress(ctx)
+			if err := g.FlushProgress(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("imgw: flush task progress: %s", safeErrorText(err))
+			}
 		}
 	}
 }
@@ -63,6 +70,8 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 		g.handleBind(ctx, in)
 	case "task", "chat":
 		g.handleTask(ctx, in)
+	case taskPickerCommand:
+		g.handleTaskPicker(ctx, in)
 	case "status":
 		g.handleStatus(ctx, in)
 	case "cancel":
@@ -117,17 +126,26 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
 		return
 	}
 
+	if picker, ok := g.deps.IM.(taskPicker); ok {
+		g.showTaskPicker(ctx, picker, in, user, prompt)
+		return
+	}
+	g.submitTask(ctx, in.Chat, user.ID, prompt, "", c.IMMessageRef{})
+}
+
+func (g *Gateway) submitTask(ctx context.Context, chat c.IMChat, user c.UserID, prompt string, target c.MachineID, ref c.IMMessageRef) {
 	proj := g.cfg.DefaultProject
 	if proj == "" {
 		proj = c.NewProjectID()
 	}
 	task, err := g.deps.Tasks.Submit(ctx, c.SubmitRequest{
-		CreatedBy: user.ID,
-		Project:   proj,
-		Prompt:    prompt,
+		CreatedBy:     user,
+		Project:       proj,
+		Prompt:        prompt,
+		TargetMachine: target,
 	})
 	if err != nil {
-		g.reply(ctx, in.Chat, fmt.Sprintf("task rejected: %s", safeErrorText(err)))
+		g.finishTaskPicker(ctx, chat, ref, fmt.Sprintf("task rejected: %s", safeErrorText(err)))
 		return
 	}
 	if g.deps.OnTaskSubmitted != nil {
@@ -135,10 +153,9 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
 	}
 
 	initialText := formatTaskSummary(task)
-	if g.deps.IM != nil {
-		if ref, err := g.deps.IM.Send(ctx, in.Chat, initialText); err == nil {
-			g.trackTaskProgress(task.ID, ref, initialText)
-		}
+	taskRef := g.finishTaskPicker(ctx, chat, ref, initialText)
+	if taskRef.MessageID != "" {
+		g.trackTaskProgress(task.ID, taskRef, initialText)
 	}
 }
 

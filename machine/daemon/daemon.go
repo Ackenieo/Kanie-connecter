@@ -9,14 +9,15 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/machine/provider"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/machine/provider"
 )
 
 // Config configures a machine daemon instance.
@@ -42,11 +43,12 @@ type Config struct {
 
 // Daemon owns the control loop and local MCP server for one machine.
 type Daemon struct {
-	cfg    Config
-	ws     c.Workspace
-	prov   provider.Provider
-	clock  c.Clock
-	mcpBin string
+	cfg         Config
+	ws          c.Workspace
+	prov        provider.Provider
+	clock       c.Clock
+	mcpBin      string
+	providerErr error
 
 	mu             sync.Mutex
 	tasks          map[c.TaskID]*activeTask
@@ -134,7 +136,7 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 	}
 	prov := cfg.ProviderImpl
 	if prov == nil {
-		prov = resolveProvider(cfg.Provider, cfg.ProviderBin)
+		prov = resolveProviderOrDefault(cfg.Provider, cfg.ProviderBin, nil)
 	}
 	mcpBin := cfg.MCPBinaryPath
 	if mcpBin == "" {
@@ -157,21 +159,23 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 	}
 }
 
-func resolveProvider(name, bin string) provider.Provider {
-	switch name {
-	case "agy":
-		return provider.NewAgy(bin)
-	case "codex":
-		return provider.NewCodex(bin)
-	case "opencode":
-		return provider.NewOpenCode(bin)
-	case "gemini":
-		return provider.NewGemini(bin)
-	case "script":
-		return provider.NewScript()
-	default:
-		return provider.NewClaude(bin)
+func resolveProvider(name, bin string) (provider.Provider, error) {
+	if !provider.IsSupportedProvider(name, bin) {
+		return nil, c.Errorf(c.CodeInvalidArgument, "unsupported provider: %q (configured CLI: %q)", name, bin)
 	}
+	return provider.NewProvider(name, bin), nil
+}
+
+func resolveProviderOrDefault(name, bin string, fallback provider.Provider) provider.Provider {
+	prov, err := resolveProvider(name, bin)
+	if err == nil {
+		return prov
+	}
+	slog.Warn("provider resolve failed, falling back to default agent", "provider", name, "err", err)
+	if fallback != nil {
+		return fallback
+	}
+	return provider.NewClaude(bin)
 }
 
 // ToolSpecs returns the normative MCP tool surface exposed to the local

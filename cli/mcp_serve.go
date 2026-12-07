@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 type ideMCPRequest struct {

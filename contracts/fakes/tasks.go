@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // Tasks is an in-memory contracts.TaskService. It is the executable

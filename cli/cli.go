@@ -1,7 +1,7 @@
 // Package cli implements the meshctl operator/admin subcommands:
 //
 //	meshctl user create|bind-code
-//	meshctl machine register|list|grant-peer|revoke
+//	meshctl machine register|list|rename|grant-peer|revoke
 //	meshctl task submit|status|cancel
 //	meshctl milestone tag|promote
 //	meshctl ide install|uninstall|status
@@ -18,7 +18,7 @@ import (
 	"net/http"
 	"os"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 type globalOpts struct {

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
-	"github.com/machine-mesh/mesh/machine/provider"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/Ackenieo/ssrconnecter/machine/provider"
 )
 
 func (d *Daemon) launchTask(runCtx context.Context, task c.Task, lease c.Lease, brief *c.Brief) {

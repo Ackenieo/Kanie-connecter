@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	c "github.com/machine-mesh/mesh/contracts"
+	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 // ScriptStep defines one deterministic action for ScriptProvider.

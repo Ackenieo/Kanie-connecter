@@ -3,7 +3,7 @@
 > **全局铁律（所有 Worker 必读）**
 > 1. 你的工作区应使用独立 Git Worktree（`/teamwork` 中 `workspace: "share"`），分支命名为 `agent/<role>`；开工前必读 `AGENTS.md`、`Design.md`、`Architecture.md`，并在 `.worktree/` 初始化极简 `design.md`、`working.md`、`progress.md`（结项前将结构变更同步回 `Architecture.md`）。
 > 2. **严禁修改 `contracts/` 或他人负责的目录**。若发现契约缺陷，在 `docs/rfc/` 提交提案并通知协调者。
-> 3. 其他尚未完成的模块一律通过 `github.com/machine-mesh/mesh/contracts/fakes` 对接，严格遵守 `Design.md` 单向依赖与编码风格。
+> 3. 其他尚未完成的模块一律通过 `github.com/Ackenieo/ssrconnecter/contracts/fakes` 对接，严格遵守 `Design.md` 单向依赖与编码风格。
 > 4. 交付前必须通过 `go vet ./...`、`go test ./...` 以及对应模块的 `contracts/contracttest` 一致性测试套件。
 > 5. **每完成一件事必须立即用中文提交**，且 Git 身份固定为 `Ackenieo <m13435714563@163.com>`（严禁 AI 署名）。
 
