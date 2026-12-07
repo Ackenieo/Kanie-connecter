@@ -138,15 +138,23 @@ func (t *telegramIM) dispatchUpdate(ctx context.Context, u tgUpdate, handle func
 }
 
 func parseMessageInbound(msg *tgMessage) (c.IMInbound, bool) {
-	cmd, args, ok := parseSlashCommand(msg.Text)
-	if !ok {
+	if cmd, args, ok := parseSlashCommand(msg.Text); ok {
+		return c.IMInbound{
+			From:    c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(msg.From.ID, 10)},
+			Chat:    c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(msg.Chat.ID, 10)},
+			Command: cmd,
+			Args:    args,
+		}, true
+	}
+	trimmed := strings.TrimSpace(msg.Text)
+	if trimmed == "" {
 		return c.IMInbound{}, false
 	}
 	return c.IMInbound{
 		From:    c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(msg.From.ID, 10)},
 		Chat:    c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(msg.Chat.ID, 10)},
-		Command: cmd,
-		Args:    args,
+		Command: "chat",
+		Args:    trimmed,
 	}, true
 }
 

@@ -14,11 +14,7 @@ func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, args c.Agent
 	}
 	prov := d.prov
 	if name != d.cfg.Provider || prov == nil {
-		var err error
-		prov, err = resolveProvider(name, "")
-		if err != nil {
-			return c.AgentSession{}, err
-		}
+		prov = resolveProviderOrDefault(name, "", d.prov)
 	}
 	var wsHandle c.WorkspaceHandle
 	if args.Project != "" || at != nil {

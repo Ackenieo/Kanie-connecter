@@ -372,6 +372,14 @@ func (d *Daemon) clearConn(s *wsSession) {
 
 func (d *Daemon) capabilities() []string {
 	caps := []string{"os:" + runtime.GOOS, "provider:" + d.prov.Name()}
+	for _, cliName := range d.cfg.AvailableCLIs {
+		if t := strings.ToLower(strings.TrimSpace(cliName)); t != "" {
+			capTag := "cli:" + t
+			if !slices.Contains(caps, capTag) {
+				caps = append(caps, capTag)
+			}
+		}
+	}
 	for _, capName := range d.cfg.ExtraCaps {
 		if t := strings.TrimSpace(capName); t != "" && !slices.Contains(caps, t) {
 			caps = append(caps, t)

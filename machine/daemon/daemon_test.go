@@ -530,8 +530,10 @@ func TestResolveProvider(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"":            "claude",
+		"agy":         "agy",
 		"claude":      "claude",
 		"codex":       "codex",
+		"gemini":      "gemini",
 		"script":      "script",
 		"antigravity": "antigravity",
 		"dsh":         "dsh",
@@ -547,7 +549,7 @@ func TestResolveProvider(t *testing.T) {
 	}
 
 	missing := filepath.Join(t.TempDir(), "missing-cli")
-	if _, err := resolveProvider("antigravity", missing); !c.IsCode(err, c.CodeInvalidArgument) {
+	if _, err := resolveProvider("agy", missing); !c.IsCode(err, c.CodeInvalidArgument) {
 		t.Errorf("resolveProvider with missing CLI = %v, want invalid argument", err)
 	}
 	if _, err := resolveProvider("script", missing); err != nil {
@@ -555,7 +557,10 @@ func TestResolveProvider(t *testing.T) {
 	}
 
 	d := New(Config{Provider: "typo"}, nil)
-	if err := d.Run(context.Background()); !c.IsCode(err, c.CodeInvalidArgument) || !strings.Contains(err.Error(), "typo") {
-		t.Errorf("Run with unknown provider = %v, want invalid argument for typo", err)
+	if d.prov == nil || d.prov.Name() != "claude" {
+		t.Errorf("New with unknown provider = %v, want fallback to claude", d.prov)
+	}
+	if got := resolveProviderOrDefault("agy", missing, nil); got == nil || got.Name() != "claude" {
+		t.Errorf("resolveProviderOrDefault with missing CLI = %v, want fallback to claude", got)
 	}
 }
