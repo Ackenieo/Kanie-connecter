@@ -15,12 +15,20 @@ func (s *pgStore) RecordEvent(ctx context.Context, m c.MachineID, ev c.TaskEvent
 	ev.Text = truncateUTF8(ev.Text, c.MaxEventTextBytes)
 
 	var snapshotChangeset c.ChangesetID
-	if ev.Kind == c.EventSnapshot {
+	switch ev.Kind {
+	case c.EventSnapshot:
 		var se c.SnapshotEvent
 		if err := json.Unmarshal(ev.Data, &se); err != nil || !se.Changeset.Valid() {
 			return c.Errorf(c.CodeInvalidArgument, "bad snapshot event")
 		}
 		snapshotChangeset = se.Changeset
+	case c.EventRich:
+		// Presentation payloads are validated at the edge so a malformed one
+		// never reaches storage or the IM gateway.
+		var msg c.RichMessage
+		if err := json.Unmarshal(ev.Data, &msg); err != nil || !msg.Valid() {
+			return c.Errorf(c.CodeInvalidArgument, "bad rich event")
+		}
 	}
 
 	now := s.clock.Now().UTC()

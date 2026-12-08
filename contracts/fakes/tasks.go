@@ -68,7 +68,7 @@ func cloneTelegramCard(card *c.TelegramCard) *c.TelegramCard {
 }
 
 func (s *Tasks) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, error) {
-	if req.ReplyFormat != "" && (req.ReplyFormat != c.ReplyTelegramCard || req.ParentID != "") {
+	if !c.ValidReplyFormat(req.ReplyFormat) || (req.ReplyFormat != "" && req.ParentID != "") {
 		return c.Task{}, c.Errorf(c.CodeInvalidArgument, "unsupported reply format")
 	}
 	if req.Prompt == "" || len(req.Prompt) > c.MaxPromptBytes {
@@ -297,8 +297,13 @@ func (s *Tasks) Transition(_ context.Context, mid c.MachineID, id c.TaskID, epoc
 	if result != nil {
 		r := *result
 		r.TelegramCard = nil
+		r.Rich = nil
 		if to == c.TaskSucceeded && t.ReplyFormat == c.ReplyTelegramCard && result.TelegramCard.Valid() {
 			r.TelegramCard = cloneTelegramCard(result.TelegramCard)
+		}
+		if to == c.TaskSucceeded && t.ReplyFormat == c.ReplyRich && result.Rich.Valid() {
+			msg := *result.Rich
+			r.Rich = &msg
 		}
 		t.Result = &r
 		if r.Changeset != "" {
@@ -331,6 +336,12 @@ func (s *Tasks) RecordEvent(_ context.Context, mid c.MachineID, ev c.TaskEvent) 
 			return c.Errorf(c.CodeInvalidArgument, "bad snapshot event")
 		}
 		t.HeadChangeset = se.Changeset
+	}
+	if ev.Kind == c.EventRich {
+		var msg c.RichMessage
+		if err := json.Unmarshal(ev.Data, &msg); err != nil || !msg.Valid() {
+			return c.Errorf(c.CodeInvalidArgument, "bad rich event")
+		}
 	}
 	s.seen[k] = true
 	s.events[ev.Task] = append(s.events[ev.Task], ev)

@@ -107,8 +107,11 @@ type Task struct {
 type TaskResult struct {
 	Summary      string        `json:"summary"` // <= MaxSummaryBytes
 	TelegramCard *TelegramCard `json:"telegram_card,omitempty"`
-	Changeset    ChangesetID   `json:"changeset,omitempty"`
-	Error        *Error        `json:"error,omitempty"`
+	// Rich is the structured presentation of the final reply. It is kept only
+	// for ReplyFormat == ReplyRich, mirroring the TelegramCard rule.
+	Rich      *RichMessage `json:"rich,omitempty"`
+	Changeset ChangesetID  `json:"changeset,omitempty"`
+	Error     *Error       `json:"error,omitempty"`
 }
 
 // SubmitRequest creates a task. ParentID set => delegation.
@@ -132,6 +135,9 @@ const (
 	EventLog      TaskEventKind = "log"      // truncated tool output
 	EventSnapshot TaskEventKind = "snapshot" // Data = SnapshotEvent
 	EventToolCall TaskEventKind = "tool_call"
+	// EventRich carries a RichMessage in Data: the machine asks for a
+	// particular presentation, the gateway decides how to draw it.
+	EventRich TaskEventKind = "rich"
 )
 
 // TaskEvent is appended to a task's event stream. Seq is per (task, epoch),

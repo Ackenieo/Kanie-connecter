@@ -53,7 +53,7 @@ func (s *pgStore) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, erro
 	if req.Project == "" {
 		return c.Task{}, c.Errorf(c.CodeInvalidArgument, "project required")
 	}
-	if req.ReplyFormat != "" && (req.ReplyFormat != c.ReplyTelegramCard || req.ParentID != "") {
+	if !c.ValidReplyFormat(req.ReplyFormat) || (req.ReplyFormat != "" && req.ParentID != "") {
 		return c.Task{}, c.Errorf(c.CodeInvalidArgument, "invalid task reply format")
 	}
 	creator, err := s.dir.User(ctx, req.CreatedBy)
