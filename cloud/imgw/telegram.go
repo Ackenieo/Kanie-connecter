@@ -59,10 +59,12 @@ type tgUpdate struct {
 }
 
 type tgMessage struct {
-	MessageID int64   `json:"message_id"`
-	From      *tgUser `json:"from,omitempty"`
-	Chat      tgChat  `json:"chat"`
-	Text      string  `json:"text,omitempty"`
+	MessageID      int64      `json:"message_id"`
+	From           *tgUser    `json:"from,omitempty"`
+	Chat           tgChat     `json:"chat"`
+	Text           string     `json:"text,omitempty"`
+	Date           int64      `json:"date,omitempty"`
+	ReplyToMessage *tgMessage `json:"reply_to_message,omitempty"`
 }
 
 type tgCallbackQuery struct {
@@ -138,24 +140,10 @@ func (t *telegramIM) dispatchUpdate(ctx context.Context, u tgUpdate, handle func
 }
 
 func parseMessageInbound(msg *tgMessage) (c.IMInbound, bool) {
-	if cmd, args, ok := parseSlashCommand(msg.Text); ok {
-		return c.IMInbound{
-			From:    c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(msg.From.ID, 10)},
-			Chat:    c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(msg.Chat.ID, 10)},
-			Command: cmd,
-			Args:    args,
-		}, true
-	}
-	trimmed := strings.TrimSpace(msg.Text)
-	if trimmed == "" {
+	if msg == nil || msg.From == nil {
 		return c.IMInbound{}, false
 	}
-	return c.IMInbound{
-		From:    c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(msg.From.ID, 10)},
-		Chat:    c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(msg.Chat.ID, 10)},
-		Command: "chat",
-		Args:    trimmed,
-	}, true
+	return tgMessageToMessage(msg).Inbound()
 }
 
 func parseSlashCommand(text string) (cmd, args string, ok bool) {
