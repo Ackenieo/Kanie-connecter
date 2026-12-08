@@ -72,10 +72,10 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "":
 		return
 	case "start", "help":
-		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /chat <prompt>, /status <task_id>, /cancel <task_id>, /key, /push <machine> <dst_path>, /approve|/deny <confirm_id> (or send a plain message after binding to run a task). Text, photos, files, voice and stickers are accepted; send a document before /push.")
+		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /chat <prompt>, /rich <prompt>, /status <task_id>, /cancel <task_id>, /key, /push <machine> <dst_path>, /approve|/deny <confirm_id> (or send a plain message after binding to run a task). Text, photos, files, voice and stickers are accepted; send a document before /push.")
 	case "bind":
 		g.handleBind(ctx, in)
-	case "task", "chat":
+	case "task", "chat", "rich":
 		g.handleTask(ctx, in, cmd)
 	case "approve", "deny":
 		g.handleTextConfirm(ctx, in, cmd == "approve")
@@ -92,7 +92,7 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "push":
 		g.handlePush(ctx, in)
 	default:
-		g.reply(ctx, in.Chat, "unknown command; available: /bind, /task, /chat, /status, /cancel, /approve, /deny, /key, /push")
+		g.reply(ctx, in.Chat, "unknown command; available: /bind, /task, /chat, /rich, /status, /cancel, /approve, /deny, /key, /push")
 	}
 }
 
@@ -291,8 +291,13 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound, cmd string) {
 
 	var replyFormat string
 	caps := capabilities(adapterForChat(g.deps.IM, in.Chat))
-	if cmd == "chat" && caps.Cards {
-		replyFormat = c.ReplyTelegramCard
+	switch cmd {
+	case "chat":
+		if caps.Cards {
+			replyFormat = c.ReplyTelegramCard
+		}
+	case "rich":
+		replyFormat = c.ReplyRich
 	}
 	if picker, ok := g.deps.IM.(buttonPicker); ok && caps.InlineButtons {
 		g.showTaskPicker(ctx, picker, in, user, prompt, replyFormat)
@@ -307,9 +312,9 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound, cmd string) {
 func (g *Gateway) handleMedia(ctx context.Context, in c.IMInbound) {
 	manifest := strings.TrimSpace(in.Args)
 	if manifest == "" {
-		manifest = "已收到附件。"
+		manifest = "宸叉敹鍒伴檮浠躲€?
 	}
-	g.reply(ctx, in.Chat, manifest+"\n任务只接受文字输入：请用 /task <描述> 或 /chat <问题> 重新发送，附件暂不会传给执行机器。")
+	g.reply(ctx, in.Chat, manifest+"\n浠诲姟鍙帴鍙楁枃瀛楄緭鍏ワ細璇风敤 /task <鎻忚堪> 鎴?/chat <闂> 閲嶆柊鍙戦€侊紝闄勪欢鏆備笉浼氫紶缁欐墽琛屾満鍣ㄣ€?)
 }
 
 func (g *Gateway) submitTask(ctx context.Context, chat c.IMChat, user c.UserID, prompt, replyFormat string, target c.MachineID, ref c.IMMessageRef) {

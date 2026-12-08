@@ -1,4 +1,4 @@
-package imgw
+﻿package imgw
 
 import (
 	"bytes"
@@ -458,6 +458,17 @@ func (t *telegramIM) SendDocument(ctx context.Context, chat c.IMChat, filename s
 		Chat:      chat,
 		MessageID: strconv.FormatInt(msg.MessageID, 10),
 	}, nil
+// sendSticker posts one sticker by file_id. Telegram needs a real file_id
+// (uploaded or from a pack); the gateway supplies those via config.
+func (t *telegramIM) sendSticker(ctx context.Context, chat c.IMChat, fileID string) error {
+	payload := struct {
+		ChatID  string `json:"chat_id"`
+		Sticker string `json:"sticker"`
+	}{
+		ChatID:  chat.ChatID,
+		Sticker: fileID,
+	}
+	return t.call(ctx, "sendSticker", payload, nil)
 }
 
 func (t *telegramIM) getUpdates(ctx context.Context, offset int64, timeoutSec int) ([]tgUpdate, error) {

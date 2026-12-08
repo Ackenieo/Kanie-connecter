@@ -45,6 +45,9 @@ type Deps struct {
 	OnTaskCancelled  func(context.Context, c.Task)
 	OnDocumentStaged func(ctx context.Context, user c.User, doc c.IMDocument, r io.Reader) (c.CreateTransferResponse, error)
 	OnXferDeliver    func(ctx context.Context, user c.User, xferID c.TransferID, machineRef, dstPath, grant string) error
+	// StickerFileIDs maps semantic aliases to platform sticker ids. Empty
+	// entries fall back to the alias emoji, so sticker support is optional.
+	StickerFileIDs map[c.StickerAlias]string
 }
 
 type stageKey struct {

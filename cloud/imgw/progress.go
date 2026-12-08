@@ -17,15 +17,24 @@ type taskProgress struct {
 	dirty       bool
 	submitted   bool
 	terminal    bool
+	// lastSticker is the alias already posted for this task so a repeating
+	// progress line does not spam the same sticker every debounce window.
+	lastSticker c.StickerAlias
 }
 
 type progressMessage struct {
 	text string
 	card *ResultCard
+	// rich is a machine-authored message every adapter renders in its own
+	// native form; text stays the plain fallback every platform can show.
+	rich *c.RichMessage
+	// sticker is a semantic alias sent once, before the text edit.
+	sticker c.StickerAlias
 }
 
 func (m progressMessage) equal(other progressMessage) bool {
-	return m.text == other.text && reflect.DeepEqual(m.card, other.card)
+	return m.text == other.text && m.sticker == other.sticker &&
+		reflect.DeepEqual(m.card, other.card) && reflect.DeepEqual(m.rich, other.rich)
 }
 
 func (g *Gateway) trackTaskProgress(taskID c.TaskID, ref c.IMMessageRef, initialText string) {
@@ -139,7 +148,7 @@ func (g *Gateway) notifyProgress(ctx context.Context, taskID c.TaskID, message p
 	p.dirty = false
 	g.mu.Unlock()
 
-	if err := g.editProgress(ctx, ref, message); err != nil {
+	if err := g.editProgress(ctx, taskID, ref, message); err != nil {
 		g.restorePendingIfClean(taskID, message)
 		return err
 	}
@@ -207,7 +216,7 @@ func (g *Gateway) FlushProgress(ctx context.Context) error {
 
 	var firstErr error
 	for _, item := range due {
-		if err := g.editProgress(ctx, item.ref, item.message); err != nil {
+		if err := g.editProgress(ctx, item.taskID, item.ref, item.message); err != nil {
 			g.restorePendingIfClean(item.taskID, item.message)
 			if firstErr == nil {
 				firstErr = err
