@@ -49,3 +49,9 @@ type IM interface {
 	Edit(ctx context.Context, ref IMMessageRef, text string) error
 	AskConfirm(ctx context.Context, p ConfirmPrompt) (IMMessageRef, error)
 }
+
+// IMDocumentSender is an optional IM extension for sending binary/text file
+// attachments (such as the ephemeral server startup key file).
+type IMDocumentSender interface {
+	SendDocument(ctx context.Context, chat IMChat, filename string, data []byte, caption string) (IMMessageRef, error)
+}

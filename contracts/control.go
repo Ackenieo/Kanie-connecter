@@ -23,6 +23,7 @@ type MsgType string
 const (
 	// machine -> cloud
 	MsgHello          MsgType = "hello"
+	MsgAuthResponse   MsgType = "auth.response"
 	MsgHeartbeat      MsgType = "heartbeat"
 	MsgTaskClaim      MsgType = "task.claim"
 	MsgTaskStart      MsgType = "task.start"
@@ -34,6 +35,8 @@ const (
 	MsgConfirmRequest MsgType = "confirm.request" // tier-2 action needs approval
 
 	// cloud -> machine
+	MsgBootKey       MsgType = "boot.key"
+	MsgAuthChallenge MsgType = "auth.challenge"
 	MsgWelcome       MsgType = "welcome"
 	MsgHeartbeatAck  MsgType = "heartbeat.ack"
 	MsgTaskOffer     MsgType = "task.offer"
@@ -74,6 +77,12 @@ func NewEnvelope(t MsgType, payload any) (Envelope, error) {
 func (e Envelope) Decode(v any) error { return json.Unmarshal(e.Payload, v) }
 
 // ---- machine -> cloud
+
+// AuthResponse replies to MsgAuthChallenge with the decrypted challenge plaintext.
+type AuthResponse struct {
+	ChallengeID string `json:"challenge_id"`
+	Plaintext   string `json:"plaintext"`
+}
 
 type Hello struct {
 	Machine      MachineID `json:"machine"`

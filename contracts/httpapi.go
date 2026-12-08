@@ -5,7 +5,9 @@ import "net/http"
 // HTTP REST routes for meshctl <-> meshd administration and task operations.
 const (
 	RouteHealthz             = "/healthz"
+	RouteMachineChallenge    = "/v1/machine/challenge"
 	RouteMachineSelfRegister = "/v1/machine/register"
+	RouteAdminBootKey        = "/v1/admin/boot-key"
 	RouteAdminUsers          = "/v1/admin/users"
 	RouteAdminUserBindCode   = "/v1/admin/users/{id}/bind-code"
 	RouteAdminMachines       = "/v1/admin/machines"
@@ -39,12 +41,15 @@ type RegisterMachineRequest struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
-// SelfRegisterMachineRequest registers a machine directly on startup without admin auth.
+// SelfRegisterMachineRequest registers a machine on startup after proving
+// possession of the server's current startup key file.
 type SelfRegisterMachineRequest struct {
-	Name         string   `json:"name"`
-	Owner        UserID   `json:"owner,omitempty"`
-	Shared       bool     `json:"shared,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	Name               string   `json:"name"`
+	Owner              UserID   `json:"owner,omitempty"`
+	Shared             bool     `json:"shared,omitempty"`
+	Capabilities       []string `json:"capabilities,omitempty"`
+	ChallengeID        string   `json:"challenge_id,omitempty"`
+	ChallengePlaintext string   `json:"challenge_plaintext,omitempty"`
 }
 
 // RegisterMachineResponse returns the machine and its one-time bearer token.

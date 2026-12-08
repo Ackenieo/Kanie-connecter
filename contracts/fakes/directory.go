@@ -5,33 +5,40 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"sync"
+	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // Directory is an in-memory contracts.Directory + contracts.DirectoryAdmin.
 type Directory struct {
-	mu       sync.Mutex
-	users    map[c.UserID]c.User
-	machines map[c.MachineID]c.Machine
-	tokens   map[string]c.MachineID
-	im       map[c.IMIdentity]c.UserID
-	codes    map[string]c.UserID
-	peers    []c.PeerRule
+	mu        sync.Mutex
+	users     map[c.UserID]c.User
+	machines  map[c.MachineID]c.Machine
+	connected map[c.MachineID]time.Time
+	tokens    map[string]c.MachineID
+	im        map[c.IMIdentity]c.UserID
+	imChats   map[c.IMIdentity]c.IMChat
+	codes     map[string]c.UserID
+	peers     []c.PeerRule
 }
 
 var (
-	_ c.Directory      = (*Directory)(nil)
-	_ c.DirectoryAdmin = (*Directory)(nil)
+	_ c.Directory                = (*Directory)(nil)
+	_ c.DirectoryAdmin           = (*Directory)(nil)
+	_ c.MachineConnectionTracker = (*Directory)(nil)
+	_ c.IMChatStore              = (*Directory)(nil)
 )
 
 func NewDirectory() *Directory {
 	return &Directory{
-		users:    map[c.UserID]c.User{},
-		machines: map[c.MachineID]c.Machine{},
-		tokens:   map[string]c.MachineID{},
-		im:       map[c.IMIdentity]c.UserID{},
-		codes:    map[string]c.UserID{},
+		users:     map[c.UserID]c.User{},
+		machines:  map[c.MachineID]c.Machine{},
+		connected: map[c.MachineID]time.Time{},
+		tokens:    map[string]c.MachineID{},
+		im:        map[c.IMIdentity]c.UserID{},
+		imChats:   map[c.IMIdentity]c.IMChat{},
+		codes:     map[string]c.UserID{},
 	}
 }
 
@@ -182,4 +189,56 @@ func (d *Directory) RevokeMachine(_ context.Context, id c.MachineID) error {
 	m.Revoked = true
 	d.machines[id] = m
 	return nil
+}
+
+func (d *Directory) WasMachineConnected(_ context.Context, id c.MachineID) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	m, ok := d.machines[id]
+	if !ok || m.Revoked {
+		return false, nil
+	}
+	_, seen := d.connected[id]
+	return seen, nil
+}
+
+func (d *Directory) MarkMachineConnected(_ context.Context, id c.MachineID, at time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.machines[id]; !ok {
+		return c.Errorf(c.CodeNotFound, "machine %s", id)
+	}
+	d.connected[id] = at
+	return nil
+}
+
+func (d *Directory) RecordIMChat(_ context.Context, who c.IMIdentity, chat c.IMChat) error {
+	if who.Platform == "" || who.UserID == "" || chat.ChatID == "" {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.im[who]; ok {
+		d.imChats[who] = chat
+	}
+	return nil
+}
+
+func (d *Directory) BoundIMChats(_ context.Context) ([]c.IMChat, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	seen := make(map[c.IMChat]struct{})
+	out := make([]c.IMChat, 0, len(d.im))
+	for who := range d.im {
+		chat, ok := d.imChats[who]
+		if !ok || chat.ChatID == "" {
+			chat = c.IMChat{Platform: who.Platform, ChatID: who.UserID}
+		}
+		if _, dup := seen[chat]; dup {
+			continue
+		}
+		seen[chat] = struct{}{}
+		out = append(out, chat)
+	}
+	return out, nil
 }
