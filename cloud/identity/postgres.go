@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,8 +22,10 @@ type postgresStore struct {
 }
 
 var (
-	_ c.Directory      = (*postgresStore)(nil)
-	_ c.DirectoryAdmin = (*postgresStore)(nil)
+	_ c.Directory                = (*postgresStore)(nil)
+	_ c.DirectoryAdmin           = (*postgresStore)(nil)
+	_ c.MachineConnectionTracker = (*postgresStore)(nil)
+	_ c.IMChatStore              = (*postgresStore)(nil)
 )
 
 // NewPostgres returns a Postgres-backed Directory and DirectoryAdmin service.
@@ -411,4 +414,81 @@ func (s *postgresStore) RevokeMachine(ctx context.Context, id c.MachineID) error
 		s.onRevoke(id)
 	}
 	return nil
+}
+
+func (s *postgresStore) WasMachineConnected(ctx context.Context, id c.MachineID) (bool, error) {
+	var seen bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT last_connected_at IS NOT NULL
+		 FROM machines
+		 WHERE id = $1 AND revoked = FALSE`,
+		string(id),
+	).Scan(&seen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, c.Errorf(c.CodeInternal, "query machine connection status failed")
+	}
+	return seen, nil
+}
+
+func (s *postgresStore) MarkMachineConnected(ctx context.Context, id c.MachineID, at time.Time) error {
+	if at.IsZero() {
+		at = s.clock.Now()
+	}
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE machines SET last_connected_at = $2 WHERE id = $1 AND revoked = FALSE`,
+		string(id), at,
+	)
+	if err != nil {
+		return c.Errorf(c.CodeInternal, "update machine last_connected_at failed")
+	}
+	if tag.RowsAffected() == 0 {
+		return c.Errorf(c.CodeNotFound, "machine %s", id)
+	}
+	return nil
+}
+
+func (s *postgresStore) RecordIMChat(ctx context.Context, who c.IMIdentity, chat c.IMChat) error {
+	if who.Platform == "" || who.UserID == "" || chat.ChatID == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx,
+		`UPDATE im_bindings SET chat_id = $3 WHERE platform = $1 AND im_user_id = $2`,
+		who.Platform, who.UserID, chat.ChatID,
+	)
+	if err != nil {
+		return c.Errorf(c.CodeInternal, "record IM chat failed")
+	}
+	return nil
+}
+
+func (s *postgresStore) BoundIMChats(ctx context.Context) ([]c.IMChat, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT DISTINCT b.platform,
+		        CASE WHEN b.chat_id <> '' THEN b.chat_id ELSE b.im_user_id END
+		 FROM im_bindings b
+		 JOIN users u ON u.id = b.user_id
+		 WHERE u.disabled = FALSE`,
+	)
+	if err != nil {
+		return nil, c.Errorf(c.CodeInternal, "list bound IM chats failed")
+	}
+	defer rows.Close()
+
+	var out []c.IMChat
+	for rows.Next() {
+		var chat c.IMChat
+		if err := rows.Scan(&chat.Platform, &chat.ChatID); err != nil {
+			return nil, c.Errorf(c.CodeInternal, "scan bound IM chat failed")
+		}
+		if chat.ChatID != "" {
+			out = append(out, chat)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, c.Errorf(c.CodeInternal, "iterate bound IM chats failed")
+	}
+	return out, nil
 }

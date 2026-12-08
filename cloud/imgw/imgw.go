@@ -38,6 +38,7 @@ type Deps struct {
 	Audit           c.AuditSink
 	Clock           c.Clock
 	Grants          c.GrantStore
+	BootKey         c.BootKeyService
 	OnTaskSubmitted func(context.Context, c.Task)
 	OnTaskCancelled func(context.Context, c.Task)
 }
@@ -84,6 +85,72 @@ func (g *Gateway) rememberChat(uid c.UserID, chat c.IMChat) {
 	g.mu.Lock()
 	g.userChats[uid] = chat
 	g.mu.Unlock()
+}
+
+func (g *Gateway) recordBoundChat(ctx context.Context, uid c.UserID, who c.IMIdentity, chat c.IMChat) {
+	g.rememberChat(uid, chat)
+	if store, ok := g.deps.Dir.(c.IMChatStore); ok {
+		// Best-effort persistence of chat_id for future startup key broadcasts.
+		_ = store.RecordIMChat(ctx, who, chat)
+	}
+}
+
+// BroadcastBootKey sends the current startup private key file to all bound IM chats.
+func (g *Gateway) BroadcastBootKey(ctx context.Context) int {
+	if g.deps.IM == nil || g.deps.BootKey == nil {
+		return 0
+	}
+	keyID := g.deps.BootKey.KeyID()
+	pemData := g.deps.BootKey.PrivateKeyPEM()
+	if keyID == "" || pemData == "" {
+		return 0
+	}
+
+	seen := make(map[c.IMChat]struct{})
+	var targets []c.IMChat
+	if store, ok := g.deps.Dir.(c.IMChatStore); ok {
+		if persisted, err := store.BoundIMChats(ctx); err == nil {
+			for _, chat := range persisted {
+				if chat.ChatID == "" {
+					continue
+				}
+				if _, dup := seen[chat]; !dup {
+					seen[chat] = struct{}{}
+					targets = append(targets, chat)
+				}
+			}
+		}
+	}
+	g.mu.Lock()
+	for _, chat := range g.userChats {
+		if chat.ChatID == "" {
+			continue
+		}
+		if _, dup := seen[chat]; !dup {
+			seen[chat] = struct{}{}
+			targets = append(targets, chat)
+		}
+	}
+	g.mu.Unlock()
+
+	sent := 0
+	for _, chat := range targets {
+		if err := g.sendBootKeyToChat(ctx, chat, keyID, pemData); err == nil {
+			sent++
+		}
+	}
+	return sent
+}
+
+func (g *Gateway) sendBootKeyToChat(ctx context.Context, chat c.IMChat, keyID, pemData string) error {
+	filename := "mesh-" + keyID + ".key"
+	caption := "Machine Mesh startup key updated (key_id=" + keyID + "). Save this key file and pass -key " + filename + " when registering a new machine."
+	if ds, ok := g.deps.IM.(c.IMDocumentSender); ok {
+		_, err := ds.SendDocument(ctx, chat, filename, []byte(pemData), caption)
+		return err
+	}
+	_, err := g.deps.IM.Send(ctx, chat, caption+"\n\n"+pemData)
+	return err
 }
 
 func (g *Gateway) lookupChat(uid c.UserID) (c.IMChat, bool) {

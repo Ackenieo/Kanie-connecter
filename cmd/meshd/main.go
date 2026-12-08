@@ -24,9 +24,10 @@ func main() {
 	maxPacks := flag.Int("max-git-packs", vcs.DefaultMaxConcurrentPacks, "max concurrent git pack operations (2C2G guardrail)")
 	dsn := flag.String("dsn", os.Getenv("DATABASE_URL"), "Postgres DSN")
 	adminToken := flag.String("admin-token", os.Getenv("MESH_ADMIN_TOKEN"), "admin bearer token for meshctl REST API")
+	bootKeyOut := flag.String("boot-key-out", os.Getenv("MESH_BOOT_KEY_PATH"), "optional path to write current startup private key PEM (0600)")
 	inMemory := flag.Bool("inmemory", false, "run with in-memory stores instead of Postgres")
 	allowOpenDefault := !strings.EqualFold(strings.TrimSpace(os.Getenv("MESH_ALLOW_OPEN_REGISTER")), "false")
-	allowOpenRegister := flag.Bool("allow-open-register", allowOpenDefault, "allow unauthenticated machine self-registration")
+	allowOpenRegister := flag.Bool("allow-open-register", allowOpenDefault, "allow key-verified machine self-registration")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -38,6 +39,7 @@ func main() {
 		DSN:                 *dsn,
 		AdminToken:          *adminToken,
 		TelegramBotToken:    os.Getenv("TELEGRAM_BOT_TOKEN"),
+		BootKeyOut:          *bootKeyOut,
 		InMemory:            *inMemory,
 		DisableOpenRegister: !*allowOpenRegister,
 	})
@@ -60,8 +62,8 @@ func main() {
 		_ = srv.Shutdown(shutCtx)
 	}()
 
-	log.Printf("meshd listening on %s (protocol v%d, max-git-packs=%d, postgres=%v, im=%v)",
-		*addr, c.ProtocolVersion, *maxPacks, app.pool != nil, app.imEnabled)
+	log.Printf("meshd listening on %s (protocol v%d, max-git-packs=%d, postgres=%v, im=%v, boot_key_id=%s)",
+		*addr, c.ProtocolVersion, *maxPacks, app.pool != nil, app.imEnabled, app.bootKey.KeyID())
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}

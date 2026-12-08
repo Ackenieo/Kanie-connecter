@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ type appConfig struct {
 	DSN                 string
 	AdminToken          string
 	TelegramBotToken    string
+	BootKeyOut          string
 	InMemory            bool
 	DisableOpenRegister bool
 	SweepInterval       time.Duration
@@ -38,6 +40,7 @@ type meshApp struct {
 	mem       c.Memory
 	audit     c.AuditSink
 	grants    c.GrantStore
+	bootKey   *bootKeyManager
 	brokerSrv *broker.Server
 	vcsSrv    *vcs.Server
 	gateway   *imgw.Gateway
@@ -93,6 +96,20 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		grants = fakes.NewGrantStore(clock)
 	}
 
+	bootKey, err := newBootKeyManager(clock, dir)
+	if err != nil {
+		if pool != nil {
+			pool.Close()
+		}
+		return nil, err
+	}
+	if err := bootKey.WritePrivateKeyFile(cfg.BootKeyOut); err != nil {
+		if pool != nil {
+			pool.Close()
+		}
+		return nil, err
+	}
+
 	vcsSrv := vcs.NewServer(vcs.Config{
 		ReposRoot:          cfg.ReposRoot,
 		MaxConcurrentPacks: cfg.MaxGitPacks,
@@ -107,12 +124,13 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		imAdapter = imgw.NewTelegram(cfg.TelegramBotToken, "", nil)
 	}
 	gw := imgw.NewGateway(imgw.Config{TelegramBotToken: cfg.TelegramBotToken}, imgw.Deps{
-		IM:     imAdapter,
-		Dir:    dir,
-		Tasks:  tasks,
-		Audit:  audit,
-		Clock:  clock,
-		Grants: grants,
+		IM:      imAdapter,
+		Dir:     dir,
+		Tasks:   tasks,
+		Audit:   audit,
+		Clock:   clock,
+		Grants:  grants,
+		BootKey: bootKey,
 		OnTaskSubmitted: func(ctx context.Context, task c.Task) {
 			if brokerSrv != nil {
 				brokerSrv.NotifyOffer(ctx, task)
@@ -141,6 +159,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Grants:         grants,
 		Confirm:        gw,
 		VCS:            vcsSrv,
+		BootKey:        bootKey,
 		OnTaskProgress: onProgress,
 	})
 	brokerSrv = broker.NewServer(broker.Deps{
@@ -152,6 +171,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Grants:         grants,
 		Confirm:        gw,
 		VCS:            vcsSrv,
+		BootKey:        bootKey,
 		OnTaskProgress: onProgress,
 	}, router)
 
@@ -159,9 +179,10 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 	mux.HandleFunc("GET "+c.RouteHealthz, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":       true,
-			"protocol": c.ProtocolVersion,
-			"postgres": pool != nil,
+			"ok":          true,
+			"protocol":    c.ProtocolVersion,
+			"postgres":    pool != nil,
+			"boot_key_id": bootKey.KeyID(),
 		})
 	})
 	brokerSrv.RegisterRoutes(mux)
@@ -176,6 +197,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		grants:            grants,
 		audit:             audit,
 		clock:             clock,
+		bootKey:           bootKey,
 		adminToken:        cfg.AdminToken,
 		devNoAuth:         cfg.InMemory && cfg.AdminToken == "",
 		allowOpenRegister: !cfg.DisableOpenRegister,
@@ -194,6 +216,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		mem:       mem,
 		audit:     audit,
 		grants:    grants,
+		bootKey:   bootKey,
 		brokerSrv: brokerSrv,
 		vcsSrv:    vcsSrv,
 		gateway:   gw,
@@ -213,6 +236,14 @@ func (a *meshApp) startBackground(ctx context.Context) {
 	}()
 
 	if a.imEnabled {
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			bCtx, bCancel := context.WithTimeout(bgCtx, 30*time.Second)
+			defer bCancel()
+			sent := a.gateway.BroadcastBootKey(bCtx)
+			log.Printf("boot key broadcast to IM complete (key_id=%s, chats=%d)", a.bootKey.KeyID(), sent)
+		}()
 		a.wg.Add(1)
 		go func() {
 			defer a.wg.Done()

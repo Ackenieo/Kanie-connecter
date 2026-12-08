@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,7 +28,10 @@ type telegramIM struct {
 	client  *http.Client
 }
 
-var _ c.IM = (*telegramIM)(nil)
+var (
+	_ c.IM               = (*telegramIM)(nil)
+	_ c.IMDocumentSender = (*telegramIM)(nil)
+)
 
 // NewTelegram constructs a stdlib net/http Telegram Bot API adapter.
 func NewTelegram(token, baseURL string, client *http.Client) c.IM {
@@ -270,6 +274,76 @@ func (t *telegramIM) AskConfirm(ctx context.Context, p c.ConfirmPrompt) (c.IMMes
 	}
 	return c.IMMessageRef{
 		Chat:      p.Chat,
+		MessageID: strconv.FormatInt(msg.MessageID, 10),
+	}, nil
+}
+
+func (t *telegramIM) SendDocument(ctx context.Context, chat c.IMChat, filename string, data []byte, caption string) (c.IMMessageRef, error) {
+	if t.token == "" {
+		return c.IMMessageRef{}, c.Errorf(c.CodeInvalidArgument, "telegram bot token required")
+	}
+	if filename == "" {
+		filename = "mesh.key"
+	}
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	if err := mw.WriteField("chat_id", chat.ChatID); err != nil {
+		return c.IMMessageRef{}, c.Errorf(c.CodeInternal, "encode telegram chat_id")
+	}
+	if caption != "" {
+		if err := mw.WriteField("caption", caption); err != nil {
+			return c.IMMessageRef{}, c.Errorf(c.CodeInternal, "encode telegram caption")
+		}
+	}
+	part, err := mw.CreateFormFile("document", filename)
+	if err != nil {
+		return c.IMMessageRef{}, c.Errorf(c.CodeInternal, "create telegram document part")
+	}
+	if _, err := part.Write(data); err != nil {
+		return c.IMMessageRef{}, c.Errorf(c.CodeInternal, "write telegram document")
+	}
+	if err := mw.Close(); err != nil {
+		return c.IMMessageRef{}, c.Errorf(c.CodeInternal, "close telegram multipart")
+	}
+
+	url := fmt.Sprintf("%s/bot%s/sendDocument", t.baseURL, t.token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
+	if err != nil {
+		return c.IMMessageRef{}, c.Errorf(c.CodeInvalidArgument, "build telegram sendDocument request")
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+
+	resp, err := t.client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return c.IMMessageRef{}, c.Errorf(c.CodeCancelled, "telegram sendDocument cancelled")
+		}
+		return c.IMMessageRef{}, c.Errorf(c.CodeUnavailable, "telegram sendDocument request failed")
+	}
+	defer resp.Body.Close()
+
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, telegramMaxRespBytes))
+	if err != nil {
+		return c.IMMessageRef{}, c.Errorf(c.CodeUnavailable, "read telegram sendDocument response")
+	}
+	var env tgEnvelope
+	if err := json.Unmarshal(rawResp, &env); err != nil {
+		if resp.StatusCode >= 400 {
+			return c.IMMessageRef{}, mapTelegramError("sendDocument", resp.StatusCode, 0, "")
+		}
+		return c.IMMessageRef{}, c.Errorf(c.CodeInternal, "decode telegram sendDocument response")
+	}
+	if !env.OK {
+		return c.IMMessageRef{}, mapTelegramError("sendDocument", resp.StatusCode, env.ErrorCode, env.Description)
+	}
+	var msg tgMessage
+	if len(env.Result) > 0 {
+		if err := json.Unmarshal(env.Result, &msg); err != nil {
+			return c.IMMessageRef{}, c.Errorf(c.CodeInternal, "decode telegram sendDocument result")
+		}
+	}
+	return c.IMMessageRef{
+		Chat:      chat,
 		MessageID: strconv.FormatInt(msg.MessageID, 10),
 	}, nil
 }

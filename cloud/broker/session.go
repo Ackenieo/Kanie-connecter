@@ -189,11 +189,20 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	clientKeyID := strings.TrimSpace(r.Header.Get(c.HeaderMachineKeyID))
+	if s.deps.BootKey != nil {
+		w.Header().Set(c.HeaderAuthMode, c.AuthModeBootKey)
+	}
+
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(maxReadLimit)
+
+	if !s.authenticateBootKey(r.Context(), conn, m, clientKeyID) {
+		return
+	}
 
 	helloCtx, helloCancel := context.WithTimeout(r.Context(), handshakeTimeout)
 	var helloEnv c.Envelope

@@ -35,6 +35,7 @@ type Deps struct {
 	Grants         c.GrantStore
 	Confirm        c.ConfirmGate
 	VCS            c.VCSAdmin
+	BootKey        c.BootKeyService
 	OnTaskProgress func(ctx context.Context, taskID c.TaskID, text string)
 }
 
@@ -244,6 +245,11 @@ func (s *Server) CancelTask(ctx context.Context, machine c.MachineID, task c.Tas
 		return s.router.Send(ctx, machine, env)
 	}
 	return s.core.CancelTask(ctx, machine, task, reason)
+}
+
+// BroadcastBootKey pushes a new startup private key to all online machines.
+func (s *Server) BroadcastBootKey(ctx context.Context, bundle c.BootKeyBundle) int {
+	return s.core.BroadcastBootKey(ctx, bundle)
 }
 
 // Close stops all active sessions managed by the server.

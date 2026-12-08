@@ -163,7 +163,34 @@ func TestMeshdOpenSelfRegister(t *testing.T) {
 			ts := httptest.NewServer(app.mux)
 			defer ts.Close()
 
+			solveChallenge := func(targetTS *httptest.Server, targetApp *meshApp) (string, string) {
+				resp, err := targetTS.Client().Get(targetTS.URL + c.RouteMachineChallenge)
+				if err != nil {
+					t.Fatalf("GET %s: %v", c.RouteMachineChallenge, err)
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("challenge status = %d", resp.StatusCode)
+				}
+				var ch c.BootKeyChallenge
+				if err := json.NewDecoder(resp.Body).Decode(&ch); err != nil {
+					t.Fatalf("decode challenge: %v", err)
+				}
+				priv, _, err := c.ParseBootPrivateKeyPEM([]byte(targetApp.bootKey.PrivateKeyPEM()))
+				if err != nil {
+					t.Fatalf("ParseBootPrivateKeyPEM: %v", err)
+				}
+				plain, err := c.DecryptBootChallenge(priv, ch.Ciphertext)
+				if err != nil {
+					t.Fatalf("DecryptBootChallenge: %v", err)
+				}
+				return ch.ChallengeID, plain
+			}
+
 			postSelfRegister := func(req c.SelfRegisterMachineRequest) (*http.Response, []byte) {
+				if req.ChallengeID == "" && req.ChallengePlaintext == "" {
+					req.ChallengeID, req.ChallengePlaintext = solveChallenge(ts, app)
+				}
 				body, err := json.Marshal(req)
 				if err != nil {
 					t.Fatalf("marshal request: %v", err)
@@ -180,7 +207,18 @@ func TestMeshdOpenSelfRegister(t *testing.T) {
 				return resp, buf.Bytes()
 			}
 
-			// 1. Completely empty DB (0 users): unauthenticated register succeeds.
+			// 0. Registering without boot-key challenge proof must fail with 401.
+			rawNoKey, _ := json.Marshal(c.SelfRegisterMachineRequest{Name: "unverified-box"})
+			respNoKey, err := ts.Client().Post(ts.URL+c.RouteMachineSelfRegister, "application/json", bytes.NewReader(rawNoKey))
+			if err != nil {
+				t.Fatalf("POST no-key: %v", err)
+			}
+			respNoKey.Body.Close()
+			if respNoKey.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("expected 401 without boot key proof, got %d", respNoKey.StatusCode)
+			}
+
+			// 1. Completely empty DB (0 users): key-verified register succeeds.
 			resp1, raw1 := postSelfRegister(c.SelfRegisterMachineRequest{
 				Name:         "box-self-1",
 				Capabilities: []string{"os:windows", "gpu:none"},
@@ -286,7 +324,12 @@ func TestMeshdOpenSelfRegister(t *testing.T) {
 				wg.Add(1)
 				go func(idx int) {
 					defer wg.Done()
-					body, _ := json.Marshal(c.SelfRegisterMachineRequest{Name: "conc-box"})
+					chID, plain := solveChallenge(concTS, concApp)
+					body, _ := json.Marshal(c.SelfRegisterMachineRequest{
+						Name:               "conc-box",
+						ChallengeID:        chID,
+						ChallengePlaintext: plain,
+					})
 					resp, rErr := concTS.Client().Post(concTS.URL+c.RouteMachineSelfRegister, "application/json", bytes.NewReader(body))
 					if rErr != nil {
 						t.Errorf("concurrent post %d: %v", idx, rErr)

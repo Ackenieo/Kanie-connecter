@@ -1,0 +1,205 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	c "github.com/machine-mesh/mesh/contracts"
+)
+
+const (
+	bootChallengeTTL     = 60 * time.Second
+	maxPendingChallenges = 1024
+)
+
+type pendingBootChallenge struct {
+	expected  string
+	expiresAt time.Time
+}
+
+type bootKeyManager struct {
+	clock   c.Clock
+	tracker c.MachineConnectionTracker
+
+	mu         sync.Mutex
+	pair       *c.BootKeyPair
+	challenges map[string]pendingBootChallenge
+}
+
+var _ c.BootKeyService = (*bootKeyManager)(nil)
+
+func newBootKeyManager(clock c.Clock, dir any) (*bootKeyManager, error) {
+	if clock == nil {
+		clock = c.SystemClock{}
+	}
+	pair, err := c.GenerateBootKeyPair()
+	if err != nil {
+		return nil, err
+	}
+	tracker, _ := dir.(c.MachineConnectionTracker)
+	return &bootKeyManager{
+		clock:      clock,
+		tracker:    tracker,
+		pair:       pair,
+		challenges: make(map[string]pendingBootChallenge),
+	}, nil
+}
+
+func (m *bootKeyManager) KeyID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pair.KeyID
+}
+
+func (m *bootKeyManager) PrivateKeyPEM() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pair.PrivatePEM
+}
+
+func (m *bootKeyManager) Bundle() c.BootKeyBundle {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return c.BootKeyBundle{
+		KeyID:         m.pair.KeyID,
+		PrivateKeyPEM: m.pair.PrivatePEM,
+	}
+}
+
+func (m *bootKeyManager) IssueChallenge() (c.BootKeyChallenge, error) {
+	chID, err := randTokenHex(16)
+	if err != nil {
+		return c.BootKeyChallenge{}, err
+	}
+	nonce, err := randTokenHex(16)
+	if err != nil {
+		return c.BootKeyChallenge{}, err
+	}
+
+	m.mu.Lock()
+	pair := m.pair
+	m.mu.Unlock()
+
+	ct, expected, err := pair.EncryptChallenge(nonce)
+	if err != nil {
+		return c.BootKeyChallenge{}, err
+	}
+
+	now := m.clock.Now()
+	m.mu.Lock()
+	m.pruneExpiredLocked(now)
+	if len(m.challenges) >= maxPendingChallenges {
+		m.mu.Unlock()
+		return c.BootKeyChallenge{}, c.Errorf(c.CodeUnavailable, "too many pending boot challenges")
+	}
+	m.challenges[chID] = pendingBootChallenge{
+		expected:  expected,
+		expiresAt: now.Add(bootChallengeTTL),
+	}
+	m.mu.Unlock()
+
+	return c.BootKeyChallenge{
+		ChallengeID: chID,
+		KeyID:       pair.KeyID,
+		Ciphertext:  ct,
+	}, nil
+}
+
+func (m *bootKeyManager) VerifyChallenge(challengeID, plaintext string) error {
+	challengeID = strings.TrimSpace(challengeID)
+	if challengeID == "" || plaintext == "" {
+		return c.Errorf(c.CodeUnauthenticated, "boot key challenge proof required")
+	}
+	now := m.clock.Now()
+	m.mu.Lock()
+	pending, ok := m.challenges[challengeID]
+	delete(m.challenges, challengeID)
+	m.mu.Unlock()
+
+	if !ok || now.After(pending.expiresAt) {
+		return c.Errorf(c.CodeUnauthenticated, "invalid or expired boot key challenge")
+	}
+	if !c.VerifyBootChallengePlaintext(pending.expected, plaintext) {
+		return c.Errorf(c.CodeUnauthenticated, "boot key decryption mismatch")
+	}
+	return nil
+}
+
+func (m *bootKeyManager) ShouldPushKey(ctx context.Context, machineID c.MachineID, clientKeyID string) (bool, error) {
+	if machineID == "" || m.tracker == nil {
+		return false, nil
+	}
+	if strings.TrimSpace(clientKeyID) == m.KeyID() {
+		return false, nil
+	}
+	return m.tracker.WasMachineConnected(ctx, machineID)
+}
+
+func (m *bootKeyManager) MarkConnected(ctx context.Context, machineID c.MachineID) error {
+	if machineID == "" || m.tracker == nil {
+		return nil
+	}
+	return m.tracker.MarkMachineConnected(ctx, machineID, m.clock.Now())
+}
+
+func (m *bootKeyManager) WritePrivateKeyFile(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return c.Errorf(c.CodeInternal, "create boot key dir: %v", err)
+		}
+	}
+	tmp, err := os.CreateTemp(dir, "mesh-boot-*.key.tmp")
+	if err != nil {
+		return c.Errorf(c.CodeInternal, "create temp boot key file: %v", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return c.Errorf(c.CodeInternal, "chmod boot key file: %v", err)
+	}
+	if _, err := tmp.WriteString(m.PrivateKeyPEM()); err != nil {
+		_ = tmp.Close()
+		return c.Errorf(c.CodeInternal, "write boot key file: %v", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return c.Errorf(c.CodeInternal, "close boot key file: %v", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return c.Errorf(c.CodeInternal, "persist boot key file: %v", err)
+	}
+	cleanup = false
+	return nil
+}
+
+func (m *bootKeyManager) pruneExpiredLocked(now time.Time) {
+	for id, ch := range m.challenges {
+		if now.After(ch.expiresAt) {
+			delete(m.challenges, id)
+		}
+	}
+}
+
+func randTokenHex(nBytes int) (string, error) {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", c.Errorf(c.CodeInternal, "generate random challenge bytes")
+	}
+	return hex.EncodeToString(b), nil
+}

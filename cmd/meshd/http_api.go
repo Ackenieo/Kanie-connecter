@@ -29,6 +29,7 @@ type apiServer struct {
 	grants            c.GrantStore
 	audit             c.AuditSink
 	clock             c.Clock
+	bootKey           *bootKeyManager
 	adminToken        string
 	devNoAuth         bool
 	allowOpenRegister bool
@@ -39,7 +40,10 @@ type apiServer struct {
 }
 
 func (a *apiServer) registerRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+c.RouteMachineChallenge, a.handleMachineChallenge)
+	mux.HandleFunc("POST "+c.RouteMachineChallenge, a.handleMachineChallenge)
 	mux.HandleFunc("POST "+c.RouteMachineSelfRegister, a.handleSelfRegisterMachine)
+	mux.HandleFunc("GET "+c.RouteAdminBootKey, a.requireAdmin(a.handleAdminBootKey))
 	mux.HandleFunc("POST "+c.RouteAdminUsers, a.requireAdmin(a.handleCreateUser))
 	mux.HandleFunc("POST "+c.RouteAdminUserBindCode, a.requireAdmin(a.handleCreateBindCode))
 	mux.HandleFunc("POST "+c.RouteAdminMachines, a.requireAdmin(a.handleRegisterMachine))
@@ -115,6 +119,27 @@ func (a *apiServer) handleCreateBindCode(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, c.BindCodeResponse{Code: code, ExpiresAt: exp})
 }
 
+func (a *apiServer) handleMachineChallenge(w http.ResponseWriter, _ *http.Request) {
+	if a.bootKey == nil {
+		writeContractErr(w, c.Errorf(c.CodeInternal, "boot key service unavailable"))
+		return
+	}
+	ch, err := a.bootKey.IssueChallenge()
+	if err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ch)
+}
+
+func (a *apiServer) handleAdminBootKey(w http.ResponseWriter, _ *http.Request) {
+	if a.bootKey == nil {
+		writeContractErr(w, c.Errorf(c.CodeInternal, "boot key service unavailable"))
+		return
+	}
+	writeJSON(w, http.StatusOK, a.bootKey.Bundle())
+}
+
 func (a *apiServer) handleSelfRegisterMachine(w http.ResponseWriter, r *http.Request) {
 	if !a.allowOpenRegister {
 		writeContractErr(w, c.Errorf(c.CodeDenied, "open machine registration disabled"))
@@ -124,6 +149,21 @@ func (a *apiServer) handleSelfRegisterMachine(w http.ResponseWriter, r *http.Req
 	if err := decodeJSON(r, &req); err != nil {
 		writeContractErr(w, err)
 		return
+	}
+	if a.bootKey != nil {
+		if err := a.bootKey.VerifyChallenge(req.ChallengeID, req.ChallengePlaintext); err != nil {
+			if a.audit != nil {
+				_ = a.audit.Append(r.Context(), c.AuditEvent{
+					Kind:    c.AuditAuthDenied,
+					Actor:   strings.TrimSpace(req.Name),
+					Allowed: false,
+					Code:    c.CodeUnauthenticated,
+					Detail:  "machine self-register boot key verification failed",
+				})
+			}
+			writeContractErr(w, err)
+			return
+		}
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
