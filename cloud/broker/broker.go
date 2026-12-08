@@ -38,6 +38,10 @@ type Deps struct {
 	BootKey        c.BootKeyService
 	Xfer           c.TransferService
 	OnTaskProgress func(ctx context.Context, taskID c.TaskID, text string)
+	// OnTaskRichProgress receives structured machine-authored messages. It is
+	// separate from OnTaskProgress so presentation intent is never flattened
+	// into a status string on the way through the broker.
+	OnTaskRichProgress func(ctx context.Context, taskID c.TaskID, msg c.RichMessage)
 }
 
 // Router implements contracts.Broker over active machine WebSocket sessions.
@@ -78,6 +82,35 @@ func (r *Router) Online(m c.MachineID) bool {
 	_, ok := r.sessions[m]
 	r.mu.RUnlock()
 	return ok
+}
+
+// SetOnTaskProgress swaps the plain-text progress sink (tests and late wiring).
+func (r *Router) SetOnTaskProgress(fn func(context.Context, c.TaskID, string)) {
+	r.mu.Lock()
+	r.deps.OnTaskProgress = fn
+	r.mu.Unlock()
+}
+
+// SetOnTaskRichProgress swaps the structured progress sink.
+func (r *Router) SetOnTaskRichProgress(fn func(context.Context, c.TaskID, c.RichMessage)) {
+	r.mu.Lock()
+	r.deps.OnTaskRichProgress = fn
+	r.mu.Unlock()
+}
+
+// richProgressSink returns the structured progress sink under the router lock
+// so the Server sees late wiring (the Server keeps its own Deps copy).
+func (r *Router) richProgressSink() func(context.Context, c.TaskID, c.RichMessage) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.deps.OnTaskRichProgress
+}
+
+// progressSink returns the plain-text progress sink under the router lock.
+func (r *Router) progressSink() func(context.Context, c.TaskID, string) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.deps.OnTaskProgress
 }
 
 // Send delivers an envelope to machine m or returns CodeMachineOffline / CodeUnavailable.

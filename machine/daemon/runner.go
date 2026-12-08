@@ -110,7 +110,7 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	})
 	defer stopCancelWatch()
 
-	lastSummary, card, exitCode, sawExit := d.streamTaskEvents(ctx, at, sess)
+	lastSummary, card, rich, exitCode, sawExit := d.streamTaskEvents(ctx, at, sess)
 	if ctx.Err() != nil {
 		cancelWaitCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = sess.Cancel(cancelWaitCtx)
@@ -131,6 +131,7 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	if !sawExit || exitCode != 0 {
 		state = c.TaskFailed
 		card = nil
+		rich = nil
 		resErr = c.Errorf(c.CodeInternal, "provider exited with code %d", exitCode)
 	}
 	if lastSummary == "" {
@@ -139,29 +140,78 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	if len(lastSummary) > c.MaxSummaryBytes {
 		lastSummary = lastSummary[:c.MaxSummaryBytes]
 	}
+	// A rich task's final reply is its last structured message: stamp the
+	// outcome onto it so the chat shows the terminal sticker, not a stale one.
+	if rich != nil {
+		rich = finalRichMessage(*rich, state)
+	}
 	d.sendTaskResult(at, state, c.TaskResult{
 		Summary:      lastSummary,
 		Changeset:    at.getHead(),
 		Error:        resErr,
 		TelegramCard: card,
+		Rich:         rich,
 	})
 }
 
-func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess provider.Session) (lastSummary string, card *c.TelegramCard, exitCode int, sawExit bool) {
+// finalRichMessage decorates the final reply with the task outcome.
+func finalRichMessage(msg c.RichMessage, state c.TaskState) *c.RichMessage {
+	switch state {
+	case c.TaskSucceeded:
+		msg.Sticker = c.StickerSuccess
+		msg.Tone = c.ToneSuccess
+	case c.TaskFailed:
+		msg.Sticker = c.StickerFailure
+		msg.Tone = c.ToneDanger
+	case c.TaskCancelled:
+		msg.Sticker = c.StickerBlocked
+		msg.Tone = c.ToneWarning
+	default:
+		msg.Sticker = c.StickerWarning
+		msg.Tone = c.ToneWarning
+	}
+	msg.Normalize()
+	if !msg.Valid() {
+		return nil
+	}
+	return &msg
+}
+
+func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess provider.Session) (lastSummary string, card *c.TelegramCard, rich *c.RichMessage, exitCode int, sawExit bool) {
 	for ev := range sess.Events() {
 		if ctx.Err() != nil {
 			break
 		}
 		switch ev.Kind {
 		case "text":
-			if ev.Text != "" {
-				lastSummary, card = telegramChatSummary(at.task, ev.Text)
-				d.emitTaskEvent(ctx, at, c.EventProgress, lastSummary, nil)
+			if ev.Text == "" {
+				continue
 			}
+			if richTask(at.task) {
+				summary, msg := parseRichReply(at.task, ev.Text)
+				lastSummary = summary
+				if msg != nil {
+					// A parsed reply is already the presentation; stream it
+					// verbatim so the chat shows the real card, not a preview.
+					rich = msg
+					d.emitRichEvent(ctx, at, msg)
+					continue
+				}
+				d.emitRichEvent(ctx, at, progressRich(providerEvent{Kind: ev.Kind, Text: summary}))
+				continue
+			}
+			lastSummary, card = telegramChatSummary(at.task, ev.Text)
+			d.emitTaskEvent(ctx, at, c.EventProgress, lastSummary, nil)
 		case "tool_call":
 			d.emitTaskEvent(ctx, at, c.EventToolCall, ev.Text, nil)
+			if richTask(at.task) {
+				d.emitRichEvent(ctx, at, progressRich(providerEvent{Kind: ev.Kind, Text: ev.Text}))
+			}
 		case "tool_write":
 			d.emitTaskEvent(ctx, at, c.EventToolCall, ev.Text, nil)
+			if richTask(at.task) {
+				d.emitRichEvent(ctx, at, progressRich(providerEvent{Kind: ev.Kind, Text: ev.Text}))
+			}
 			if ev.WroteFile {
 				_, _ = d.snapshotAndEmit(ctx, at, "auto: "+ev.Text)
 			}
@@ -170,7 +220,24 @@ func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess prov
 			sawExit = true
 		}
 	}
-	return lastSummary, card, exitCode, sawExit
+	return lastSummary, card, rich, exitCode, sawExit
+}
+
+// emitRichEvent publishes one RichMessage as a task event. Data is the
+// canonical payload; Text stays empty so the broker never flattens it.
+func (d *Daemon) emitRichEvent(ctx context.Context, at *activeTask, msg *c.RichMessage) {
+	if msg == nil {
+		return
+	}
+	msg.Normalize()
+	if !msg.Valid() {
+		return
+	}
+	data, err := json.Marshal(msg)
+	if err != nil || len(data) > c.MaxRichBytes {
+		return
+	}
+	d.emitTaskEvent(ctx, at, c.EventRich, "", data)
 }
 
 func (d *Daemon) buildTaskMCPServers(mcpURL string) []provider.MCPServerConfig {

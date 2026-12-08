@@ -459,9 +459,33 @@ func (s *Server) handleTaskEvent(sess *session, env c.Envelope) {
 		s.sendReplyError(sess, env.ID, toContractError(err))
 		return
 	}
+	if ev.Kind == c.EventRich {
+		s.emitRichProgress(sess, ev)
+		return
+	}
 	if ev.Text != "" && (ev.Kind == c.EventProgress || ev.Kind == c.EventToolCall || ev.Kind == c.EventSnapshot) {
 		s.emitProgress(sess, ev.Task, fmt.Sprintf("Task %s [running] %s: %s", ev.Task, ev.Kind, truncateString(ev.Text, 512)))
 	}
+}
+
+// emitRichProgress forwards presentation intent verbatim. Invalid payloads are
+// already rejected by RecordEvent, so a decode failure here is a programming
+// error, not user input.
+func (s *Server) emitRichProgress(sess *session, ev c.TaskEvent) {
+	var msg c.RichMessage
+	if err := json.Unmarshal(ev.Data, &msg); err != nil || !msg.Valid() {
+		s.sendReplyError(sess, "", c.Errorf(c.CodeInvalidArgument, "invalid rich message payload"))
+		return
+	}
+	cb := s.core.richProgressSink()
+	if cb == nil {
+		return
+	}
+	s.spawnSessionWork(sess, func() {
+		rCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cb(rCtx, ev.Task, msg)
+	})
 }
 
 func (s *Server) handleTaskResult(sess *session, env c.Envelope) {

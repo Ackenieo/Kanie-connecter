@@ -46,6 +46,8 @@ type appConfig struct {
 	InMemory            bool
 	DisableOpenRegister bool
 	SweepInterval       time.Duration
+	// Stickers maps sticker aliases to Telegram file ids ("success=ABC,...").
+	Stickers string
 }
 
 type meshApp struct {
@@ -169,6 +171,8 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Clock:   clock,
 		Grants:  grants,
 		BootKey: bootKey,
+		// Empty config keeps sticker support off and the emoji fallback active.
+		StickerFileIDs: imgw.ParseStickerFileIDs(cfg.Stickers),
 		OnTaskSubmitted: func(ctx context.Context, task c.Task) {
 			if brokerSrv != nil {
 				brokerSrv.NotifyOffer(ctx, task)
@@ -202,6 +206,11 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 			_ = gw.NotifyTaskProgress(ctx, taskID, text)
 		}
 	}
+	onRichProgress := func(ctx context.Context, taskID c.TaskID, msg c.RichMessage) {
+		if imEnabled {
+			_ = gw.NotifyRichProgress(ctx, taskID, msg)
+		}
+	}
 
 	router := broker.NewRouter(broker.Deps{
 		Dir:            dir,
@@ -215,6 +224,8 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		BootKey:        bootKey,
 		Xfer:           xferSrv,
 		OnTaskProgress: onProgress,
+		// Structured progress keeps the machine's presentation intent intact.
+		OnTaskRichProgress: onRichProgress,
 	})
 	brokerSrv = broker.NewServer(broker.Deps{
 		Dir:            dir,

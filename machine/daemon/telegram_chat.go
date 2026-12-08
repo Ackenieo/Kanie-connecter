@@ -26,6 +26,9 @@ func (d *Daemon) buildTaskBrief(task c.Task, brief *c.Brief) string {
 		}
 		text += note
 	}
+	if task.ReplyFormat == c.ReplyRich {
+		return richBrief(task, text)
+	}
 	if task.ReplyFormat != c.ReplyTelegramCard {
 		return text
 	}
@@ -37,6 +40,7 @@ func (d *Daemon) buildTaskBrief(task c.Task, brief *c.Brief) string {
 	return text + "\n\n" + skill
 }
 
+<<<<<<< HEAD
 // taskAttachments extracts the cloud-side manifest of media that accompanied a
 // prompt. The prompt carries metadata only, so this only lets the agent name what
 // was sent instead of pretending it could read the content.

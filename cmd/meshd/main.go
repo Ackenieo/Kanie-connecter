@@ -53,6 +53,7 @@ func main() {
 		OneBotAccessToken:   os.Getenv("ONEBOT_ACCESS_TOKEN"),
 		OneBotSecret:        os.Getenv("ONEBOT_SECRET"),
 		BootKeyOut:          *bootKeyOut,
+		Stickers:            os.Getenv("TELEGRAM_STICKERS"),
 		InMemory:            *inMemory,
 		DisableOpenRegister: !*allowOpenRegister,
 	})
