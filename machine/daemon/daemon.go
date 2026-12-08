@@ -23,6 +23,7 @@ import (
 type Config struct {
 	CloudURL          string
 	Token             string
+	KeyFile           string
 	WorkDir           string
 	Provider          string // default "claude"
 	AvailableCLIs     []string
@@ -47,6 +48,7 @@ type Daemon struct {
 	prov   provider.Provider
 	clock  c.Clock
 	mcpBin string
+	keys   *KeyStore
 
 	mu             sync.Mutex
 	tasks          map[c.TaskID]*activeTask
@@ -148,6 +150,7 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		prov:           prov,
 		clock:          clk,
 		mcpBin:         mcpBin,
+		keys:           NewKeyStore(cfg.WorkDir, cfg.KeyFile),
 		tasks:          make(map[c.TaskID]*activeTask),
 		agents:         make(map[string]*subAgent),
 		pendingCalls:   make(map[c.ToolCallID]chan c.CallResponse),

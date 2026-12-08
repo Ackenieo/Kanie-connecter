@@ -16,6 +16,7 @@ import (
 	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/daemon"
 )
 
 const identityFileName = "machine.json"
@@ -33,12 +34,22 @@ type registerOpts struct {
 	Name        string
 	Owner       c.UserID
 	Token       string
+	KeyFile     string
 	ExtraCaps   []string
 	HTTPClient  *http.Client
 }
 
 func deriveRegisterURL(cloudURL string) string {
 	return deriveHTTPURL(cloudURL, c.RouteMachineSelfRegister)
+}
+
+func deriveChallengeURL(regURL, cloudURL string) string {
+	if strings.TrimSpace(regURL) != "" {
+		if u := deriveHTTPURL(regURL, c.RouteMachineChallenge); u != "" {
+			return u
+		}
+	}
+	return deriveHTTPURL(cloudURL, c.RouteMachineChallenge)
 }
 
 func deriveHTTPURL(rawURL, targetPath string) string {
@@ -81,11 +92,24 @@ func resolveMachineIdentity(ctx context.Context, opts registerOpts) (savedIdenti
 		return savedIdentity{}, c.Errorf(c.CodeInvalidArgument, "cannot derive register url from cloud url")
 	}
 
+	ks := daemon.NewKeyStore(opts.WorkDir, opts.KeyFile)
+	chURL := deriveChallengeURL(regURL, opts.CloudURL)
+	ch, err := fetchBootChallenge(ctx, opts.HTTPClient, chURL)
+	if err != nil {
+		return savedIdentity{}, err
+	}
+	plain, err := ks.DecryptChallenge(ch)
+	if err != nil {
+		return savedIdentity{}, err
+	}
+
 	reqBody := c.SelfRegisterMachineRequest{
-		Name:         resolveMachineName(opts.Name),
-		Owner:        opts.Owner,
-		Shared:       true,
-		Capabilities: mergeCapabilities(opts.ExtraCaps),
+		Name:               resolveMachineName(opts.Name),
+		Owner:              opts.Owner,
+		Shared:             true,
+		Capabilities:       mergeCapabilities(opts.ExtraCaps),
+		ChallengeID:        ch.ChallengeID,
+		ChallengePlaintext: plain,
 	}
 	regResp, err := postSelfRegister(ctx, opts.HTTPClient, regURL, reqBody)
 	if err != nil {
@@ -147,6 +171,41 @@ func mergeCapabilities(extra []string) []string {
 		}
 	}
 	return caps
+}
+
+func fetchBootChallenge(ctx context.Context, client *http.Client, chURL string) (c.BootKeyChallenge, error) {
+	var out c.BootKeyChallenge
+	if strings.TrimSpace(chURL) == "" {
+		return out, c.Errorf(c.CodeInvalidArgument, "cannot derive boot challenge url")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, chURL, nil)
+	if err != nil {
+		return out, c.Errorf(c.CodeInvalidArgument, "build challenge request: %v", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return out, c.Errorf(c.CodeUnavailable, "boot challenge request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return out, c.Errorf(c.CodeUnavailable, "read boot challenge response: %v", err)
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		var wireErr c.Error
+		if json.Unmarshal(rawResp, &wireErr) == nil && wireErr.Code != "" {
+			return out, &wireErr
+		}
+		return out, c.Errorf(c.CodeFromHTTP(resp.StatusCode), "%s", resp.Status)
+	}
+	if err := json.Unmarshal(rawResp, &out); err != nil {
+		return out, c.Errorf(c.CodeInternal, "decode boot challenge response: %v", err)
+	}
+	return out, nil
 }
 
 func postSelfRegister(ctx context.Context, client *http.Client, regURL string, reqBody c.SelfRegisterMachineRequest) (c.RegisterMachineResponse, error) {

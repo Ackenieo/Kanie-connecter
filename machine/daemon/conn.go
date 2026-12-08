@@ -101,7 +101,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			return c.Errorf(c.CodeDenied, "machine revoked")
 		}
 
-		ws, dialErr := d.dialCloud(ctx)
+		ws, needBootAuth, dialErr := d.dialCloud(ctx)
 		if dialErr != nil {
 			if ctx.Err() != nil {
 				d.cancelAllSessions("daemon shutdown")
@@ -120,30 +120,54 @@ func (d *Daemon) Run(ctx context.Context) error {
 			continue
 		}
 
-		backoff = d.cfg.ReconnectBase
-		if err := d.serveConn(ctx, ws); errors.Is(err, errKilled) {
+		connectedAt := time.Now()
+		err := d.serveConn(ctx, ws, needBootAuth)
+		if errors.Is(err, errKilled) {
 			d.cancelAllSessions("killed by cloud")
 			d.wg.Wait()
 			return c.Errorf(c.CodeDenied, "machine killed by cloud")
 		}
+		if ctx.Err() != nil {
+			d.cancelAllSessions("daemon shutdown")
+			d.wg.Wait()
+			return nil
+		}
+		if time.Since(connectedAt) >= d.cfg.ReconnectBase {
+			backoff = d.cfg.ReconnectBase
+		}
+		wait := jitteredBackoff(backoff)
+		backoff = min(backoff*2, d.cfg.ReconnectMax)
+		select {
+		case <-ctx.Done():
+			d.cancelAllSessions("daemon shutdown")
+			d.wg.Wait()
+			return nil
+		case <-time.After(wait):
+		}
 	}
 }
 
-func (d *Daemon) dialCloud(ctx context.Context) (*websocket.Conn, error) {
+func (d *Daemon) dialCloud(ctx context.Context) (*websocket.Conn, bool, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	hdr := http.Header{}
 	if d.cfg.Token != "" {
 		hdr.Set("Authorization", "Bearer "+d.cfg.Token)
 	}
-	ws, _, err := websocket.Dial(dialCtx, d.cfg.CloudURL, &websocket.DialOptions{
+	if d.keys != nil {
+		if keyID := d.keys.LatestKeyID(); keyID != "" {
+			hdr.Set(c.HeaderMachineKeyID, keyID)
+		}
+	}
+	ws, resp, err := websocket.Dial(dialCtx, d.cfg.CloudURL, &websocket.DialOptions{
 		HTTPHeader: hdr,
 		HTTPClient: d.cfg.HTTPClient,
 	})
-	return ws, err
+	needBootAuth := resp != nil && resp.Header.Get(c.HeaderAuthMode) == c.AuthModeBootKey
+	return ws, needBootAuth, err
 }
 
-func (d *Daemon) serveConn(runCtx context.Context, ws *websocket.Conn) error {
+func (d *Daemon) serveConn(runCtx context.Context, ws *websocket.Conn, needBootAuth bool) error {
 	ws.SetReadLimit(1 << 20)
 	sess := newWSSession(ws)
 	d.setConn(sess)
@@ -155,6 +179,12 @@ func (d *Daemon) serveConn(runCtx context.Context, ws *websocket.Conn) error {
 	defer connWG.Wait()
 	defer sess.close()
 	defer connCancel()
+
+	if needBootAuth {
+		if err := d.completeBootKeyHandshake(connCtx, ws); err != nil {
+			return err
+		}
+	}
 
 	connWG.Add(1)
 	go func() {
@@ -246,6 +276,11 @@ func (d *Daemon) handleEnvelope(
 		if err := env.Decode(&resp); err == nil {
 			d.deliverMeshResponse(env.ReplyTo, resp)
 		}
+	case c.MsgBootKey:
+		var bundle c.BootKeyBundle
+		if err := env.Decode(&bundle); err == nil && d.keys != nil {
+			_ = d.keys.SaveLatest(bundle)
+		}
 	case c.MsgConfirmResult:
 		var res c.ConfirmResult
 		if err := env.Decode(&res); err == nil {
@@ -253,6 +288,61 @@ func (d *Daemon) handleEnvelope(
 		}
 	}
 	return nil
+}
+
+func (d *Daemon) completeBootKeyHandshake(ctx context.Context, ws *websocket.Conn) error {
+	hsCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	for step := 0; step < 3; step++ {
+		_, data, err := ws.Read(hsCtx)
+		if err != nil {
+			return err
+		}
+		var env c.Envelope
+		if err := json.Unmarshal(data, &env); err != nil {
+			return err
+		}
+		switch env.Type {
+		case c.MsgBootKey:
+			var bundle c.BootKeyBundle
+			if err := env.Decode(&bundle); err != nil {
+				return err
+			}
+			if d.keys != nil {
+				if err := d.keys.SaveLatest(bundle); err != nil {
+					return err
+				}
+			}
+		case c.MsgAuthChallenge:
+			var ch c.BootKeyChallenge
+			if err := env.Decode(&ch); err != nil {
+				return err
+			}
+			if d.keys == nil {
+				return c.Errorf(c.CodeUnauthenticated, "boot key store not configured")
+			}
+			plain, err := d.keys.DecryptChallenge(ch)
+			if err != nil {
+				return err
+			}
+			respEnv, err := c.NewEnvelope(c.MsgAuthResponse, c.AuthResponse{
+				ChallengeID: ch.ChallengeID,
+				Plaintext:   plain,
+			})
+			if err != nil {
+				return err
+			}
+			b, err := json.Marshal(respEnv)
+			if err != nil {
+				return err
+			}
+			return ws.Write(hsCtx, websocket.MessageText, b)
+		default:
+			return c.Errorf(c.CodeUnauthenticated, "unexpected handshake frame %q", env.Type)
+		}
+	}
+	return c.Errorf(c.CodeUnauthenticated, "boot key handshake did not complete")
 }
 
 func (d *Daemon) sendHello(ctx context.Context, sess *wsSession) error {

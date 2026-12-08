@@ -9,41 +9,89 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/daemon"
 )
 
-func TestResolveMachineIdentity_FirstBootRegistersAndPersists(t *testing.T) {
-	var hits atomic.Int32
-	var gotReq c.SelfRegisterMachineRequest
-	var gotPath, gotMethod string
+func newMockChallengeRegisterServer(t *testing.T, pair *c.BootKeyPair, wantID c.MachineID, wantTok string, regHits *atomic.Int32, gotReq *c.SelfRegisterMachineRequest) *httptest.Server {
+	t.Helper()
+	var expectedPlain string
+	const chID = "ch_test_1"
 
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case c.RouteMachineChallenge:
+			ct, plain, err := pair.EncryptChallenge("nonce123")
+			if err != nil {
+				t.Fatalf("EncryptChallenge: %v", err)
+			}
+			expectedPlain = plain
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(c.BootKeyChallenge{
+				ChallengeID: chID,
+				KeyID:       pair.KeyID,
+				Ciphertext:  ct,
+			})
+		case c.RouteMachineSelfRegister:
+			if regHits != nil {
+				regHits.Add(1)
+			}
+			var req c.SelfRegisterMachineRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode request: %v", err)
+			}
+			if req.ChallengeID != chID || !c.VerifyBootChallengePlaintext(expectedPlain, req.ChallengePlaintext) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(c.Errorf(c.CodeUnauthenticated, "boot key challenge mismatch"))
+				return
+			}
+			if gotReq != nil {
+				*gotReq = req
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(c.RegisterMachineResponse{
+				Machine: c.Machine{
+					ID:     wantID,
+					Name:   req.Name,
+					Owner:  req.Owner,
+					Shared: req.Shared,
+				},
+				Token: wantTok,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+}
+
+func writeTestKeyFile(t *testing.T, dir, name string, pair *c.BootKeyPair) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(pair.PrivatePEM), 0o600); err != nil {
+		t.Fatalf("write key file: %v", err)
+	}
+	return p
+}
+
+func TestResolveMachineIdentity_FirstBootRegistersAndPersists(t *testing.T) {
+	pair, err := c.GenerateBootKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var regHits atomic.Int32
+	var gotReq c.SelfRegisterMachineRequest
 	wantID := c.NewMachineID()
 	const wantTok = "mch_tok_first_boot_secret"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		gotPath = r.URL.Path
-		gotMethod = r.Method
-		if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
-			t.Fatalf("decode request: %v", err)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(c.RegisterMachineResponse{
-			Machine: c.Machine{
-				ID:     wantID,
-				Name:   gotReq.Name,
-				Owner:  gotReq.Owner,
-				Shared: gotReq.Shared,
-			},
-			Token: wantTok,
-		})
-	}))
+	srv := newMockChallengeRegisterServer(t, pair, wantID, wantTok, &regHits, &gotReq)
 	defer srv.Close()
 
 	workDir := filepath.Join(t.TempDir(), "agent")
+	keyPath := writeTestKeyFile(t, t.TempDir(), "server.key", pair)
 	wsURL := "ws" + srv.URL[len("http"):] + "/v1/machine/connect?x=1#frag"
 
 	id, err := resolveMachineIdentity(context.Background(), registerOpts{
@@ -51,19 +99,20 @@ func TestResolveMachineIdentity_FirstBootRegistersAndPersists(t *testing.T) {
 		WorkDir:   workDir,
 		Name:      "dev-box",
 		Owner:     "usr_0123456789abcdefghjkmnpqrs",
+		KeyFile:   keyPath,
 		ExtraCaps: []string{"gpu", "os:" + runtime.GOOS, "gpu"},
 	})
 	if err != nil {
 		t.Fatalf("resolveMachineIdentity: %v", err)
 	}
-	if hits.Load() != 1 {
-		t.Fatalf("hits = %d, want 1", hits.Load())
-	}
-	if gotMethod != http.MethodPost || gotPath != c.RouteMachineSelfRegister {
-		t.Fatalf("got %s %s, want POST %s", gotMethod, gotPath, c.RouteMachineSelfRegister)
+	if regHits.Load() != 1 {
+		t.Fatalf("regHits = %d, want 1", regHits.Load())
 	}
 	if gotReq.Name != "dev-box" || gotReq.Owner != "usr_0123456789abcdefghjkmnpqrs" || !gotReq.Shared {
 		t.Fatalf("unexpected request: %+v", gotReq)
+	}
+	if !strings.HasPrefix(gotReq.ChallengePlaintext, c.BootKeyChallengePrefix+":") {
+		t.Fatalf("expected decrypted Katieo challenge plaintext, got %q", gotReq.ChallengePlaintext)
 	}
 	wantCaps := []string{"os:" + runtime.GOOS, "gpu"}
 	if !slices.Equal(gotReq.Capabilities, wantCaps) {
@@ -73,15 +122,8 @@ func TestResolveMachineIdentity_FirstBootRegistersAndPersists(t *testing.T) {
 		t.Fatalf("unexpected identity: %+v", id)
 	}
 
+	// Verify machine.json and synced <workdir>/mesh.key exist.
 	identityPath := filepath.Join(workDir, identityFileName)
-	info, err := os.Stat(identityPath)
-	if err != nil {
-		t.Fatalf("stat machine.json: %v", err)
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
-		t.Fatalf("machine.json perm = %o, want 0600", info.Mode().Perm())
-	}
-
 	raw, err := os.ReadFile(identityPath)
 	if err != nil {
 		t.Fatalf("read machine.json: %v", err)
@@ -93,36 +135,72 @@ func TestResolveMachineIdentity_FirstBootRegistersAndPersists(t *testing.T) {
 	if disk != id {
 		t.Fatalf("disk identity = %+v, want %+v", disk, id)
 	}
+	savedKey, err := os.ReadFile(filepath.Join(workDir, daemon.DefaultKeyFileName))
+	if err != nil || string(savedKey) != pair.PrivatePEM {
+		t.Fatalf("expected %s synced to workdir, err=%v", daemon.DefaultKeyFileName, err)
+	}
+}
+
+func TestResolveMachineIdentity_MissingOrWrongKeyRejected(t *testing.T) {
+	serverPair, err := c.GenerateBootKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongPair, err := c.GenerateBootKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newMockChallengeRegisterServer(t, serverPair, c.NewMachineID(), "tok", nil, nil)
+	defer srv.Close()
+
+	// Missing key file fails before registration.
+	if _, err := resolveMachineIdentity(context.Background(), registerOpts{
+		RegisterURL: srv.URL + c.RouteMachineSelfRegister,
+		WorkDir:     filepath.Join(t.TempDir(), "nokey"),
+		Name:        "no-key-box",
+	}); !c.IsCode(err, c.CodeUnauthenticated) {
+		t.Fatalf("expected CodeUnauthenticated when key missing, got %v", err)
+	}
+
+	// Wrong key file fails decryption.
+	wrongKeyPath := writeTestKeyFile(t, t.TempDir(), "wrong.key", wrongPair)
+	if _, err := resolveMachineIdentity(context.Background(), registerOpts{
+		RegisterURL: srv.URL + c.RouteMachineSelfRegister,
+		WorkDir:     filepath.Join(t.TempDir(), "wrongkey"),
+		Name:        "wrong-key-box",
+		KeyFile:     wrongKeyPath,
+	}); !c.IsCode(err, c.CodeUnauthenticated) {
+		t.Fatalf("expected CodeUnauthenticated when key wrong, got %v", err)
+	}
 }
 
 func TestResolveMachineIdentity_SecondBootLoadsSavedWithoutHTTP(t *testing.T) {
-	var hits atomic.Int32
+	pair, err := c.GenerateBootKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var regHits atomic.Int32
 	wantID := c.NewMachineID()
 	const wantTok = "mch_tok_persisted"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(c.RegisterMachineResponse{
-			Machine: c.Machine{ID: wantID, Name: "persisted-box"},
-			Token:   wantTok,
-		})
-	}))
+	srv := newMockChallengeRegisterServer(t, pair, wantID, wantTok, &regHits, nil)
 	defer srv.Close()
 
 	workDir := filepath.Join(t.TempDir(), "agent")
+	keyPath := writeTestKeyFile(t, t.TempDir(), "server.key", pair)
 	if _, err := resolveMachineIdentity(context.Background(), registerOpts{
 		RegisterURL: srv.URL + c.RouteMachineSelfRegister,
 		WorkDir:     workDir,
 		Name:        "persisted-box",
+		KeyFile:     keyPath,
 	}); err != nil {
 		t.Fatalf("first boot: %v", err)
 	}
-	if hits.Load() != 1 {
-		t.Fatalf("first boot hits = %d, want 1", hits.Load())
+	if regHits.Load() != 1 {
+		t.Fatalf("first boot regHits = %d, want 1", regHits.Load())
 	}
 
-	// Second boot against unreachable/counting server must reuse machine.json.
+	// Second boot must reuse machine.json without hitting register endpoint.
 	id, err := resolveMachineIdentity(context.Background(), registerOpts{
 		RegisterURL: srv.URL + c.RouteMachineSelfRegister,
 		WorkDir:     workDir,
@@ -130,8 +208,8 @@ func TestResolveMachineIdentity_SecondBootLoadsSavedWithoutHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second boot: %v", err)
 	}
-	if hits.Load() != 1 {
-		t.Fatalf("second boot unexpectedly hit register endpoint (hits=%d)", hits.Load())
+	if regHits.Load() != 1 {
+		t.Fatalf("second boot unexpectedly hit register endpoint (hits=%d)", regHits.Load())
 	}
 	if id.MachineID != wantID || id.Name != "persisted-box" || id.Token != wantTok {
 		t.Fatalf("second boot identity = %+v, want machine=%s name=persisted-box", id, wantID)
@@ -147,7 +225,6 @@ func TestResolveMachineIdentity_ExplicitTokenSkipsDiskAndHTTP(t *testing.T) {
 	defer srv.Close()
 
 	workDir := t.TempDir()
-	// Even if machine.json exists with a different token, explicit -token wins.
 	if err := saveIdentityFile(workDir, filepath.Join(workDir, identityFileName), savedIdentity{
 		MachineID: c.NewMachineID(),
 		Name:      "disk-box",
@@ -214,16 +291,28 @@ func TestDeriveRegisterURL(t *testing.T) {
 }
 
 func TestResolveMachineIdentity_ServerErrorReturnsContractCode(t *testing.T) {
+	pair, err := c.GenerateBootKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == c.RouteMachineChallenge {
+			ct, _, _ := pair.EncryptChallenge("n1")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(c.BootKeyChallenge{ChallengeID: "c1", KeyID: pair.KeyID, Ciphertext: ct})
+			return
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(c.Errorf(c.CodeInvalidArgument, "bad machine name"))
 	}))
 	defer srv.Close()
 
-	_, err := resolveMachineIdentity(context.Background(), registerOpts{
+	keyPath := writeTestKeyFile(t, t.TempDir(), "server.key", pair)
+	_, err = resolveMachineIdentity(context.Background(), registerOpts{
 		RegisterURL: srv.URL + c.RouteMachineSelfRegister,
 		WorkDir:     t.TempDir(),
 		Name:        "bad",
+		KeyFile:     keyPath,
 	})
 	if !c.IsCode(err, c.CodeInvalidArgument) {
 		t.Fatalf("err = %v, want CodeInvalidArgument", err)

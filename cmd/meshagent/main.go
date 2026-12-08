@@ -43,6 +43,7 @@ func main() {
 	registerURL := flag.String("register-url", "", "meshd machine self-register URL (derived from -cloud if empty)")
 	inMemory := flag.Bool("inmemory", false, "use in-memory workspace instead of git wsclient")
 	token := flag.String("token", os.Getenv("MESH_MACHINE_TOKEN"), "machine bearer token")
+	keyFile := flag.String("key", os.Getenv("MESH_KEY_FILE"), "server startup private key file (auto-saved to <workdir>/mesh.key)")
 	name := flag.String("name", "", "machine name (defaults to hostname)")
 	owner := flag.String("owner", "", "optional owner user id")
 	workDir := flag.String("workdir", "./data/agent", "local workspaces directory")
@@ -70,6 +71,7 @@ func main() {
 		Name:        *name,
 		Owner:       c.UserID(strings.TrimSpace(*owner)),
 		Token:       *token,
+		KeyFile:     *keyFile,
 		ExtraCaps:   regCaps,
 	})
 	if err != nil {
@@ -95,6 +97,7 @@ func main() {
 	d := daemon.New(daemon.Config{
 		CloudURL:      *cloudURL,
 		Token:         id.Token,
+		KeyFile:       *keyFile,
 		MachineID:     id.MachineID,
 		WorkDir:       *workDir,
 		Provider:      *prov,
