@@ -100,6 +100,25 @@ func (cl *Client) CreateBindCode(ctx context.Context, userID c.UserID) (c.BindCo
 	return out, err
 }
 
+func (cl *Client) ListBootKeyRecipients(ctx context.Context) (c.ListBootKeyRecipientsResponse, error) {
+	var out c.ListBootKeyRecipientsResponse
+	err := cl.doJSON(ctx, http.MethodGet, c.RouteAdminBootKeyRecipients, nil, &out)
+	return out, err
+}
+
+func (cl *Client) SetUserBootKeyPolicy(ctx context.Context, userID c.UserID, policy c.BootKeyPolicy) (c.OKResponse, error) {
+	var out c.OKResponse
+	path := fmt.Sprintf("/v1/admin/users/%s/boot-key", url.PathEscape(string(userID)))
+	err := cl.doJSON(ctx, http.MethodPost, path, c.SetBootKeyPolicyRequest{Policy: policy}, &out)
+	return out, err
+}
+
+func (cl *Client) BroadcastBootKey(ctx context.Context) (c.BroadcastBootKeyResponse, error) {
+	var out c.BroadcastBootKeyResponse
+	err := cl.doJSON(ctx, http.MethodPost, c.RouteAdminBootKeyBroadcast, nil, &out)
+	return out, err
+}
+
 func (cl *Client) RegisterMachine(ctx context.Context, req c.RegisterMachineRequest) (c.RegisterMachineResponse, error) {
 	var out c.RegisterMachineResponse
 	err := cl.doJSON(ctx, http.MethodPost, c.RouteAdminMachines, req, &out)

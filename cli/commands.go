@@ -14,7 +14,7 @@ import (
 
 func runUser(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl user <create|bind-code> [flags]")
+		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl user <create|bind-code|boot-key> [flags]")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -61,9 +61,67 @@ func runUser(ctx context.Context, cl *Client, opts *globalOpts, args []string, o
 		fmt.Fprintf(out, "bind_code=%s expires_at=%s\n", resp.Code, resp.ExpiresAt)
 		return nil
 
+	case "boot-key":
+		return runUserBootKey(ctx, cl, opts, rest, out)
+
 	default:
 		return c.Errorf(c.CodeInvalidArgument, "unknown user subcommand %q", sub)
 	}
+}
+
+func runUserBootKey(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {
+	fs := newSubFlagSet("user boot-key", opts)
+	list := fs.Bool("list", false, "list users and their IM boot-key delivery eligibility")
+	broadcast := fs.Bool("broadcast", false, "send current startup key file to all eligible IM chats now")
+	uid := fs.String("user", "", "user id to update policy for")
+	policy := fs.String("policy", "", "boot key IM policy (auto|allow|deny)")
+	if err := fs.Parse(args); err != nil {
+		return c.Errorf(c.CodeInvalidArgument, "%v", err)
+	}
+	if *broadcast {
+		resp, err := cl.BroadcastBootKey(ctx)
+		if err != nil {
+			return err
+		}
+		if opts.jsonOut {
+			return writeJSON(out, resp)
+		}
+		fmt.Fprintf(out, "broadcast key_id=%s sent=%d\n", resp.KeyID, resp.Sent)
+		return nil
+	}
+	if *uid != "" || *policy != "" {
+		if *uid == "" || *policy == "" {
+			return c.Errorf(c.CodeInvalidArgument, "--user and --policy (auto|allow|deny) are both required")
+		}
+		p := c.BootKeyPolicy(strings.ToLower(strings.TrimSpace(*policy)))
+		if !c.ValidBootKeyPolicy(p) {
+			return c.Errorf(c.CodeInvalidArgument, "invalid --policy %q (expected auto|allow|deny)", *policy)
+		}
+		resp, err := cl.SetUserBootKeyPolicy(ctx, c.UserID(*uid), p)
+		if err != nil {
+			return err
+		}
+		if opts.jsonOut {
+			return writeJSON(out, resp)
+		}
+		fmt.Fprintf(out, "ok=%v user=%s boot_key_policy=%s\n", resp.OK, *uid, p)
+		return nil
+	}
+	if *list || len(args) == 0 {
+		resp, err := cl.ListBootKeyRecipients(ctx)
+		if err != nil {
+			return err
+		}
+		if opts.jsonOut {
+			return writeJSON(out, resp)
+		}
+		for _, r := range resp.Recipients {
+			fmt.Fprintf(out, "%s\t%s\tpolicy=%s\tim_bound=%v\tconnected_machine=%v\teligible=%v\n",
+				r.UserID, r.Name, r.Policy, r.IMBound, r.HasConnectedMachine, r.Eligible)
+		}
+		return nil
+	}
+	return c.Errorf(c.CodeInvalidArgument, "usage: meshctl user boot-key [--list | --user <id> --policy <auto|allow|deny> | --broadcast]")
 }
 
 func runMachine(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {
