@@ -30,7 +30,7 @@
 - `cmd/meshctl/main.go`：管理员与派单 CLI 入口，转调 `cli.Run`
 
 ### `cloud/` — 云端业务实现
-- `cloud/identity/{identity,postgres,identity_test}.go`：Postgres 目录服务，令牌与一次性 `/bind` 码 SHA-256 哈希落库及吊销回调
+- `cloud/identity/{identity,postgres,bootkey_pg,identity_test}.go`：Postgres 目录服务，令牌与一次性 `/bind` 码 SHA-256 哈希落库、吊销回调及启动密钥分发资格/策略管理
 - `cloud/broker/{broker,bootkey,session,rpc,mesh_tools,broker_test}.go`：`/v1/machine/connect` WebSocket 会话、启动密钥 `Katieo` 握手与老机器自动推送、`TaskOffer` 广播、`Hop<=1` 跨机调用路由与 `MsgKill`
 - `cloud/scheduler/{scheduler,postgres,offers,leases,events,scheduler_test}.go`：Postgres `SKIP LOCKED` 抢单、`(lease_holder,lease_epoch)` 栅栏、事件幂等与过期清扫
 - `cloud/memory/{memory,postgres,memory_test}.go`：Postgres `tsvector` + `pg_trgm` 检索与严格受 `BudgetBytes` 限制的 `Brief` 编译
@@ -45,7 +45,7 @@
 
 ### `deploy/`、`.github/`、`docs/` & `test/` — CI/CD、部署、文档与验收
 - `.github/workflows/ci-deploy.yml`：每次 Push 跑 `gofmt`/`vet`/`test -race -p 1`（含 Postgres 16 Service）并交叉编译；`main` 经 SSH 自动部署探活
-- `deploy/migrations/{0001_init.sql,0002_mvp.sql,0003_boot_key.sql,embed.go}`：Postgres 16 表结构、GIN/部分索引、`grants`/`schema_migrations` 表、已连机器与 IM 会话跟踪及嵌入式 SQL FS
+- `deploy/migrations/{0001_init.sql,0002_mvp.sql,0003_boot_key.sql,0004_boot_key_policy.sql,embed.go}`：Postgres 16 表结构、GIN/部分索引、`grants`/`schema_migrations` 表、已连机器/IM 会话与用户密钥分发策略及嵌入式 SQL FS
 - `deploy/postgres-2c2g.conf`、`deploy/docker-compose*.yml`、`deploy/Dockerfile*`、`deploy/meshd.service`、`deploy/demo-mvp.ps1`：2C2G 部署配置与 Windows 一键 MVP 演示脚本
 - `docs/mvp-security-check.md`：四大系统不变量与依赖/Git 卫生审计报告
 - `test/e2e/{p0_flow_test,helpers_test,pg_rest_helpers_test,mvp_real_test,binary_smoke_test}.go`：P0 契约闭环、真栈 8 场景 E2E 与真实三端二进制冒烟测试
