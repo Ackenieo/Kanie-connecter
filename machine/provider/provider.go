@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 
 	c "github.com/machine-mesh/mesh/contracts"
@@ -152,10 +153,17 @@ type cliSession struct {
 }
 
 func startCLISession(ctx context.Context, binary string, args []string, spec SpawnSpec, parse lineParser) (Session, error) {
-	return startCLISessionWithCleanup(ctx, binary, args, spec, parse, nil)
+	return startCLISessionWithIO(ctx, binary, args, spec, parse, "", nil)
 }
 
 func startCLISessionWithCleanup(ctx context.Context, binary string, args []string, spec SpawnSpec, parse lineParser, cleanup func()) (Session, error) {
+	return startCLISessionWithIO(ctx, binary, args, spec, parse, "", cleanup)
+}
+
+// startCLISessionWithIO starts a provider CLI process, optionally piping
+// stdinText as UTF-8 bytes on stdin. Passing multiline prompts over stdin avoids
+// Windows .cmd shim truncation at the first newline and shell metacharacter bugs.
+func startCLISessionWithIO(ctx context.Context, binary string, args []string, spec SpawnSpec, parse lineParser, stdinText string, cleanup func()) (Session, error) {
 	runCleanup := func() {
 		if cleanup != nil {
 			cleanup()
@@ -164,6 +172,9 @@ func startCLISessionWithCleanup(ctx context.Context, binary string, args []strin
 	cmd := exec.Command(binary, args...)
 	if spec.WorkspaceRoot != "" {
 		cmd.Dir = spec.WorkspaceRoot
+	}
+	if stdinText != "" {
+		cmd.Stdin = strings.NewReader(stdinText)
 	}
 	cmd.Env = mergeEnv(spec.Env)
 	prepareCommand(cmd)

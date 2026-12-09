@@ -26,13 +26,13 @@ func (p *CodexProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, err
 	if len(spec.MCPServers) > 0 {
 		args = append(args, FormatCodexMCPConfigArgs(spec.MCPServers)...)
 	}
-	args = append(args, "exec", "--json", "--full-auto", buildFullPrompt(spec))
+	args = append(args, "exec", "--json", "--full-auto", "-")
 	if spec.MCPConfigPath != "" {
 		env := cloneEnv(spec.Env)
 		env["MESH_MCP_CONFIG"] = spec.MCPConfigPath
 		spec.Env = env
 	}
-	return startCLISession(ctx, p.binary, args, spec, parseCodexLine)
+	return startCLISessionWithIO(ctx, p.binary, args, spec, parseCodexLine, buildFullPrompt(spec), nil)
 }
 
 func parseCodexLine(line string) []Event {

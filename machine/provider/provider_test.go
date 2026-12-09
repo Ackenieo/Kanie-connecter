@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,6 +48,9 @@ func TestHelperProcess(t *testing.T) {
 		argsJSON, _ := json.Marshal(os.Args[1:])
 		fmt.Printf(`{"type":"item.completed","item":{"type":"agent_message","text":%q}}`+"\n", string(argsJSON))
 		fmt.Printf(`{"type":"item.completed","item":{"type":"file_change","text":"main.go"}}` + "\n")
+	case "echo_stdin":
+		b, _ := io.ReadAll(os.Stdin)
+		fmt.Printf(`{"type":"text","part":{"type":"text","text":%q}}`+"\n", string(b))
 	}
 	os.Exit(0)
 }
@@ -274,5 +278,30 @@ func TestScriptProviderMCPAndCancel(t *testing.T) {
 	}
 	if err := s2.Cancel(context.Background()); err != nil {
 		t.Fatalf("script Cancel: %v", err)
+	}
+}
+
+func TestStartCLISessionWithIO_PreservesMultilineUTF8Stdin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	want := "[Mesh Authority Runtime] line 1\n\n有几台机器目前可用\n第三行 & | > <"
+	sess, err := startCLISessionWithIO(ctx, os.Args[0], []string{"-test.run=TestHelperProcess"}, SpawnSpec{
+		Env: map[string]string{
+			"GO_WANT_HELPER_PROCESS": "1",
+			"HELPER_MODE":            "echo_stdin",
+		},
+	}, parseOpenCodeLine, want, nil)
+	if err != nil {
+		t.Fatalf("startCLISessionWithIO: %v", err)
+	}
+	var got string
+	for ev := range sess.Events() {
+		if ev.Kind == "text" {
+			got += ev.Text
+		}
+	}
+	if got != want {
+		t.Fatalf("stdin prompt = %q, want %q", got, want)
 	}
 }

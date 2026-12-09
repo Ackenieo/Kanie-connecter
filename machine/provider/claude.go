@@ -25,7 +25,7 @@ func (p *ClaudeProvider) Name() string { return "claude" }
 
 func (p *ClaudeProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, error) {
 	args := []string{
-		"-p", buildFullPrompt(spec),
+		"-p",
 		"--output-format", "stream-json",
 		"--verbose",
 	}
@@ -47,7 +47,7 @@ func (p *ClaudeProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, er
 		args = append(args, "--mcp-config", mcpPath)
 	}
 	args = append(args, "--dangerously-skip-permissions")
-	return startCLISessionWithCleanup(ctx, p.binary, args, spec, parseClaudeLine, cleanup)
+	return startCLISessionWithIO(ctx, p.binary, args, spec, parseClaudeLine, buildFullPrompt(spec), cleanup)
 }
 
 func parseClaudeLine(line string) []Event {

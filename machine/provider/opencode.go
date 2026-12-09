@@ -45,8 +45,9 @@ func (p *OpenCodeProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, 
 		env["MESH_MCP_CONFIG"] = spec.MCPConfigPath
 	}
 	spec.Env = env
-	args = append(args, buildFullPrompt(spec))
-	return startCLISession(ctx, p.binary, args, spec, parseOpenCodeLine)
+	// Pipe the full prompt over UTF-8 stdin so Windows opencode.cmd shims never
+	// truncate multiline Brief+Prompt arguments at the first newline.
+	return startCLISessionWithIO(ctx, p.binary, args, spec, parseOpenCodeLine, buildFullPrompt(spec), nil)
 }
 
 func parseOpenCodeLine(line string) []Event {

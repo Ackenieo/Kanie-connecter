@@ -185,14 +185,17 @@ func (d *Daemon) buildTaskMCPServers(mcpURL string) []provider.MCPServerConfig {
 
 func (d *Daemon) buildAuthorityBrief(brief *c.Brief) string {
 	var parts []string
-	if len(d.cfg.AvailableCLIs) > 1 {
-		parts = append(parts, fmt.Sprintf(
-			"[Mesh Authority Runtime] Available local CLIs on this machine: %s (authority: %s). "+
-				"You may execute directly or invoke MCP tool `agent_spawn(provider, prompt)` to delegate to another local CLI, "+
-				"or `mesh_machine_list` / `mesh_delegate` for other machines.",
-			strings.Join(d.cfg.AvailableCLIs, ", "), d.prov.Name(),
-		))
+	cliList := strings.Join(d.cfg.AvailableCLIs, ", ")
+	if cliList == "" {
+		cliList = d.prov.Name()
 	}
+	parts = append(parts, fmt.Sprintf(
+		"[Mesh Authority Runtime] Machine=%s, authority=%s, local CLIs=[%s]. "+
+			"You have the `mesh` MCP server connected: use `mesh_machine_list` to inspect machines in the mesh, "+
+			"`mesh_delegate` / `mesh_machine_call` to work across machines, and `agent_spawn(provider, prompt)` to run another local CLI. "+
+			"Answer the user request below directly.",
+		d.cfg.MachineID, d.prov.Name(), cliList,
+	))
 	if brief != nil && strings.TrimSpace(brief.Text) != "" {
 		parts = append(parts, brief.Text)
 	}
