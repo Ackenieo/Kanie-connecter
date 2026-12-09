@@ -12,15 +12,16 @@ import (
 
 // Directory is an in-memory contracts.Directory + contracts.DirectoryAdmin.
 type Directory struct {
-	mu        sync.Mutex
-	users     map[c.UserID]c.User
-	machines  map[c.MachineID]c.Machine
-	connected map[c.MachineID]time.Time
-	tokens    map[string]c.MachineID
-	im        map[c.IMIdentity]c.UserID
-	imChats   map[c.IMIdentity]c.IMChat
-	codes     map[string]c.UserID
-	peers     []c.PeerRule
+	mu            sync.Mutex
+	users         map[c.UserID]c.User
+	bootKeyPolicy map[c.UserID]c.BootKeyPolicy
+	machines      map[c.MachineID]c.Machine
+	connected     map[c.MachineID]time.Time
+	tokens        map[string]c.MachineID
+	im            map[c.IMIdentity]c.UserID
+	imChats       map[c.IMIdentity]c.IMChat
+	codes         map[string]c.UserID
+	peers         []c.PeerRule
 }
 
 var (
@@ -32,13 +33,14 @@ var (
 
 func NewDirectory() *Directory {
 	return &Directory{
-		users:     map[c.UserID]c.User{},
-		machines:  map[c.MachineID]c.Machine{},
-		connected: map[c.MachineID]time.Time{},
-		tokens:    map[string]c.MachineID{},
-		im:        map[c.IMIdentity]c.UserID{},
-		imChats:   map[c.IMIdentity]c.IMChat{},
-		codes:     map[string]c.UserID{},
+		users:         map[c.UserID]c.User{},
+		bootKeyPolicy: map[c.UserID]c.BootKeyPolicy{},
+		machines:      map[c.MachineID]c.Machine{},
+		connected:     map[c.MachineID]time.Time{},
+		tokens:        map[string]c.MachineID{},
+		im:            map[c.IMIdentity]c.UserID{},
+		imChats:       map[c.IMIdentity]c.IMChat{},
+		codes:         map[string]c.UserID{},
 	}
 }
 
@@ -224,12 +226,97 @@ func (d *Directory) RecordIMChat(_ context.Context, who c.IMIdentity, chat c.IMC
 	return nil
 }
 
-func (d *Directory) BoundIMChats(_ context.Context) ([]c.IMChat, error) {
+func (d *Directory) userHasConnectedMachineLocked(uid c.UserID) bool {
+	for id, m := range d.machines {
+		if m.Owner == uid && !m.Revoked {
+			if _, seen := d.connected[id]; seen {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *Directory) userBootKeyPolicyLocked(uid c.UserID) c.BootKeyPolicy {
+	if p, ok := d.bootKeyPolicy[uid]; ok && c.ValidBootKeyPolicy(p) {
+		return p
+	}
+	return c.BootKeyPolicyAuto
+}
+
+func (d *Directory) userEligibleBootKeyLocked(u c.User) bool {
+	if u.Disabled {
+		return false
+	}
+	switch d.userBootKeyPolicyLocked(u.ID) {
+	case c.BootKeyPolicyAllow:
+		return true
+	case c.BootKeyPolicyDeny:
+		return false
+	default:
+		return d.userHasConnectedMachineLocked(u.ID)
+	}
+}
+
+func (d *Directory) CanReceiveBootKey(_ context.Context, uid c.UserID) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	u, ok := d.users[uid]
+	if !ok {
+		return false, c.Errorf(c.CodeNotFound, "user %s", uid)
+	}
+	return d.userEligibleBootKeyLocked(u), nil
+}
+
+func (d *Directory) SetUserBootKeyPolicy(_ context.Context, uid c.UserID, policy c.BootKeyPolicy) error {
+	if !c.ValidBootKeyPolicy(policy) {
+		return c.Errorf(c.CodeInvalidArgument, "invalid boot key policy %q", policy)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.users[uid]; !ok {
+		return c.Errorf(c.CodeNotFound, "user %s", uid)
+	}
+	d.bootKeyPolicy[uid] = policy
+	return nil
+}
+
+func (d *Directory) ListBootKeyRecipients(_ context.Context) ([]c.BootKeyRecipient, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	boundUsers := make(map[c.UserID]bool)
+	for _, uid := range d.im {
+		boundUsers[uid] = true
+	}
+	out := make([]c.BootKeyRecipient, 0, len(d.users))
+	for _, u := range d.users {
+		hasConn := d.userHasConnectedMachineLocked(u.ID)
+		policy := d.userBootKeyPolicyLocked(u.ID)
+		eligible := d.userEligibleBootKeyLocked(u) && boundUsers[u.ID]
+		out = append(out, c.BootKeyRecipient{
+			UserID:              u.ID,
+			Name:                u.Name,
+			Role:                u.Role,
+			Disabled:            u.Disabled,
+			IMBound:             boundUsers[u.ID],
+			HasConnectedMachine: hasConn,
+			Policy:              policy,
+			Eligible:            eligible,
+		})
+	}
+	return out, nil
+}
+
+func (d *Directory) EligibleBootKeyIMChats(_ context.Context) ([]c.IMChat, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	seen := make(map[c.IMChat]struct{})
-	out := make([]c.IMChat, 0, len(d.im))
-	for who := range d.im {
+	var out []c.IMChat
+	for who, uid := range d.im {
+		u, ok := d.users[uid]
+		if !ok || !d.userEligibleBootKeyLocked(u) {
+			continue
+		}
 		chat, ok := d.imChats[who]
 		if !ok || chat.ChatID == "" {
 			chat = c.IMChat{Platform: who.Platform, ChatID: who.UserID}

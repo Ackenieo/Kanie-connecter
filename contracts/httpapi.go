@@ -4,20 +4,23 @@ import "net/http"
 
 // HTTP REST routes for meshctl <-> meshd administration and task operations.
 const (
-	RouteHealthz             = "/healthz"
-	RouteMachineChallenge    = "/v1/machine/challenge"
-	RouteMachineSelfRegister = "/v1/machine/register"
-	RouteAdminBootKey        = "/v1/admin/boot-key"
-	RouteAdminUsers          = "/v1/admin/users"
-	RouteAdminUserBindCode   = "/v1/admin/users/{id}/bind-code"
-	RouteAdminMachines       = "/v1/admin/machines"
-	RouteAdminMachineRev     = "/v1/admin/machines/{id}/revoke"
-	RouteAdminPeerRules      = "/v1/admin/peer-rules"
-	RouteTasks               = "/v1/tasks"
-	RouteTaskByID            = "/v1/tasks/{id}"
-	RouteTaskCancel          = "/v1/tasks/{id}/cancel"
-	RouteProjectMilestones   = "/v1/projects/{id}/milestones"
-	RouteProjectPromote      = "/v1/projects/{id}/promote"
+	RouteHealthz                = "/healthz"
+	RouteMachineChallenge       = "/v1/machine/challenge"
+	RouteMachineSelfRegister    = "/v1/machine/register"
+	RouteAdminBootKey           = "/v1/admin/boot-key"
+	RouteAdminBootKeyRecipients = "/v1/admin/boot-key/recipients"
+	RouteAdminBootKeyBroadcast  = "/v1/admin/boot-key/broadcast"
+	RouteAdminUsers             = "/v1/admin/users"
+	RouteAdminUserBindCode      = "/v1/admin/users/{id}/bind-code"
+	RouteAdminUserBootKey       = "/v1/admin/users/{id}/boot-key"
+	RouteAdminMachines          = "/v1/admin/machines"
+	RouteAdminMachineRev        = "/v1/admin/machines/{id}/revoke"
+	RouteAdminPeerRules         = "/v1/admin/peer-rules"
+	RouteTasks                  = "/v1/tasks"
+	RouteTaskByID               = "/v1/tasks/{id}"
+	RouteTaskCancel             = "/v1/tasks/{id}/cancel"
+	RouteProjectMilestones      = "/v1/projects/{id}/milestones"
+	RouteProjectPromote         = "/v1/projects/{id}/promote"
 )
 
 // CreateUserRequest creates a new team member.
@@ -30,6 +33,22 @@ type CreateUserRequest struct {
 type BindCodeResponse struct {
 	Code      string `json:"code"`
 	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+// SetBootKeyPolicyRequest updates whether a user receives startup key files via IM.
+type SetBootKeyPolicyRequest struct {
+	Policy BootKeyPolicy `json:"policy"`
+}
+
+// ListBootKeyRecipientsResponse lists users and their boot-key IM eligibility.
+type ListBootKeyRecipientsResponse struct {
+	Recipients []BootKeyRecipient `json:"recipients"`
+}
+
+// BroadcastBootKeyResponse reports the result of an on-demand IM key broadcast.
+type BroadcastBootKeyResponse struct {
+	KeyID string `json:"key_id"`
+	Sent  int    `json:"sent"`
 }
 
 // RegisterMachineRequest registers a machine and optionally sets sharing/caps.

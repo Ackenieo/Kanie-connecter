@@ -64,10 +64,44 @@ type MachineConnectionTracker interface {
 	MarkMachineConnected(ctx context.Context, id MachineID, at time.Time) error
 }
 
-// IMChatStore is an optional Directory extension for listing and updating
-// persisted IM chat targets for startup notifications.
+// BootKeyPolicy controls whether a user's bound IM chat receives ephemeral
+// server startup key files.
+type BootKeyPolicy string
+
+const (
+	// BootKeyPolicyAuto delivers startup keys only when the user owns at least
+	// one non-revoked machine that previously connected with a boot key file.
+	BootKeyPolicyAuto BootKeyPolicy = "auto"
+	// BootKeyPolicyAllow explicitly grants IM startup key delivery to the user.
+	BootKeyPolicyAllow BootKeyPolicy = "allow"
+	// BootKeyPolicyDeny explicitly blocks IM startup key delivery to the user.
+	BootKeyPolicyDeny BootKeyPolicy = "deny"
+)
+
+// ValidBootKeyPolicy reports whether p is a valid BootKeyPolicy value.
+func ValidBootKeyPolicy(p BootKeyPolicy) bool {
+	return p == BootKeyPolicyAuto || p == BootKeyPolicyAllow || p == BootKeyPolicyDeny
+}
+
+// BootKeyRecipient describes a user's server-side boot key delivery state.
+type BootKeyRecipient struct {
+	UserID              UserID        `json:"user_id"`
+	Name                string        `json:"name"`
+	Role                Role          `json:"role"`
+	Disabled            bool          `json:"disabled"`
+	IMBound             bool          `json:"im_bound"`
+	HasConnectedMachine bool          `json:"has_connected_machine"`
+	Policy              BootKeyPolicy `json:"policy"`
+	Eligible            bool          `json:"eligible"`
+}
+
+// IMChatStore is an optional Directory extension for managing IM chat targets
+// and per-user startup key delivery eligibility.
 type IMChatStore interface {
-	BoundIMChats(ctx context.Context) ([]IMChat, error)
+	EligibleBootKeyIMChats(ctx context.Context) ([]IMChat, error)
+	CanReceiveBootKey(ctx context.Context, uid UserID) (bool, error)
+	SetUserBootKeyPolicy(ctx context.Context, uid UserID, policy BootKeyPolicy) error
+	ListBootKeyRecipients(ctx context.Context) ([]BootKeyRecipient, error)
 	RecordIMChat(ctx context.Context, who IMIdentity, chat IMChat) error
 }
 
