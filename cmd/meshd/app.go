@@ -198,6 +198,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		audit:             audit,
 		clock:             clock,
 		bootKey:           bootKey,
+		gateway:           gw,
 		adminToken:        cfg.AdminToken,
 		devNoAuth:         cfg.InMemory && cfg.AdminToken == "",
 		allowOpenRegister: !cfg.DisableOpenRegister,

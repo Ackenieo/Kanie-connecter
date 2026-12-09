@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -202,4 +203,49 @@ func randTokenHex(nBytes int) (string, error) {
 		return "", c.Errorf(c.CodeInternal, "generate random challenge bytes")
 	}
 	return hex.EncodeToString(b), nil
+}
+
+func (a *apiServer) handleListBootKeyRecipients(w http.ResponseWriter, r *http.Request) {
+	store, ok := a.dir.(c.IMChatStore)
+	if !ok {
+		writeContractErr(w, c.Errorf(c.CodeInternal, "boot key policy store unavailable"))
+		return
+	}
+	list, err := store.ListBootKeyRecipients(r.Context())
+	if err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c.ListBootKeyRecipientsResponse{Recipients: list})
+}
+
+func (a *apiServer) handleSetUserBootKeyPolicy(w http.ResponseWriter, r *http.Request) {
+	store, ok := a.dir.(c.IMChatStore)
+	if !ok {
+		writeContractErr(w, c.Errorf(c.CodeInternal, "boot key policy store unavailable"))
+		return
+	}
+	uid := c.UserID(r.PathValue("id"))
+	var req c.SetBootKeyPolicyRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	if err := store.SetUserBootKeyPolicy(r.Context(), uid, req.Policy); err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c.OKResponse{OK: true})
+}
+
+func (a *apiServer) handleBroadcastBootKey(w http.ResponseWriter, r *http.Request) {
+	if a.gateway == nil || a.bootKey == nil {
+		writeContractErr(w, c.Errorf(c.CodeInternal, "boot key gateway unavailable"))
+		return
+	}
+	sent := a.gateway.BroadcastBootKey(r.Context())
+	writeJSON(w, http.StatusOK, c.BroadcastBootKeyResponse{
+		KeyID: a.bootKey.KeyID(),
+		Sent:  sent,
+	})
 }

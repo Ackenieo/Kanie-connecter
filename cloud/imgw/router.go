@@ -99,10 +99,6 @@ func (g *Gateway) handleBind(ctx context.Context, in c.IMInbound) {
 		Detail:     fmt.Sprintf("%s:%s", in.From.Platform, in.From.UserID),
 	})
 	g.reply(ctx, in.Chat, fmt.Sprintf("bound %s (%s)", user.Name, user.ID))
-	if g.deps.BootKey != nil {
-		// Best-effort delivery of current startup key right after binding.
-		_ = g.sendBootKeyToChat(ctx, in.Chat, g.deps.BootKey.KeyID(), g.deps.BootKey.PrivateKeyPEM())
-	}
 }
 
 func (g *Gateway) handleKey(ctx context.Context, in c.IMInbound) {
@@ -120,6 +116,28 @@ func (g *Gateway) handleKey(ctx context.Context, in c.IMInbound) {
 		return
 	}
 	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
+	store, ok := g.deps.Dir.(c.IMChatStore)
+	if !ok {
+		g.reply(ctx, in.Chat, "boot key policy store unavailable")
+		return
+	}
+	allowed, err := store.CanReceiveBootKey(ctx, user.ID)
+	if err != nil {
+		g.reply(ctx, in.Chat, fmt.Sprintf("key check failed: %s", safeErrorText(err)))
+		return
+	}
+	if !allowed {
+		g.appendAudit(ctx, c.AuditEvent{
+			Kind:       c.AuditAuthDenied,
+			Actor:      string(user.ID),
+			OnBehalfOf: user.ID,
+			Allowed:    false,
+			Code:       c.CodeDenied,
+			Detail:     "im /key denied: user not eligible for boot key",
+		})
+		g.reply(ctx, in.Chat, "boot key access denied: connect a machine with a key file first or ask an admin to grant access")
+		return
+	}
 	if err := g.sendBootKeyToChat(ctx, in.Chat, g.deps.BootKey.KeyID(), g.deps.BootKey.PrivateKeyPEM()); err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("send key failed: %s", safeErrorText(err)))
 	}

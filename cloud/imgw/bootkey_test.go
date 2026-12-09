@@ -27,7 +27,7 @@ func (s *stubBootKeyService) ShouldPushKey(context.Context, c.MachineID, string)
 }
 func (s *stubBootKeyService) MarkConnected(context.Context, c.MachineID) error { return nil }
 
-func TestGatewayBroadcastBootKeyAndSlashKey(t *testing.T) {
+func TestGatewayBootKeyEligibilityAndAdminPolicy(t *testing.T) {
 	ctx := context.Background()
 	clk := fakes.NewClock()
 	dir := fakes.NewDirectory()
@@ -45,25 +45,51 @@ func TestGatewayBroadcastBootKeyAndSlashKey(t *testing.T) {
 	})
 	im.Attach(gw.handleInbound)
 
-	u, err := dir.CreateUser(ctx, "alice", c.RoleAdmin)
+	alice, err := dir.CreateUser(ctx, "alice", c.RoleMember)
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, err := dir.CreateBindCode(ctx, u.ID)
+	bob, err := dir.CreateUser(ctx, "bob", c.RoleMember)
 	if err != nil {
 		t.Fatal(err)
 	}
+	codeAlice, _ := dir.CreateBindCode(ctx, alice.ID)
+	codeBob, _ := dir.CreateBindCode(ctx, bob.ID)
 
-	who := c.IMIdentity{Platform: "telegram", UserID: "tg_100"}
-	chat := c.IMChat{Platform: "telegram", ChatID: "chat_100"}
-	im.SimulateInbound(ctx, c.IMInbound{From: who, Chat: chat, Command: "bind", Args: code})
+	aliceWho := c.IMIdentity{Platform: "telegram", UserID: "tg_alice"}
+	aliceChat := c.IMChat{Platform: "telegram", ChatID: "chat_alice"}
+	bobWho := c.IMIdentity{Platform: "telegram", UserID: "tg_bob"}
+	bobChat := c.IMChat{Platform: "telegram", ChatID: "chat_bob"}
 
+	// 1. /bind alone MUST NOT deliver the boot key file.
+	im.SimulateInbound(ctx, c.IMInbound{From: aliceWho, Chat: aliceChat, Command: "bind", Args: codeAlice})
+	im.SimulateInbound(ctx, c.IMInbound{From: bobWho, Chat: bobChat, Command: "bind", Args: codeBob})
+	for _, msg := range im.Messages() {
+		if msg.Filename != "" || strings.Contains(msg.Text, "BEGIN PRIVATE KEY") {
+			t.Fatalf("/bind must not deliver boot key file, got %+v", msg)
+		}
+	}
+
+	// 2. Newly bound users without a key-connected machine receive 0 broadcasts and /key is denied.
+	if sent := gw.BroadcastBootKey(ctx); sent != 0 {
+		t.Fatalf("expected 0 eligible broadcasts after bind-only, got %d", sent)
+	}
+	im.SimulateInbound(ctx, c.IMInbound{From: aliceWho, Chat: aliceChat, Command: "key"})
 	msgs := im.Messages()
-	if len(msgs) != 2 || msgs[1].Filename != "mesh-"+pair.KeyID+".key" || string(msgs[1].Data) != pair.PrivatePEM {
-		t.Fatalf("expected bind to deliver boot key file, got %+v", msgs)
+	last := msgs[len(msgs)-1]
+	if last.Filename != "" || !strings.Contains(last.Text, "denied") {
+		t.Fatalf("expected /key denied before connecting a machine, got %+v", last)
 	}
 
-	// Simulate fresh gateway after restart (empty in-memory userChats) relying on persisted IMChatStore.
+	// 3. Alice registers a machine that connects with a key file -> becomes eligible under 'auto'.
+	mAlice, _, err := dir.RegisterMachine(ctx, "alice-pc", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.MarkMachineConnected(ctx, mAlice.ID, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+
 	pair2, err := c.GenerateBootKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -78,18 +104,57 @@ func TestGatewayBroadcastBootKeyAndSlashKey(t *testing.T) {
 	im2.Attach(gw2.handleInbound)
 
 	if sent := gw2.BroadcastBootKey(ctx); sent != 1 {
-		t.Fatalf("BroadcastBootKey sent = %d, want 1", sent)
+		t.Fatalf("expected 1 eligible broadcast (alice only), got %d", sent)
 	}
 	msgs2 := im2.Messages()
-	if len(msgs2) != 1 || msgs2[0].Ref.Chat != chat || msgs2[0].Filename != "mesh-"+pair2.KeyID+".key" || string(msgs2[0].Data) != pair2.PrivatePEM {
+	if len(msgs2) != 1 || msgs2[0].Ref.Chat != aliceChat || msgs2[0].Filename != "mesh-"+pair2.KeyID+".key" || string(msgs2[0].Data) != pair2.PrivatePEM {
 		t.Fatalf("unexpected broadcast messages: %+v", msgs2)
 	}
 
-	// /key command re-sends current startup key.
-	im2.SimulateInbound(ctx, c.IMInbound{From: who, Chat: chat, Command: "key"})
+	// Alice can use /key; Bob is still denied.
+	im2.SimulateInbound(ctx, c.IMInbound{From: aliceWho, Chat: aliceChat, Command: "key"})
+	im2.SimulateInbound(ctx, c.IMInbound{From: bobWho, Chat: bobChat, Command: "key"})
 	msgs2 = im2.Messages()
-	if len(msgs2) != 2 || msgs2[1].Filename != "mesh-"+pair2.KeyID+".key" {
-		t.Fatalf("expected /key to resend key file, got %+v", msgs2)
+	if msgs2[1].Filename != "mesh-"+pair2.KeyID+".key" {
+		t.Fatalf("expected alice /key to succeed, got %+v", msgs2[1])
+	}
+	if msgs2[2].Filename != "" || !strings.Contains(msgs2[2].Text, "denied") {
+		t.Fatalf("expected bob /key denied, got %+v", msgs2[2])
+	}
+
+	// 4. Server admin overrides: deny alice, explicitly allow bob.
+	if err := dir.SetUserBootKeyPolicy(ctx, alice.ID, c.BootKeyPolicyDeny); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.SetUserBootKeyPolicy(ctx, bob.ID, c.BootKeyPolicyAllow); err != nil {
+		t.Fatal(err)
+	}
+	im3 := fakes.NewIM()
+	gw3 := NewGateway(Config{}, Deps{
+		IM:      im3,
+		Dir:     dir,
+		Clock:   clk,
+		BootKey: &stubBootKeyService{pair: pair2},
+	})
+	im3.Attach(gw3.handleInbound)
+
+	if sent := gw3.BroadcastBootKey(ctx); sent != 1 {
+		t.Fatalf("expected 1 broadcast (bob allowed, alice denied), got %d", sent)
+	}
+	msgs3 := im3.Messages()
+	if len(msgs3) != 1 || msgs3[0].Ref.Chat != bobChat {
+		t.Fatalf("expected broadcast only to bob, got %+v", msgs3)
+	}
+
+	// 5. Reset alice to auto and revoke her only machine -> no longer eligible.
+	if err := dir.SetUserBootKeyPolicy(ctx, alice.ID, c.BootKeyPolicyAuto); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.RevokeMachine(ctx, mAlice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := dir.CanReceiveBootKey(ctx, alice.ID); err != nil || ok {
+		t.Fatalf("expected revoked machine owner not eligible under auto, ok=%v err=%v", ok, err)
 	}
 }
 

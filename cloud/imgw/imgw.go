@@ -95,7 +95,9 @@ func (g *Gateway) recordBoundChat(ctx context.Context, uid c.UserID, who c.IMIde
 	}
 }
 
-// BroadcastBootKey sends the current startup private key file to all bound IM chats.
+// BroadcastBootKey sends the current startup private key file only to bound IM
+// chats of eligible users (users who previously connected a machine with a key
+// file, or explicitly allowed by server admin, and not explicitly denied).
 func (g *Gateway) BroadcastBootKey(ctx context.Context) int {
 	if g.deps.IM == nil || g.deps.BootKey == nil {
 		return 0
@@ -105,36 +107,25 @@ func (g *Gateway) BroadcastBootKey(ctx context.Context) int {
 	if keyID == "" || pemData == "" {
 		return 0
 	}
-
-	seen := make(map[c.IMChat]struct{})
-	var targets []c.IMChat
-	if store, ok := g.deps.Dir.(c.IMChatStore); ok {
-		if persisted, err := store.BoundIMChats(ctx); err == nil {
-			for _, chat := range persisted {
-				if chat.ChatID == "" {
-					continue
-				}
-				if _, dup := seen[chat]; !dup {
-					seen[chat] = struct{}{}
-					targets = append(targets, chat)
-				}
-			}
-		}
+	store, ok := g.deps.Dir.(c.IMChatStore)
+	if !ok {
+		return 0
 	}
-	g.mu.Lock()
-	for _, chat := range g.userChats {
+	targets, err := store.EligibleBootKeyIMChats(ctx)
+	if err != nil || len(targets) == 0 {
+		return 0
+	}
+
+	seen := make(map[c.IMChat]struct{}, len(targets))
+	sent := 0
+	for _, chat := range targets {
 		if chat.ChatID == "" {
 			continue
 		}
-		if _, dup := seen[chat]; !dup {
-			seen[chat] = struct{}{}
-			targets = append(targets, chat)
+		if _, dup := seen[chat]; dup {
+			continue
 		}
-	}
-	g.mu.Unlock()
-
-	sent := 0
-	for _, chat := range targets {
+		seen[chat] = struct{}{}
 		if err := g.sendBootKeyToChat(ctx, chat, keyID, pemData); err == nil {
 			sent++
 		}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/machine-mesh/mesh/cli"
 	"github.com/machine-mesh/mesh/cloud/broker"
 	"github.com/machine-mesh/mesh/cloud/imgw"
 	c "github.com/machine-mesh/mesh/contracts"
@@ -56,11 +57,10 @@ func TestBootKeyRestartDistributionAndAutoLatestKey(t *testing.T) {
 	}
 	im1 := fakes.NewIM()
 	gw1 := imgw.NewGateway(imgw.Config{}, imgw.Deps{IM: im1, Dir: dir, Clock: clk, BootKey: bk1})
-	if sent := gw1.BroadcastBootKey(ctx); sent != 1 {
-		t.Fatalf("boot 1 IM broadcast sent = %d, want 1", sent)
-	}
-	if msgs := im1.Messages(); len(msgs) != 1 || msgs[0].Filename != "mesh-"+bk1.KeyID()+".key" {
-		t.Fatalf("boot 1 IM did not receive key file: %+v", msgs)
+	// Alice only bound IM so far and has never connected a machine with a key file:
+	// MUST NOT receive boot key on startup!
+	if sent := gw1.BroadcastBootKey(ctx); sent != 0 {
+		t.Fatalf("boot 1 IM broadcast sent = %d, want 0 before any machine connects", sent)
 	}
 
 	srv1 := broker.NewServer(broker.Deps{Dir: dir, Clock: clk, BootKey: bk1}, nil)
@@ -198,4 +198,79 @@ func waitBootOnline(t *testing.T, b c.Broker, mid c.MachineID, timeout time.Dura
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for machine %s to come online", mid)
+}
+
+func TestMeshdAdminBootKeyRecipientManagement(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	app, err := buildMeshApp(ctx, appConfig{
+		ReposRoot:   t.TempDir(),
+		MaxGitPacks: 2,
+		DSN:         dsn,
+		AdminToken:  "adm_bk_secret",
+		InMemory:    dsn == "",
+	})
+	if err != nil {
+		t.Fatalf("buildMeshApp: %v", err)
+	}
+	defer app.close()
+
+	if app.pool != nil {
+		if _, err := app.pool.Exec(ctx, `TRUNCATE TABLE audit_events, grants, task_events, tasks, peer_rules, machines, bind_codes, im_bindings, users, memories CASCADE`); err != nil {
+			t.Fatalf("truncate postgres: %v", err)
+		}
+	}
+
+	ts := httptest.NewServer(app.mux)
+	defer ts.Close()
+
+	admin := cli.NewClient(ts.URL, "adm_bk_secret", ts.Client())
+	u, err := admin.CreateUser(ctx, c.CreateUserRequest{Name: "ops", Role: c.RoleMember})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	bc, err := admin.CreateBindCode(ctx, u.ID)
+	if err != nil {
+		t.Fatalf("CreateBindCode: %v", err)
+	}
+	if _, err := app.dir.BindIM(ctx, bc.Code, c.IMIdentity{Platform: "telegram", UserID: "tg_ops"}); err != nil {
+		t.Fatalf("BindIM: %v", err)
+	}
+
+	// Initially auto + no connected machine -> eligible=false, broadcast=0.
+	recips, err := admin.ListBootKeyRecipients(ctx)
+	if err != nil || len(recips.Recipients) != 1 {
+		t.Fatalf("ListBootKeyRecipients: err=%v list=%+v", err, recips)
+	}
+	if recips.Recipients[0].Policy != c.BootKeyPolicyAuto || recips.Recipients[0].Eligible {
+		t.Fatalf("expected policy=auto eligible=false, got %+v", recips.Recipients[0])
+	}
+	b0, err := admin.BroadcastBootKey(ctx)
+	if err != nil || b0.Sent != 0 {
+		t.Fatalf("expected initial broadcast sent=0, got %+v err=%v", b0, err)
+	}
+
+	// Admin explicitly grants boot key delivery -> eligible=true, broadcast=1.
+	if _, err := admin.SetUserBootKeyPolicy(ctx, u.ID, c.BootKeyPolicyAllow); err != nil {
+		t.Fatalf("SetUserBootKeyPolicy allow: %v", err)
+	}
+	recips, err = admin.ListBootKeyRecipients(ctx)
+	if err != nil || !recips.Recipients[0].Eligible || recips.Recipients[0].Policy != c.BootKeyPolicyAllow {
+		t.Fatalf("expected policy=allow eligible=true, got %+v err=%v", recips, err)
+	}
+	b1, err := admin.BroadcastBootKey(ctx)
+	if err != nil || b1.Sent != 1 || b1.KeyID != app.bootKey.KeyID() {
+		t.Fatalf("expected broadcast sent=1, got %+v err=%v", b1, err)
+	}
+
+	// Admin explicitly denies -> eligible=false, broadcast=0.
+	if _, err := admin.SetUserBootKeyPolicy(ctx, u.ID, c.BootKeyPolicyDeny); err != nil {
+		t.Fatalf("SetUserBootKeyPolicy deny: %v", err)
+	}
+	b2, err := admin.BroadcastBootKey(ctx)
+	if err != nil || b2.Sent != 0 {
+		t.Fatalf("expected denied broadcast sent=0, got %+v err=%v", b2, err)
+	}
 }

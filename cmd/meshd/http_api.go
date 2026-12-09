@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/machine-mesh/mesh/cloud/broker"
 	"github.com/machine-mesh/mesh/cloud/identity"
+	"github.com/machine-mesh/mesh/cloud/imgw"
 	"github.com/machine-mesh/mesh/cloud/vcs"
 	c "github.com/machine-mesh/mesh/contracts"
 )
@@ -30,6 +31,7 @@ type apiServer struct {
 	audit             c.AuditSink
 	clock             c.Clock
 	bootKey           *bootKeyManager
+	gateway           *imgw.Gateway
 	adminToken        string
 	devNoAuth         bool
 	allowOpenRegister bool
@@ -44,8 +46,11 @@ func (a *apiServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+c.RouteMachineChallenge, a.handleMachineChallenge)
 	mux.HandleFunc("POST "+c.RouteMachineSelfRegister, a.handleSelfRegisterMachine)
 	mux.HandleFunc("GET "+c.RouteAdminBootKey, a.requireAdmin(a.handleAdminBootKey))
+	mux.HandleFunc("GET "+c.RouteAdminBootKeyRecipients, a.requireAdmin(a.handleListBootKeyRecipients))
+	mux.HandleFunc("POST "+c.RouteAdminBootKeyBroadcast, a.requireAdmin(a.handleBroadcastBootKey))
 	mux.HandleFunc("POST "+c.RouteAdminUsers, a.requireAdmin(a.handleCreateUser))
 	mux.HandleFunc("POST "+c.RouteAdminUserBindCode, a.requireAdmin(a.handleCreateBindCode))
+	mux.HandleFunc("POST "+c.RouteAdminUserBootKey, a.requireAdmin(a.handleSetUserBootKeyPolicy))
 	mux.HandleFunc("POST "+c.RouteAdminMachines, a.requireAdmin(a.handleRegisterMachine))
 	mux.HandleFunc("GET "+c.RouteAdminMachines, a.requireAdmin(a.handleListMachines))
 	mux.HandleFunc("POST "+c.RouteAdminPeerRules, a.requireAdmin(a.handleSetPeerRule))
