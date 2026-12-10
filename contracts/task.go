@@ -82,10 +82,11 @@ type Task struct {
 	ParentID TaskID `json:"parent_id,omitempty"`
 	RetryOf  TaskID `json:"retry_of,omitempty"`
 	// Depth is 0 for user-submitted tasks, parent.Depth+1 for delegated ones.
-	Depth     int       `json:"depth"`
-	CreatedBy UserID    `json:"created_by"` // always the human; inherited by children
-	Project   ProjectID `json:"project"`
-	Prompt    string    `json:"prompt"`
+	Depth       int       `json:"depth"`
+	CreatedBy   UserID    `json:"created_by"` // always the human; inherited by children
+	Project     ProjectID `json:"project"`
+	Prompt      string    `json:"prompt"`
+	ReplyFormat string    `json:"reply_format,omitempty"`
 
 	// Placement.
 	TargetMachine MachineID `json:"target_machine,omitempty"` // pinned; empty = scheduler chooses
@@ -104,9 +105,10 @@ type Task struct {
 
 // TaskResult is the final outcome reported by the executing machine.
 type TaskResult struct {
-	Summary   string      `json:"summary"` // <= MaxSummaryBytes
-	Changeset ChangesetID `json:"changeset,omitempty"`
-	Error     *Error      `json:"error,omitempty"`
+	Summary      string        `json:"summary"` // <= MaxSummaryBytes
+	TelegramCard *TelegramCard `json:"telegram_card,omitempty"`
+	Changeset    ChangesetID   `json:"changeset,omitempty"`
+	Error        *Error        `json:"error,omitempty"`
 }
 
 // SubmitRequest creates a task. ParentID set => delegation.
@@ -114,6 +116,7 @@ type SubmitRequest struct {
 	CreatedBy     UserID      `json:"created_by"`
 	Project       ProjectID   `json:"project"`
 	Prompt        string      `json:"prompt"`
+	ReplyFormat   string      `json:"reply_format,omitempty"`
 	TargetMachine MachineID   `json:"target_machine,omitempty"`
 	RequiredCaps  []string    `json:"required_caps,omitempty"`
 	BaseChangeset ChangesetID `json:"base_changeset,omitempty"`

@@ -45,8 +45,9 @@ jobs:
 
       - name: Apply test DB migrations
         run: |
-          PGPASSWORD=mesh psql -h 127.0.0.1 -U mesh -d mesh -v ON_ERROR_STOP=1 -f deploy/migrations/0001_init.sql
-          PGPASSWORD=mesh psql -h 127.0.0.1 -U mesh -d mesh -v ON_ERROR_STOP=1 -f deploy/migrations/0002_mvp.sql
+          for migration in deploy/migrations/*.sql; do
+            PGPASSWORD=mesh psql -h 127.0.0.1 -U mesh -d mesh -v ON_ERROR_STOP=1 -f "$migration"
+          done
 
       - name: Static analysis & race-enabled tests
         env:

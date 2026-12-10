@@ -65,11 +65,15 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "":
 		return
 	case "start", "help":
-		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /status <task_id>, /cancel <task_id> (or send a plain message after binding to run a task).")
+		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /chat <prompt>, /status <task_id>, /cancel <task_id>, /approve|/deny <confirm_id> (or send a plain message after binding to run a task). Text, photos, files, voice and stickers are accepted; only text is used for tasks.")
 	case "bind":
 		g.handleBind(ctx, in)
 	case "task", "chat":
-		g.handleTask(ctx, in)
+		g.handleTask(ctx, in, cmd)
+	case "approve", "deny":
+		g.handleTextConfirm(ctx, in, cmd == "approve")
+	case mediaCommand:
+		g.handleMedia(ctx, in)
 	case taskPickerCommand:
 		g.handleTaskPicker(ctx, in)
 	case "status":
@@ -77,7 +81,7 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "cancel":
 		g.handleCancel(ctx, in)
 	default:
-		g.reply(ctx, in.Chat, "unknown command; available: /bind, /task, /status, /cancel")
+		g.reply(ctx, in.Chat, "unknown command; available: /bind, /task, /chat, /status, /cancel, /approve, /deny")
 	}
 }
 
@@ -108,7 +112,7 @@ func (g *Gateway) handleBind(ctx context.Context, in c.IMInbound) {
 	g.reply(ctx, in.Chat, fmt.Sprintf("bound %s (%s)", user.Name, user.ID))
 }
 
-func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
+func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound, cmd string) {
 	if g.deps.Dir == nil || g.deps.Tasks == nil {
 		g.reply(ctx, in.Chat, "task service unavailable")
 		return
@@ -122,18 +126,33 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
 
 	prompt := strings.TrimSpace(in.Args)
 	if prompt == "" {
-		g.reply(ctx, in.Chat, "usage: /task <prompt>")
+		g.reply(ctx, in.Chat, "usage: /"+cmd+" <prompt>")
 		return
 	}
 
-	if picker, ok := g.deps.IM.(taskPicker); ok {
-		g.showTaskPicker(ctx, picker, in, user, prompt)
+	var replyFormat string
+	if cmd == "chat" && in.Chat.Platform == "telegram" {
+		replyFormat = c.ReplyTelegramCard
+	}
+	if picker, ok := g.deps.IM.(buttonPicker); ok {
+		g.showTaskPicker(ctx, picker, in, user, prompt, replyFormat)
 		return
 	}
-	g.submitTask(ctx, in.Chat, user.ID, prompt, "", c.IMMessageRef{})
+	g.submitTask(ctx, in.Chat, user.ID, prompt, replyFormat, "", c.IMMessageRef{})
 }
 
-func (g *Gateway) submitTask(ctx context.Context, chat c.IMChat, user c.UserID, prompt string, target c.MachineID, ref c.IMMessageRef) {
+// handleMedia answers an attachment-only message. The cloud keeps the manifest
+// but the task pipeline is text-only, so the bot explains the next step instead
+// of dropping the update silently.
+func (g *Gateway) handleMedia(ctx context.Context, in c.IMInbound) {
+	manifest := strings.TrimSpace(in.Args)
+	if manifest == "" {
+		manifest = "已收到附件。"
+	}
+	g.reply(ctx, in.Chat, manifest+"\n任务只接受文字输入：请用 /task <描述> 或 /chat <问题> 重新发送，附件暂不会传给执行机器。")
+}
+
+func (g *Gateway) submitTask(ctx context.Context, chat c.IMChat, user c.UserID, prompt, replyFormat string, target c.MachineID, ref c.IMMessageRef) {
 	proj := g.cfg.DefaultProject
 	if proj == "" {
 		proj = c.NewProjectID()
@@ -142,6 +161,7 @@ func (g *Gateway) submitTask(ctx context.Context, chat c.IMChat, user c.UserID, 
 		CreatedBy:     user,
 		Project:       proj,
 		Prompt:        prompt,
+		ReplyFormat:   replyFormat,
 		TargetMachine: target,
 	})
 	if err != nil {

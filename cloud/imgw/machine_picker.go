@@ -2,6 +2,7 @@ package imgw
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -19,21 +20,17 @@ const (
 	maxTaskDrafts      = 128
 )
 
-type taskPicker interface {
-	sendTaskPicker(context.Context, c.IMChat, string, [][]tgInlineKeyboardButton) (c.IMMessageRef, error)
-	editTaskPicker(context.Context, c.IMMessageRef, string, [][]tgInlineKeyboardButton) error
-}
-
 type taskDraft struct {
-	from    c.IMIdentity
-	chat    c.IMChat
-	user    c.UserID
-	prompt  string
-	expires time.Time
-	ref     c.IMMessageRef
+	from        c.IMIdentity
+	chat        c.IMChat
+	user        c.UserID
+	prompt      string
+	replyFormat string
+	expires     time.Time
+	ref         c.IMMessageRef
 }
 
-func (g *Gateway) showTaskPicker(ctx context.Context, picker taskPicker, in c.IMInbound, user c.User, prompt string) {
+func (g *Gateway) showTaskPicker(ctx context.Context, picker buttonPicker, in c.IMInbound, user c.User, prompt, replyFormat string) {
 	if err := c.CheckSubmit(user, nil, 0, 0); err != nil {
 		g.reply(ctx, in.Chat, safeErrorText(err))
 		return
@@ -50,13 +47,23 @@ func (g *Gateway) showTaskPicker(ctx context.Context, picker taskPicker, in c.IM
 	// Keep only the ULID part so the draft ID and full machine ID fit into 64 callback bytes.
 	id := strings.TrimPrefix(string(c.NewMessageID()), c.PrefixMessage)
 	now := g.now()
-	draft := &taskDraft{from: in.From, chat: in.Chat, user: user.ID, prompt: prompt, expires: now.Add(taskPickerTTL)}
+	draft := &taskDraft{
+		from: in.From, chat: in.Chat, user: user.ID, prompt: prompt,
+		replyFormat: replyFormat, expires: now.Add(taskPickerTTL),
+	}
 	if !g.storeTaskDraft(id, draft, now) {
 		g.reply(ctx, in.Chat, "待选机任务过多，请稍后重新发送 /task。")
 		return
 	}
 	text, buttons := taskPickerPage(id, machines, 0)
 	ref, err := picker.sendTaskPicker(ctx, in.Chat, text, buttons)
+	if errors.Is(err, errPickerUnsupported) {
+		g.mu.Lock()
+		delete(g.taskDrafts, id)
+		g.mu.Unlock()
+		g.submitTask(ctx, in.Chat, user.ID, prompt, replyFormat, "", c.IMMessageRef{})
+		return
+	}
 	g.mu.Lock()
 	if err != nil {
 		delete(g.taskDrafts, id)
@@ -104,13 +111,13 @@ func (g *Gateway) taskPickerMachines(ctx context.Context, user c.User) ([]c.Mach
 	return allowed, nil
 }
 
-func taskPickerPage(id string, machines []c.Machine, page int) (string, [][]tgInlineKeyboardButton) {
+func taskPickerPage(id string, machines []c.Machine, page int) (string, [][]Button) {
 	total := (len(machines) + taskPickerPageSize - 1) / taskPickerPageSize
 	page = min(page, max(0, total-1))
 	start := page * taskPickerPageSize
 	end := min(start+taskPickerPageSize, len(machines))
 	data := taskPickerPrefix + id + ":"
-	rows := make([][]tgInlineKeyboardButton, 0, end-start+2)
+	rows := make([][]Button, 0, end-start+2)
 	for i, machine := range machines[start:end] {
 		label := machine.Name
 		index := start + i
@@ -118,15 +125,15 @@ func taskPickerPage(id string, machines []c.Machine, page int) (string, [][]tgIn
 			mid := string(machine.ID)
 			label = fmt.Sprintf("%s · %s", label, mid[max(0, len(mid)-6):])
 		}
-		rows = append(rows, []tgInlineKeyboardButton{{Text: label, CallbackData: data + string(machine.ID)}})
+		rows = append(rows, []Button{{Text: label, Data: data + string(machine.ID)}})
 	}
-	rows = append(rows, []tgInlineKeyboardButton{{Text: "自动分配", CallbackData: data + "auto"}})
-	var navigation []tgInlineKeyboardButton
+	rows = append(rows, []Button{{Text: "自动分配", Data: data + "auto"}})
+	var navigation []Button
 	if page > 0 {
-		navigation = append(navigation, tgInlineKeyboardButton{Text: "上一页", CallbackData: data + "p" + strconv.Itoa(page-1)})
+		navigation = append(navigation, Button{Text: "上一页", Data: data + "p" + strconv.Itoa(page-1)})
 	}
 	if page+1 < total {
-		navigation = append(navigation, tgInlineKeyboardButton{Text: "下一页", CallbackData: data + "p" + strconv.Itoa(page+1)})
+		navigation = append(navigation, Button{Text: "下一页", Data: data + "p" + strconv.Itoa(page+1)})
 	}
 	if len(navigation) != 0 {
 		rows = append(rows, navigation)
@@ -182,7 +189,7 @@ func (g *Gateway) handleTaskPicker(ctx context.Context, in c.IMInbound) {
 			return
 		}
 	}
-	g.submitTask(ctx, in.Chat, draft.user, draft.prompt, target, ref)
+	g.submitTask(ctx, in.Chat, draft.user, draft.prompt, draft.replyFormat, target, ref)
 }
 
 func (g *Gateway) takeTaskDraft(id string, draft *taskDraft) bool {
@@ -196,7 +203,7 @@ func (g *Gateway) takeTaskDraft(id string, draft *taskDraft) bool {
 }
 
 func (g *Gateway) updateTaskPickerPage(ctx context.Context, id string, page int, user c.User, ref c.IMMessageRef) {
-	picker, ok := g.deps.IM.(taskPicker)
+	picker, ok := g.deps.IM.(buttonPicker)
 	if !ok {
 		return
 	}
@@ -211,7 +218,7 @@ func (g *Gateway) updateTaskPickerPage(ctx context.Context, id string, page int,
 }
 
 func (g *Gateway) finishTaskPicker(ctx context.Context, chat c.IMChat, ref c.IMMessageRef, text string) c.IMMessageRef {
-	if picker, ok := g.deps.IM.(taskPicker); ok && ref.MessageID != "" {
+	if picker, ok := g.deps.IM.(buttonPicker); ok && ref.MessageID != "" {
 		if err := picker.editTaskPicker(ctx, ref, text, nil); err == nil {
 			return ref
 		}

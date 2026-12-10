@@ -28,7 +28,7 @@ const (
 	MsgTaskStart      MsgType = "task.start"
 	MsgTaskEvent      MsgType = "task.event"
 	MsgTaskResult     MsgType = "task.result"
-	MsgCallRequest    MsgType = "call.request"    // agent's mesh_machine_call	
+	MsgCallRequest    MsgType = "call.request"    // agent's mesh_machine_call
 	MsgCallReply      MsgType = "call.reply"      // answer to call.invoke
 	MsgMeshRequest    MsgType = "mesh.request"    // other mesh_* tools
 	MsgConfirmRequest MsgType = "confirm.request" // tier-2 action needs approval

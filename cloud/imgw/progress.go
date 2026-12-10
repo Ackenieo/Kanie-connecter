@@ -3,18 +3,30 @@ package imgw
 import (
 	"context"
 	"log"
+	"slices"
 	"time"
 
 	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
 type taskProgress struct {
-	ref          c.IMMessageRef
-	lastSentAt   time.Time
-	lastSentText string
-	pendingText  string
-	dirty        bool
-	submitted    bool
+	ref         c.IMMessageRef
+	lastSentAt  time.Time
+	lastMessage progressMessage
+	pending     progressMessage
+	dirty       bool
+	submitted   bool
+	terminal    bool
+}
+
+type progressMessage struct {
+	text     string
+	entities []tgMessageEntity
+	fallback string
+}
+
+func (m progressMessage) equal(other progressMessage) bool {
+	return m.text == other.text && m.fallback == other.fallback && slices.Equal(m.entities, other.entities)
 }
 
 func (g *Gateway) trackTaskProgress(taskID c.TaskID, ref c.IMMessageRef, initialText string) {
@@ -23,10 +35,10 @@ func (g *Gateway) trackTaskProgress(taskID c.TaskID, ref c.IMMessageRef, initial
 	}
 	g.mu.Lock()
 	g.progress[taskID] = &taskProgress{
-		ref:          ref,
-		lastSentAt:   g.now(),
-		lastSentText: initialText,
-		submitted:    true,
+		ref:         ref,
+		lastSentAt:  g.now(),
+		lastMessage: progressMessage{text: initialText},
+		submitted:   true,
 	}
 	g.mu.Unlock()
 }
@@ -53,14 +65,15 @@ func (g *Gateway) refreshSubmittedTasks(ctx context.Context) {
 			log.Printf("imgw: refresh task %s: %s", id, safeErrorText(err))
 			continue
 		}
-		text := formatTaskSummary(task)
-		if err := g.NotifyTaskProgress(ctx, id, text); err != nil {
+		message := g.taskProgressMessage(task)
+		terminal := task.State.Terminal()
+		if err := g.notifyProgress(ctx, id, message, terminal); err != nil {
 			log.Printf("imgw: update task %s: %s", id, safeErrorText(err))
 			continue
 		}
-		if task.State.Terminal() {
+		if terminal {
 			g.mu.Lock()
-			if p := g.progress[id]; p != nil && !p.dirty && p.lastSentText == text {
+			if p := g.progress[id]; p != nil && !p.dirty && p.lastMessage.equal(message) {
 				delete(g.progress, id)
 			}
 			g.mu.Unlock()
@@ -72,6 +85,10 @@ func (g *Gateway) refreshSubmittedTasks(ctx context.Context) {
 // debouncer, coalescing intermediate updates into at most one IM.Edit per
 // ProgressDebounce window.
 func (g *Gateway) NotifyTaskProgress(ctx context.Context, taskID c.TaskID, text string) error {
+	return g.notifyProgress(ctx, taskID, progressMessage{text: text}, false)
+}
+
+func (g *Gateway) notifyProgress(ctx context.Context, taskID c.TaskID, message progressMessage, terminal bool) error {
 	if g.deps.IM == nil {
 		return c.Errorf(c.CodeInvalidArgument, "IM adapter required")
 	}
@@ -83,28 +100,33 @@ func (g *Gateway) NotifyTaskProgress(ctx context.Context, taskID c.TaskID, text 
 	p, ok := g.progress[taskID]
 	if !ok {
 		g.mu.Unlock()
-		return g.initLazyProgress(ctx, taskID, text)
+		return g.initLazyProgress(ctx, taskID, message.text)
 	}
-	if text == p.lastSentText && !p.dirty {
+	if p.terminal && !terminal {
+		g.mu.Unlock()
+		return nil
+	}
+	p.terminal = terminal
+	if message.equal(p.lastMessage) && !p.dirty {
 		g.mu.Unlock()
 		return nil
 	}
 	now := g.now()
 	if !p.lastSentAt.IsZero() && now.Sub(p.lastSentAt) < ProgressDebounce {
-		p.pendingText = text
+		p.pending = message
 		p.dirty = true
 		g.mu.Unlock()
 		return nil
 	}
 	ref := p.ref
 	p.lastSentAt = now
-	p.lastSentText = text
-	p.pendingText = ""
+	p.lastMessage = message
+	p.pending = progressMessage{}
 	p.dirty = false
 	g.mu.Unlock()
 
-	if err := g.deps.IM.Edit(ctx, ref, text); err != nil {
-		g.restorePendingIfClean(taskID, text)
+	if err := g.editProgress(ctx, ref, message); err != nil {
+		g.restorePendingIfClean(taskID, message)
 		return err
 	}
 	return nil
@@ -129,9 +151,9 @@ func (g *Gateway) initLazyProgress(ctx context.Context, taskID c.TaskID, text st
 	g.mu.Lock()
 	if _, exists := g.progress[taskID]; !exists {
 		g.progress[taskID] = &taskProgress{
-			ref:          ref,
-			lastSentAt:   g.now(),
-			lastSentText: text,
+			ref:         ref,
+			lastSentAt:  g.now(),
+			lastMessage: progressMessage{text: text},
 		}
 	}
 	g.mu.Unlock()
@@ -145,9 +167,9 @@ func (g *Gateway) FlushProgress(ctx context.Context) error {
 		return nil
 	}
 	type pendingEdit struct {
-		taskID c.TaskID
-		ref    c.IMMessageRef
-		text   string
+		taskID  c.TaskID
+		ref     c.IMMessageRef
+		message progressMessage
 	}
 
 	now := g.now()
@@ -158,21 +180,21 @@ func (g *Gateway) FlushProgress(ctx context.Context) error {
 			continue
 		}
 		due = append(due, pendingEdit{
-			taskID: taskID,
-			ref:    p.ref,
-			text:   p.pendingText,
+			taskID:  taskID,
+			ref:     p.ref,
+			message: p.pending,
 		})
 		p.lastSentAt = now
-		p.lastSentText = p.pendingText
-		p.pendingText = ""
+		p.lastMessage = p.pending
+		p.pending = progressMessage{}
 		p.dirty = false
 	}
 	g.mu.Unlock()
 
 	var firstErr error
 	for _, item := range due {
-		if err := g.deps.IM.Edit(ctx, item.ref, item.text); err != nil {
-			g.restorePendingIfClean(item.taskID, item.text)
+		if err := g.editProgress(ctx, item.ref, item.message); err != nil {
+			g.restorePendingIfClean(item.taskID, item.message)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -181,10 +203,10 @@ func (g *Gateway) FlushProgress(ctx context.Context) error {
 	return firstErr
 }
 
-func (g *Gateway) restorePendingIfClean(taskID c.TaskID, text string) {
+func (g *Gateway) restorePendingIfClean(taskID c.TaskID, message progressMessage) {
 	g.mu.Lock()
-	if p, ok := g.progress[taskID]; ok && !p.dirty {
-		p.pendingText = text
+	if p, ok := g.progress[taskID]; ok && !p.dirty && p.lastMessage.equal(message) {
+		p.pending = message
 		p.dirty = true
 	}
 	g.mu.Unlock()

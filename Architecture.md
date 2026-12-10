@@ -33,7 +33,9 @@
 - `cloud/broker/{broker,session,rpc,mesh_tools,broker_test}.go`：`/v1/machine/connect` WebSocket 会话、`TaskOffer` 广播、`Hop<=1` 跨机调用路由与 `MsgKill`
 - `cloud/scheduler/{scheduler,postgres,offers,leases,events,scheduler_test}.go`：Postgres `SKIP LOCKED` 抢单、`(lease_holder,lease_epoch)` 栅栏、事件幂等与过期清扫
 - `cloud/memory/{memory,postgres,memory_test}.go`：Postgres `tsvector` + `pg_trgm` 检索与严格受 `BudgetBytes` 限制的 `Brief` 编译
-- `cloud/imgw/{imgw,telegram,router,progress,confirm,imgw_test,telegram_test}.go`：标准库 Telegram 长轮询网关、5s 节流编辑与档 2 确认卡片签发 `Grant`
+- `cloud/imgw/{imgw,platform,router,progress,confirm}.go`：平台无关 IM 网关（`/bind`/`/task`/`/chat`、5s 节流编辑、档 2 确认签发 `Grant`）与 `MultiIM` 多适配器路由、`POST /im/webhook/<platform>` 入口
+- `cloud/imgw/{telegram,matrix,onebot,feishu}.go`：Telegram 长轮询、Matrix `/sync`、OneBot v11（QQ）与飞书/Lark Webhook 适配器
+- `cloud/imgw/{message_structure,telegram_card,telegram_picker,machine_picker}.go`：入站消息归一、Telegram 卡片富文本、平台无关按钮与机器选择
 - `cloud/vcs/{vcs,backend,guard,promote,vcs_test}.go`：`/git/` 裸仓库 Smart-HTTP（3 并发信号量、pre-CGI pkt-line 与 `pre-receive` 双重只追加防线及 `Promoter`）
 
 ### `machine/` & `cli/` — 机器端与命令行实现

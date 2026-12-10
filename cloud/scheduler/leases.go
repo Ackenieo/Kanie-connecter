@@ -157,6 +157,9 @@ func (s *pgStore) Transition(ctx context.Context, m c.MachineID, id c.TaskID, ep
 	if result != nil {
 		trimmed := *result
 		trimmed.Summary = truncateUTF8(trimmed.Summary, c.MaxSummaryBytes)
+		if to != c.TaskSucceeded || !trimmed.TelegramCard.Valid() {
+			trimmed.TelegramCard = nil
+		}
 		b, err := json.Marshal(trimmed)
 		if err != nil {
 			return c.Errorf(c.CodeInvalidArgument, "marshal task result: %v", err)
@@ -172,7 +175,10 @@ func (s *pgStore) Transition(ctx context.Context, m c.MachineID, id c.TaskID, ep
 		    updated_at = $4,
 		    lease_holder = CASE WHEN $8 THEN NULL ELSE lease_holder END,
 		    lease_expires = CASE WHEN $8 THEN NULL ELSE lease_expires END,
-		    result_json = COALESCE($6, result_json),
+		    result_json = COALESCE(
+		        CASE WHEN reply_format = $10 THEN $6::jsonb ELSE $6::jsonb - 'telegram_card' END,
+		        result_json
+		    ),
 		    head_changeset = CASE WHEN $7 <> '' THEN $7 ELSE head_changeset END
 		WHERE id = $1
 		  AND lease_holder = $2
@@ -181,7 +187,7 @@ func (s *pgStore) Transition(ctx context.Context, m c.MachineID, id c.TaskID, ep
 		  AND lease_expires > $4
 		  AND state = ANY($9)`,
 		string(id), string(m), epoch, now, string(to),
-		nullableBytes(resultJSON), changeset, to.Terminal(), fromStates,
+		nullableBytes(resultJSON), changeset, to.Terminal(), fromStates, c.ReplyTelegramCard,
 	)
 	if err != nil {
 		return toContractErr(err)

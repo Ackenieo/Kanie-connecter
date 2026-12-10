@@ -25,6 +25,17 @@ type appConfig struct {
 	DSN                 string
 	AdminToken          string
 	TelegramBotToken    string
+	MatrixHomeserver    string
+	MatrixAccessToken   string
+	MatrixUserID        string
+	FeishuAppID         string
+	FeishuAppSecret     string
+	FeishuVerifyToken   string
+	FeishuEncryptKey    string
+	FeishuBaseURL       string
+	OneBotAPIURL        string
+	OneBotAccessToken   string
+	OneBotSecret        string
 	InMemory            bool
 	DisableOpenRegister bool
 	SweepInterval       time.Duration
@@ -102,9 +113,15 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 	})
 
 	var imAdapter c.IM = fakes.NewIM()
-	imEnabled := cfg.TelegramBotToken != ""
+	adapters := imAdapters(cfg)
+	imEnabled := len(adapters) > 0
+	var webhooks http.Handler
 	if imEnabled {
-		imAdapter = imgw.NewTelegram(cfg.TelegramBotToken, "", nil)
+		multi := imgw.NewMultiIM(adapters...)
+		imAdapter = multi
+		if multi.HasWebhooks() {
+			webhooks = multi.WebhookHandler()
+		}
 	}
 	gw := imgw.NewGateway(imgw.Config{TelegramBotToken: cfg.TelegramBotToken}, imgw.Deps{
 		IM:  imAdapter,
@@ -171,6 +188,9 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 	})
 	brokerSrv.RegisterRoutes(mux)
 	vcsSrv.RegisterRoutes(mux)
+	if webhooks != nil {
+		mux.Handle("POST "+imgw.WebhookPath, webhooks)
+	}
 
 	api := &apiServer{
 		pool:              pool,
@@ -205,6 +225,25 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		imEnabled: imEnabled,
 		sweepInt:  sweep,
 	}, nil
+}
+
+// imAdapters builds every configured IM platform adapter. Unconfigured
+// platforms are skipped; Telegram stays the default when nothing is set.
+func imAdapters(cfg appConfig) []imgw.PlatformAdapter {
+	var adapters []imgw.PlatformAdapter
+	if cfg.TelegramBotToken != "" {
+		adapters = append(adapters, imgw.NewTelegram(cfg.TelegramBotToken, "", nil))
+	}
+	if cfg.MatrixHomeserver != "" && cfg.MatrixAccessToken != "" {
+		adapters = append(adapters, imgw.NewMatrix(cfg.MatrixHomeserver, cfg.MatrixAccessToken, cfg.MatrixUserID, nil))
+	}
+	if cfg.FeishuAppID != "" && cfg.FeishuAppSecret != "" {
+		adapters = append(adapters, imgw.NewFeishu(cfg.FeishuAppID, cfg.FeishuAppSecret, cfg.FeishuVerifyToken, cfg.FeishuEncryptKey, cfg.FeishuBaseURL, nil))
+	}
+	if cfg.OneBotAPIURL != "" {
+		adapters = append(adapters, imgw.NewOneBot(cfg.OneBotAPIURL, cfg.OneBotAccessToken, cfg.OneBotSecret, nil))
+	}
+	return adapters
 }
 
 func (a *meshApp) startBackground(ctx context.Context) {

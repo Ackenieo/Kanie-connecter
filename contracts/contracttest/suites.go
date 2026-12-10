@@ -156,6 +156,45 @@ func RunTaskService(t *testing.T, newEnv func(t *testing.T) TaskEnv) {
 		}
 	})
 
+	t.Run("telegram chat reply round trip", func(t *testing.T) {
+		env := newEnv(t)
+		u, err := env.Dir.CreateUser(ctx, "chat-user", c.RoleMember)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, _, err := env.Dir.RegisterMachine(ctx, "chat-machine", u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := env.Tasks.Submit(ctx, c.SubmitRequest{
+			CreatedBy: u.ID, Project: c.NewProjectID(), Prompt: "show status", ReplyFormat: c.ReplyTelegramCard,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := env.Tasks.Claim(ctx, m.ID, task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claimed.ReplyFormat != c.ReplyTelegramCard {
+			t.Fatalf("claimed reply format = %q", claimed.ReplyFormat)
+		}
+		if err := env.Tasks.Start(ctx, m.ID, task.ID, claimed.Lease.Epoch); err != nil {
+			t.Fatal(err)
+		}
+		res := &c.TaskResult{Summary: "All done", TelegramCard: &c.TelegramCard{Title: "Completed"}}
+		if err := env.Tasks.Transition(ctx, m.ID, task.ID, claimed.Lease.Epoch, c.TaskSucceeded, res); err != nil {
+			t.Fatal(err)
+		}
+		got, err := env.Tasks.Get(ctx, task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Result == nil || got.Result.Summary != "All done" || got.Result.TelegramCard == nil || got.Result.TelegramCard.Title != "Completed" {
+			t.Fatalf("unexpected chat result: %+v", got.Result)
+		}
+	})
+
 	t.Run("running lease expiry becomes outcome_unknown and never re-queues", func(t *testing.T) {
 		env := newEnv(t)
 		u, _ := env.Dir.CreateUser(ctx, "bob", c.RoleMember)

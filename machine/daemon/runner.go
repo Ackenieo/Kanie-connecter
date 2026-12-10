@@ -83,7 +83,7 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	mcpURL := d.taskMCPURL(at.task.ID)
 	mcpServers := d.buildTaskMCPServers(mcpURL)
 
-	briefText := d.buildAuthorityBrief(brief)
+	briefText := d.buildTaskBrief(at.task, brief)
 	sess, err := d.prov.Spawn(ctx, provider.SpawnSpec{
 		Task:          at.task.ID,
 		Prompt:        at.task.Prompt,
@@ -110,7 +110,7 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	})
 	defer stopCancelWatch()
 
-	lastSummary, exitCode, sawExit := d.streamTaskEvents(ctx, at, sess)
+	lastSummary, card, exitCode, sawExit := d.streamTaskEvents(ctx, at, sess)
 	if ctx.Err() != nil {
 		cancelWaitCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = sess.Cancel(cancelWaitCtx)
@@ -130,6 +130,7 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	var resErr *c.Error
 	if !sawExit || exitCode != 0 {
 		state = c.TaskFailed
+		card = nil
 		resErr = c.Errorf(c.CodeInternal, "provider exited with code %d", exitCode)
 	}
 	if lastSummary == "" {
@@ -139,13 +140,14 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 		lastSummary = lastSummary[:c.MaxSummaryBytes]
 	}
 	d.sendTaskResult(at, state, c.TaskResult{
-		Summary:   lastSummary,
-		Changeset: at.getHead(),
-		Error:     resErr,
+		Summary:      lastSummary,
+		Changeset:    at.getHead(),
+		Error:        resErr,
+		TelegramCard: card,
 	})
 }
 
-func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess provider.Session) (lastSummary string, exitCode int, sawExit bool) {
+func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess provider.Session) (lastSummary string, card *c.TelegramCard, exitCode int, sawExit bool) {
 	for ev := range sess.Events() {
 		if ctx.Err() != nil {
 			break
@@ -153,8 +155,8 @@ func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess prov
 		switch ev.Kind {
 		case "text":
 			if ev.Text != "" {
-				lastSummary = ev.Text
-				d.emitTaskEvent(ctx, at, c.EventProgress, ev.Text, nil)
+				lastSummary, card = telegramChatSummary(at.task, ev.Text)
+				d.emitTaskEvent(ctx, at, c.EventProgress, lastSummary, nil)
 			}
 		case "tool_call":
 			d.emitTaskEvent(ctx, at, c.EventToolCall, ev.Text, nil)
@@ -168,7 +170,7 @@ func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess prov
 			sawExit = true
 		}
 	}
-	return lastSummary, exitCode, sawExit
+	return lastSummary, card, exitCode, sawExit
 }
 
 func (d *Daemon) buildTaskMCPServers(mcpURL string) []provider.MCPServerConfig {

@@ -212,11 +212,24 @@ func (g *Gateway) processConfirmEvent(ctx context.Context, req c.ConfirmRequest,
 	}, true, nil
 }
 
+// handleTextConfirm lets platforms without inline buttons approve or deny by
+// replying "approve <id>" / "deny <id>"; the decision path is identical.
+func (g *Gateway) handleTextConfirm(ctx context.Context, in c.IMInbound, approved bool) {
+	id := c.ConfirmID(strings.TrimSpace(in.Args))
+	if id == "" {
+		g.reply(ctx, in.Chat, "用法：/approve <confirm_id> 或 /deny <confirm_id>")
+		return
+	}
+	in.Confirm, in.Approved = id, approved
+	g.handleConfirmDecision(ctx, in)
+}
+
 func (g *Gateway) handleConfirmDecision(ctx context.Context, in c.IMInbound) {
 	g.mu.Lock()
 	pc, ok := g.confirms[in.Confirm]
 	g.mu.Unlock()
 	if !ok {
+		g.reply(ctx, in.Chat, "该确认已过期或不存在。")
 		return
 	}
 	ev := confirmEvent{from: in.From, approved: in.Approved}

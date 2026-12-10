@@ -52,11 +52,25 @@ func clone(t *c.Task) c.Task {
 	if t.Result != nil {
 		r := *t.Result
 		out.Result = &r
+		out.Result.TelegramCard = cloneTelegramCard(r.TelegramCard)
 	}
 	return out
 }
 
+func cloneTelegramCard(card *c.TelegramCard) *c.TelegramCard {
+	if card == nil {
+		return nil
+	}
+	out := *card
+	out.Fields = slices.Clone(card.Fields)
+	out.Checklist = slices.Clone(card.Checklist)
+	return &out
+}
+
 func (s *Tasks) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, error) {
+	if req.ReplyFormat != "" && (req.ReplyFormat != c.ReplyTelegramCard || req.ParentID != "") {
+		return c.Task{}, c.Errorf(c.CodeInvalidArgument, "unsupported reply format")
+	}
 	if req.Prompt == "" || len(req.Prompt) > c.MaxPromptBytes {
 		return c.Task{}, c.Errorf(c.CodeInvalidArgument, "prompt must be 1..%d bytes", c.MaxPromptBytes)
 	}
@@ -105,7 +119,7 @@ func (s *Tasks) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, error)
 	now := s.clock.Now()
 	t := &c.Task{
 		ID: c.NewTaskID(), ParentID: req.ParentID, RetryOf: req.RetryOf, Depth: depth,
-		CreatedBy: req.CreatedBy, Project: req.Project, Prompt: req.Prompt,
+		CreatedBy: req.CreatedBy, Project: req.Project, Prompt: req.Prompt, ReplyFormat: req.ReplyFormat,
 		TargetMachine: req.TargetMachine, RequiredCaps: slices.Clone(req.RequiredCaps),
 		BaseChangeset: req.BaseChangeset, HeadChangeset: req.BaseChangeset,
 		State: c.TaskQueued, CreatedAt: now, UpdatedAt: now,
@@ -282,6 +296,10 @@ func (s *Tasks) Transition(_ context.Context, mid c.MachineID, id c.TaskID, epoc
 	}
 	if result != nil {
 		r := *result
+		r.TelegramCard = nil
+		if to == c.TaskSucceeded && t.ReplyFormat == c.ReplyTelegramCard && result.TelegramCard.Valid() {
+			r.TelegramCard = cloneTelegramCard(result.TelegramCard)
+		}
 		t.Result = &r
 		if r.Changeset != "" {
 			t.HeadChangeset = r.Changeset
