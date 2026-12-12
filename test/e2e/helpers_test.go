@@ -137,6 +137,25 @@ func newRealStack(t *testing.T) *realStack {
 	})
 	brokerSrv.RegisterRoutes(mux)
 	vcsSrv.RegisterRoutes(mux)
+	mux.HandleFunc("GET "+c.RouteConsoleAttach, func(w http.ResponseWriter, r *http.Request) {
+		hdr := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(hdr, prefix) {
+			http.Error(w, "missing bearer token", http.StatusUnauthorized)
+			return
+		}
+		tok := strings.TrimSpace(strings.TrimPrefix(hdr, prefix))
+		if tok == adminTok {
+			brokerSrv.ServeConsoleAttach(w, r, c.User{ID: "usr_admin", Name: "admin", Role: c.RoleAdmin})
+			return
+		}
+		actor, uErr := dir.AuthenticateUser(r.Context(), tok)
+		if uErr != nil {
+			http.Error(w, uErr.Error(), http.StatusUnauthorized)
+			return
+		}
+		brokerSrv.ServeConsoleAttach(w, r, actor)
+	})
 	(&restAPI{
 		dir: dir, tasks: tasks, broker: brokerSrv, vcs: vcsSrv,
 		grants: grants, audit: audit, clock: clk, adminToken: adminTok,

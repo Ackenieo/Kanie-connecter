@@ -4,6 +4,7 @@
 //	meshctl machine register|list|grant-peer|revoke
 //	meshctl task submit|status|cancel
 //	meshctl milestone tag|promote
+//	meshctl console attach
 //	meshctl ide install|uninstall|status
 //	meshctl mcp-serve
 //
@@ -63,6 +64,8 @@ func RunWithClient(ctx context.Context, args []string, out io.Writer, httpClient
 		return runTask(ctx, cl, &opts, subArgs, out)
 	case "milestone":
 		return runMilestone(ctx, cl, &opts, subArgs, out)
+	case "console":
+		return runConsole(ctx, cl, &opts, subArgs, out)
 	case "ide":
 		return runIDE(&opts, subArgs, out)
 	case "mcp-serve":
@@ -81,5 +84,5 @@ func envOr(key, fallback string) string {
 
 func printHelp(out io.Writer) {
 	fmt.Fprintln(out, "meshctl — Machine Mesh admin, task & IDE MCP CLI")
-	fmt.Fprintln(out, "Usage: meshctl [--server URL] [--token TOK] [--json] <user|machine|task|milestone|ide|mcp-serve> [subcommand] [flags]")
+	fmt.Fprintln(out, "Usage: meshctl [--server URL] [--token TOK] [--json] <user|machine|task|milestone|console|ide|mcp-serve> [subcommand] [flags]")
 }
