@@ -137,6 +137,11 @@ func (r *Router) NotifyOffer(ctx context.Context, task c.Task) {
 	}
 
 	if task.TargetMachine != "" {
+		if r.deps.Dir != nil {
+			if m, err := r.deps.Dir.Machine(ctx, task.TargetMachine); err == nil && !c.CanAccessProject(m, task.Project) {
+				return
+			}
+		}
 		_ = r.Send(ctx, task.TargetMachine, env)
 		return
 	}
@@ -160,7 +165,7 @@ func (r *Router) NotifyOffer(ctx context.Context, task c.Task) {
 		if err != nil {
 			continue
 		}
-		if !c.CanDispatch(user, m) {
+		if !c.CanDispatch(user, m) || !c.CanAccessProject(m, task.Project) {
 			continue
 		}
 		caps := m.Capabilities

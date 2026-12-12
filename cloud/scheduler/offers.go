@@ -74,6 +74,9 @@ func isEligible(t c.Task, creator c.User, m c.Machine) bool {
 	if t.TargetMachine != "" && t.TargetMachine != m.ID {
 		return false
 	}
+	if !c.CanAccessProject(m, t.Project) {
+		return false
+	}
 	for _, reqCap := range t.RequiredCaps {
 		if !slices.Contains(m.Capabilities, reqCap) {
 			return false

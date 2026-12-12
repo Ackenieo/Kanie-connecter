@@ -174,9 +174,9 @@ func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *act
 	case "ping":
 		writeRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
-		tools := c.ToolSpecs
+		tools := d.ToolSpecs()
 		if at == nil {
-			tools = localSessionToolSpecs()
+			tools = d.localSessionToolSpecs()
 		}
 		writeRPCResult(w, req.ID, map[string]any{
 			"tools": tools,
@@ -203,9 +203,10 @@ func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *act
 	}
 }
 
-func localSessionToolSpecs() []c.ToolSpec {
-	out := make([]c.ToolSpec, 0, len(c.ToolSpecs))
-	for _, spec := range c.ToolSpecs {
+func (d *Daemon) localSessionToolSpecs() []c.ToolSpec {
+	specs := d.ToolSpecs()
+	out := make([]c.ToolSpec, 0, len(specs))
+	for _, spec := range specs {
 		switch spec.Name {
 		case c.ToolConsoleExec, c.ToolConsoleOpen, c.ToolConsoleWrite, c.ToolConsoleRead, c.ToolConsoleClose,
 			c.ToolAgentSpawn, c.ToolAgentList, c.ToolAgentStatus, c.ToolAgentCancel:

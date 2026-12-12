@@ -85,7 +85,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
-	machineID, ok := s.authenticate(w, r)
+	machine, ok := s.authenticate(w, r)
 	if !ok {
 		return
 	}
@@ -94,6 +94,12 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if s.cfg.Dir != nil && !c.CanAccessProject(machine, c.ProjectID(proj)) {
+		slog.Warn("vcs: project access denied", "project_id", proj, "machine_id", machine.ID)
+		http.Error(w, "machine not permitted for project", http.StatusForbidden)
+		return
+	}
+	machineID := machine.ID
 	if s.backendErr != nil {
 		http.Error(w, "git-http-backend unavailable", http.StatusInternalServerError)
 		return
@@ -131,27 +137,27 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 	s.serveCGI(w, r, absRoot, machineID)
 }
 
-func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (c.MachineID, bool) {
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (c.Machine, bool) {
 	if s.cfg.Dir == nil {
-		return "", true
+		return c.Machine{}, true
 	}
 	authz := r.Header.Get("Authorization")
 	const prefix = "Bearer "
 	if !strings.HasPrefix(authz, prefix) {
 		http.Error(w, "missing bearer token", http.StatusUnauthorized)
-		return "", false
+		return c.Machine{}, false
 	}
 	tok := strings.TrimSpace(strings.TrimPrefix(authz, prefix))
 	if tok == "" {
 		http.Error(w, "empty bearer token", http.StatusUnauthorized)
-		return "", false
+		return c.Machine{}, false
 	}
 	m, err := s.cfg.Dir.AuthenticateMachine(r.Context(), tok)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return "", false
+		return c.Machine{}, false
 	}
-	return m.ID, true
+	return m, true
 }
 
 func parseGitPath(urlPath string) (project string, subPath string, err error) {

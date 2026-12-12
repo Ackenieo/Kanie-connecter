@@ -73,6 +73,11 @@ func (s *Tasks) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, error)
 		if err != nil {
 			return c.Task{}, err
 		}
+		if !m.Revoked {
+			if err := c.CheckMachineProject(m, req.Project); err != nil {
+				return c.Task{}, err
+			}
+		}
 		target = &m
 	}
 
@@ -138,9 +143,12 @@ func (s *Tasks) ListByUser(_ context.Context, user c.UserID, includeTerminal boo
 	return out, nil
 }
 
-// eligible: pinned target matches, capabilities satisfied, creator may use m.
+// eligible: pinned target matches, project allowed, capabilities satisfied, creator may use m.
 func (s *Tasks) eligible(ctx context.Context, t *c.Task, m c.Machine) bool {
 	if t.TargetMachine != "" && t.TargetMachine != m.ID {
+		return false
+	}
+	if !c.CanAccessProject(m, t.Project) {
 		return false
 	}
 	for _, capName := range t.RequiredCaps {

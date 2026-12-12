@@ -149,9 +149,18 @@ func (d *Daemon) toolConsoleOpen(ctx context.Context, at *activeTask, rawArgs js
 		return c.ConsoleOpenResult{}, c.Errorf(c.CodeQuotaExceeded, "console session limit (%d) reached", maxLocalConsoles)
 	}
 
+	cwd := d.defaultConsoleCwd(at, args.Cwd)
+	if d.cfg.RestrictCwd {
+		var cwdErr error
+		cwd, cwdErr = d.resolveConsoleCwd(at, args.Cwd)
+		if cwdErr != nil {
+			return c.ConsoleOpenResult{}, cwdErr
+		}
+	}
+
 	sess, err := provider.OpenConsole(ctx, provider.ConsoleSpec{
 		Shell: args.Shell,
-		Cwd:   d.defaultConsoleCwd(at, args.Cwd),
+		Cwd:   cwd,
 		Cols:  args.Cols,
 		Rows:  args.Rows,
 		Env:   args.Env,
