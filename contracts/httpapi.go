@@ -23,6 +23,7 @@ const (
 	RouteUserTasks              = "/v1/user/tasks"
 	RouteUserTaskByID           = "/v1/user/tasks/{id}"
 	RouteUserTaskCancel         = "/v1/user/tasks/{id}/cancel"
+	RouteConsoleAttach          = "/v1/console/attach"
 	RouteTasks                  = "/v1/tasks"
 	RouteTaskByID               = "/v1/tasks/{id}"
 	RouteTaskCancel             = "/v1/tasks/{id}/cancel"

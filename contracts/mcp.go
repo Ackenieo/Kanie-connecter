@@ -10,11 +10,15 @@ import "encoding/json"
 // cloud and are never remotely invocable.
 const (
 	// Local: console & agent CLI management (Multica-like).
-	ToolConsoleExec = "console_exec"
-	ToolAgentSpawn  = "agent_spawn"
-	ToolAgentList   = "agent_list"
-	ToolAgentStatus = "agent_status"
-	ToolAgentCancel = "agent_cancel"
+	ToolConsoleExec  = "console_exec"
+	ToolConsoleOpen  = "console_open"
+	ToolConsoleWrite = "console_write"
+	ToolConsoleRead  = "console_read"
+	ToolConsoleClose = "console_close"
+	ToolAgentSpawn   = "agent_spawn"
+	ToolAgentList    = "agent_list"
+	ToolAgentStatus  = "agent_status"
+	ToolAgentCancel  = "agent_cancel"
 
 	// Local: workspace.
 	ToolWorkspaceSnapshot = "workspace_snapshot"
@@ -36,6 +40,10 @@ const (
 // credentials, not by inspecting commands (docs/adr/0004).
 var ToolTiers = map[string]Tier{
 	ToolConsoleExec:       Tier1WorkspaceWrite,
+	ToolConsoleOpen:       Tier1WorkspaceWrite,
+	ToolConsoleWrite:      Tier1WorkspaceWrite,
+	ToolConsoleRead:       Tier0ReadOnly,
+	ToolConsoleClose:      Tier1WorkspaceWrite,
 	ToolAgentSpawn:        Tier1WorkspaceWrite,
 	ToolAgentList:         Tier0ReadOnly,
 	ToolAgentStatus:       Tier0ReadOnly,
@@ -54,7 +62,8 @@ var ToolTiers = map[string]Tier{
 
 // LocalTools are invocable remotely through mesh_machine_call.
 var LocalTools = []string{
-	ToolConsoleExec, ToolAgentSpawn, ToolAgentList, ToolAgentStatus, ToolAgentCancel,
+	ToolConsoleExec, ToolConsoleOpen, ToolConsoleWrite, ToolConsoleRead, ToolConsoleClose,
+	ToolAgentSpawn, ToolAgentList, ToolAgentStatus, ToolAgentCancel,
 	ToolWorkspaceSnapshot, ToolWorkspaceRestore, ToolWorkspaceDiff,
 }
 
@@ -73,6 +82,49 @@ type ConsoleExecResult struct {
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`
 	Truncated bool   `json:"truncated"`
+}
+
+type ConsoleOpenArgs struct {
+	Shell string            `json:"shell,omitempty"`
+	Cwd   string            `json:"cwd,omitempty"`
+	Cols  int               `json:"cols,omitempty"`
+	Rows  int               `json:"rows,omitempty"`
+	Env   map[string]string `json:"env,omitempty"`
+}
+
+type ConsoleOpenResult struct {
+	Session ConsoleID `json:"session"`
+}
+
+type ConsoleWriteArgs struct {
+	Session ConsoleID `json:"session"`
+	Data    string    `json:"data"`
+}
+
+type ConsoleWriteResult struct {
+	Written int `json:"written"`
+}
+
+type ConsoleReadArgs struct {
+	Session  ConsoleID `json:"session"`
+	WaitMS   int       `json:"wait_ms,omitempty"`
+	MaxBytes int       `json:"max_bytes,omitempty"`
+}
+
+type ConsoleReadResult struct {
+	Data     string `json:"data"`
+	EOF      bool   `json:"eof"`
+	Exited   bool   `json:"exited"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+}
+
+type ConsoleCloseArgs struct {
+	Session ConsoleID `json:"session"`
+}
+
+type ConsoleCloseResult struct {
+	Closed   bool `json:"closed"`
+	ExitCode *int `json:"exit_code,omitempty"`
 }
 
 type AgentSpawnArgs struct {
@@ -183,6 +235,18 @@ var ToolSpecs = []ToolSpec{
 	{ToolConsoleExec, "Run a shell command on this machine as the agent OS user. No sandbox; output truncated.",
 		raw(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"},"stdin":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":3600},"env":{"type":"object","additionalProperties":{"type":"string"}}}}`),
 		ConsoleExecArgs{}},
+	{ToolConsoleOpen, "Open a persistent interactive console session on this machine.",
+		raw(`{"type":"object","properties":{"shell":{"type":"string"},"cwd":{"type":"string"},"cols":{"type":"integer","minimum":1,"maximum":1000},"rows":{"type":"integer","minimum":1,"maximum":1000},"env":{"type":"object","additionalProperties":{"type":"string"}}}}`),
+		ConsoleOpenArgs{}},
+	{ToolConsoleWrite, "Write input bytes to an interactive console session.",
+		raw(`{"type":"object","required":["session","data"],"properties":{"session":{"type":"string"},"data":{"type":"string"}}}`),
+		ConsoleWriteArgs{}},
+	{ToolConsoleRead, "Read buffered output from an interactive console session, optionally waiting for new data.",
+		raw(`{"type":"object","required":["session"],"properties":{"session":{"type":"string"},"wait_ms":{"type":"integer","minimum":0,"maximum":30000},"max_bytes":{"type":"integer","minimum":1,"maximum":16384}}}`),
+		ConsoleReadArgs{}},
+	{ToolConsoleClose, "Close an interactive console session and terminate its process tree.",
+		raw(`{"type":"object","required":["session"],"properties":{"session":{"type":"string"}}}`),
+		ConsoleCloseArgs{}},
 	{ToolAgentSpawn, "Start a coding agent CLI session (agy/claude/codex/opencode/gemini) in a fresh workspace.",
 		raw(`{"type":"object","required":["provider","prompt"],"properties":{"provider":{"type":"string","enum":["agy","claude","codex","opencode","gemini"]},"prompt":{"type":"string"},"project":{"type":"string"},"base_changeset":{"type":"string"}}}`),
 		AgentSpawnArgs{}},

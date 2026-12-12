@@ -48,6 +48,20 @@ const (
 	MsgConfirmResult MsgType = "confirm.result"
 	MsgKill          MsgType = "kill" // revoked: cancel everything and exit
 	MsgError         MsgType = "error"
+
+	// bidirectional interactive console channel (machine <-> cloud <-> client)
+	MsgConsoleOpen   MsgType = "console.open"
+	MsgConsoleOpened MsgType = "console.opened"
+	MsgConsoleData   MsgType = "console.data"
+	MsgConsoleResize MsgType = "console.resize"
+	MsgConsoleAck    MsgType = "console.ack"
+	MsgConsoleClose  MsgType = "console.close"
+	MsgConsoleExit   MsgType = "console.exit"
+)
+
+const (
+	MaxConsoleFrameBytes = 16 << 10
+	ConsoleWindowBytes   = 64 << 10
 )
 
 // Envelope wraps every frame.
@@ -247,4 +261,50 @@ type ConfirmResult struct {
 
 type Kill struct {
 	Reason string `json:"reason"`
+}
+
+// ---- interactive console frames
+
+type ConsoleOpen struct {
+	Session    ConsoleID         `json:"session"`
+	Target     MachineID         `json:"target,omitempty"`
+	OnBehalfOf UserID            `json:"on_behalf_of,omitempty"`
+	Shell      string            `json:"shell,omitempty"`
+	Cwd        string            `json:"cwd,omitempty"`
+	Cols       int               `json:"cols,omitempty"`
+	Rows       int               `json:"rows,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+}
+
+type ConsoleOpened struct {
+	Session ConsoleID `json:"session"`
+	Error   *Error    `json:"error,omitempty"`
+}
+
+type ConsoleData struct {
+	Session ConsoleID `json:"session"`
+	Stream  string    `json:"stream"` // "in" | "out"
+	Data    []byte    `json:"data"`
+}
+
+type ConsoleResize struct {
+	Session ConsoleID `json:"session"`
+	Cols    int       `json:"cols"`
+	Rows    int       `json:"rows"`
+}
+
+type ConsoleAck struct {
+	Session ConsoleID `json:"session"`
+	Bytes   int       `json:"bytes"`
+}
+
+type ConsoleClose struct {
+	Session ConsoleID `json:"session"`
+	Reason  string    `json:"reason,omitempty"`
+}
+
+type ConsoleExit struct {
+	Session  ConsoleID `json:"session"`
+	ExitCode int       `json:"exit_code"`
+	Error    string    `json:"error,omitempty"`
 }
