@@ -60,12 +60,21 @@ type Provider interface {
 // termination mechanism used by agent sessions (Job Objects on Windows, process
 // groups on Unix).
 func RunCommand(ctx context.Context, cmdline, cwd string, env map[string]string) (exitCode int, stdout, stderr string, truncated bool, err error) {
+	return RunCommandWithStdin(ctx, cmdline, cwd, "", env)
+}
+
+// RunCommandWithStdin executes cmdline via the OS shell and optionally pipes
+// stdin as UTF-8 input into the child process.
+func RunCommandWithStdin(ctx context.Context, cmdline, cwd, stdin string, env map[string]string) (exitCode int, stdout, stderr string, truncated bool, err error) {
 	if cmdline == "" {
 		return 0, "", "", false, c.Errorf(c.CodeInvalidArgument, "command is required")
 	}
 	cmd := buildShellCommand(cmdline)
 	if cwd != "" {
 		cmd.Dir = cwd
+	}
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
 	}
 	cmd.Env = mergeEnv(env)
 	prepareCommand(cmd)

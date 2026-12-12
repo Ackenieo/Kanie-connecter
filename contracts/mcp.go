@@ -63,6 +63,7 @@ var LocalTools = []string{
 type ConsoleExecArgs struct {
 	Command  string            `json:"command"`
 	Cwd      string            `json:"cwd,omitempty"`
+	Stdin    string            `json:"stdin,omitempty"`
 	TimeoutS int               `json:"timeout_s,omitempty"`
 	Env      map[string]string `json:"env,omitempty"`
 }
@@ -180,7 +181,7 @@ type ToolSpec struct {
 // ToolSpecs is the normative MCP tool surface.
 var ToolSpecs = []ToolSpec{
 	{ToolConsoleExec, "Run a shell command on this machine as the agent OS user. No sandbox; output truncated.",
-		raw(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":3600},"env":{"type":"object","additionalProperties":{"type":"string"}}}}`),
+		raw(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"},"stdin":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":3600},"env":{"type":"object","additionalProperties":{"type":"string"}}}}`),
 		ConsoleExecArgs{}},
 	{ToolAgentSpawn, "Start a coding agent CLI session (agy/claude/codex/opencode/gemini) in a fresh workspace.",
 		raw(`{"type":"object","required":["provider","prompt"],"properties":{"provider":{"type":"string","enum":["agy","claude","codex","opencode","gemini"]},"prompt":{"type":"string"},"project":{"type":"string"},"base_changeset":{"type":"string"}}}`),

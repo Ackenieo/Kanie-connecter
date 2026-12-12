@@ -78,7 +78,7 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 			runCtx, cancel = context.WithTimeout(ctx, time.Duration(args.TimeoutS)*time.Second)
 			defer cancel()
 		}
-		code, stdout, stderr, trunc, err := provider.RunCommand(runCtx, args.Command, cwd, args.Env)
+		code, stdout, stderr, trunc, err := provider.RunCommandWithStdin(runCtx, args.Command, cwd, args.Stdin, args.Env)
 		if err != nil {
 			return nil, err
 		}

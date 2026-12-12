@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -303,5 +304,24 @@ func TestStartCLISessionWithIO_PreservesMultilineUTF8Stdin(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("stdin prompt = %q, want %q", got, want)
+	}
+}
+
+func TestRunCommandWithStdin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	want := "line-1\n中文输入\nline-3"
+	cmdline := "cat"
+	if runtime.GOOS == "windows" {
+		cmdline = `powershell -NoProfile -Command "[Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); [Console]::In.ReadToEnd()"`
+	}
+	code, stdout, stderr, trunc, err := RunCommandWithStdin(ctx, cmdline, t.TempDir(), want, nil)
+	if err != nil || code != 0 || trunc {
+		t.Fatalf("RunCommandWithStdin: code=%d stdout=%q stderr=%q trunc=%v err=%v", code, stdout, stderr, trunc, err)
+	}
+	got := strings.ReplaceAll(strings.TrimRight(stdout, "\r\n"), "\r\n", "\n")
+	if got != want {
+		t.Fatalf("stdout = %q, want %q (stderr=%q)", got, want, stderr)
 	}
 }
