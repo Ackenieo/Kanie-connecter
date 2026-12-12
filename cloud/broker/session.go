@@ -317,6 +317,7 @@ func (s *Server) loadHandshakeState(ctx context.Context, mid c.MachineID, runnin
 
 func (s *Server) readLoop(sess *session) {
 	defer func() {
+		s.core.closeConsolesForMachine(sess.machineID, "machine disconnected")
 		sess.close(websocket.StatusNormalClosure, "session closed")
 		sess.wg.Wait()
 
@@ -368,6 +369,8 @@ func (s *Server) dispatchFrame(sess *session, env c.Envelope) {
 		s.spawnSessionWork(sess, func() { s.handleMeshRequest(sess, env) })
 	case c.MsgConfirmRequest:
 		s.spawnSessionWork(sess, func() { s.handleConfirmRequest(sess, env) })
+	case c.MsgConsoleOpened, c.MsgConsoleData, c.MsgConsoleAck, c.MsgConsoleExit:
+		s.core.routeConsoleFrame(sess.machineID, env)
 	default:
 		s.sendReplyError(sess, env.ID, c.Errorf(c.CodeInvalidArgument, "unsupported message type %q", env.Type))
 	}

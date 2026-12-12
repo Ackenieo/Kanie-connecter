@@ -47,6 +47,7 @@ type Router struct {
 	sessions map[c.MachineID]*session
 	pending  map[c.ToolCallID]*pendingCall
 	waiters  map[c.TaskID][]chan struct{}
+	consoles map[c.ConsoleID]*consoleRelay
 	closed   bool
 
 	wg sync.WaitGroup
@@ -64,6 +65,7 @@ func NewRouter(deps Deps) *Router {
 		sessions: make(map[c.MachineID]*session),
 		pending:  make(map[c.ToolCallID]*pendingCall),
 		waiters:  make(map[c.TaskID][]chan struct{}),
+		consoles: make(map[c.ConsoleID]*consoleRelay),
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"strings"
 
 	c "github.com/machine-mesh/mesh/contracts"
 )
@@ -130,4 +131,33 @@ func (a *apiServer) handleUserCancelTask(w http.ResponseWriter, r *http.Request,
 		_ = a.broker.CancelTask(r.Context(), target, tid, "cancelled by user")
 	}
 	writeJSON(w, http.StatusOK, c.OKResponse{OK: true})
+}
+
+func (a *apiServer) handleConsoleAttach(w http.ResponseWriter, r *http.Request) {
+	var actor c.User
+	if a.isAdminRequest(r) {
+		if uid := strings.TrimSpace(r.URL.Query().Get("user")); uid != "" {
+			u, err := a.dir.User(r.Context(), c.UserID(uid))
+			if err != nil {
+				writeContractErr(w, err)
+				return
+			}
+			actor = u
+		} else {
+			actor = c.User{ID: "usr_admin", Name: "admin", Role: c.RoleAdmin}
+		}
+	} else {
+		tok, ok := bearerToken(r.Header.Get("Authorization"))
+		if !ok {
+			writeContractErr(w, c.Errorf(c.CodeUnauthenticated, "missing bearer token"))
+			return
+		}
+		u, err := a.dir.AuthenticateUser(r.Context(), tok)
+		if err != nil {
+			writeContractErr(w, err)
+			return
+		}
+		actor = u
+	}
+	a.broker.ServeConsoleAttach(w, r, actor)
 }

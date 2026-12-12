@@ -64,6 +64,7 @@ func (a *apiServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+c.RouteUserTasks, a.requireUser(a.handleUserSubmitTask))
 	mux.HandleFunc("GET "+c.RouteUserTaskByID, a.requireUser(a.handleUserTaskStatus))
 	mux.HandleFunc("POST "+c.RouteUserTaskCancel, a.requireUser(a.handleUserCancelTask))
+	mux.HandleFunc("GET "+c.RouteConsoleAttach, a.handleConsoleAttach)
 
 	mux.HandleFunc("POST "+c.RouteTasks, a.requireAdmin(a.handleSubmitTask))
 	mux.HandleFunc("GET "+c.RouteTaskByID, a.requireAdmin(a.handleTaskStatus))
