@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,7 +54,9 @@ func (a *apiServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+c.RouteAdminUserBootKey, a.requireAdmin(a.handleSetUserBootKeyPolicy))
 	mux.HandleFunc("POST "+c.RouteAdminMachines, a.requireAdmin(a.handleRegisterMachine))
 	mux.HandleFunc("GET "+c.RouteAdminMachines, a.requireAdmin(a.handleListMachines))
+	mux.HandleFunc("POST "+c.RouteAdminMachinePolicy, a.requireAdmin(a.handleUpdateMachinePolicy))
 	mux.HandleFunc("POST "+c.RouteAdminPeerRules, a.requireAdmin(a.handleSetPeerRule))
+	mux.HandleFunc("GET "+c.RouteAdminPeerRules, a.requireAdmin(a.handleListPeerRules))
 	mux.HandleFunc("POST "+c.RouteAdminMachineRev, a.requireAdmin(a.handleRevokeMachine))
 
 	mux.HandleFunc("POST "+c.RouteTasks, a.requireAdmin(a.handleSubmitTask))
@@ -85,18 +88,19 @@ func (a *apiServer) isAdminRequest(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(tok), []byte(a.adminToken)) == 1
 }
 
-func (a *apiServer) authorizeAdminOrMachine(r *http.Request) (isAdmin bool, err error) {
+func (a *apiServer) authorizeAdminOrMachine(r *http.Request) (isAdmin bool, machine *c.Machine, err error) {
 	if a.isAdminRequest(r) {
-		return true, nil
+		return true, nil, nil
 	}
 	tok, ok := bearerToken(r.Header.Get("Authorization"))
 	if !ok {
-		return false, c.Errorf(c.CodeUnauthenticated, "missing bearer token")
+		return false, nil, c.Errorf(c.CodeUnauthenticated, "missing bearer token")
 	}
-	if _, authErr := a.dir.AuthenticateMachine(r.Context(), tok); authErr != nil {
-		return false, authErr
+	m, authErr := a.dir.AuthenticateMachine(r.Context(), tok)
+	if authErr != nil {
+		return false, nil, authErr
 	}
-	return false, nil
+	return false, &m, nil
 }
 
 func (a *apiServer) handleCreateUser(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +190,8 @@ func (a *apiServer) handleSelfRegisterMachine(w http.ResponseWriter, r *http.Req
 	}
 	m.Shared = req.Owner == "" || req.Shared
 	m.Capabilities = req.Capabilities
+	m.AllowedProjects = cleanProjectIDs(req.AllowedProjects)
+	m.DeniedTools = cleanStrings(req.DeniedTools)
 	if err := a.dir.UpdateMachine(r.Context(), m); err != nil {
 		writeContractErr(w, err)
 		return
@@ -253,7 +259,7 @@ func (a *apiServer) resolveSelfRegisterOwner(ctx context.Context, requested c.Us
 func (a *apiServer) lookupOrCreateDefaultOwner(ctx context.Context) (c.UserID, error) {
 	if a.pool != nil {
 		var id string
-		err := a.pool.QueryRow(ctx, `SELECT id FROM users ORDER BY created_at ASC LIMIT 1`).Scan(&id)
+		err := a.pool.QueryRow(ctx, `SELECT id FROM users WHERE name = 'default' AND NOT disabled ORDER BY created_at ASC LIMIT 1`).Scan(&id)
 		if err == nil && id != "" {
 			return c.UserID(id), nil
 		}
@@ -279,16 +285,76 @@ func (a *apiServer) handleRegisterMachine(w http.ResponseWriter, r *http.Request
 		writeContractErr(w, err)
 		return
 	}
-	if req.Shared || len(req.Dispatchers) > 0 || len(req.Capabilities) > 0 {
+	allowedProjects := cleanProjectIDs(req.AllowedProjects)
+	deniedTools := cleanStrings(req.DeniedTools)
+	if req.Shared || len(req.Dispatchers) > 0 || len(req.Capabilities) > 0 || len(allowedProjects) > 0 || len(deniedTools) > 0 {
 		m.Shared = req.Shared
 		m.Dispatchers = req.Dispatchers
 		m.Capabilities = req.Capabilities
+		m.AllowedProjects = allowedProjects
+		m.DeniedTools = deniedTools
 		if err := a.dir.UpdateMachine(r.Context(), m); err != nil {
 			writeContractErr(w, err)
 			return
 		}
 	}
 	writeJSON(w, http.StatusOK, c.RegisterMachineResponse{Machine: m, Token: tok})
+}
+
+func (a *apiServer) handleUpdateMachinePolicy(w http.ResponseWriter, r *http.Request) {
+	mid := c.MachineID(r.PathValue("id"))
+	m, err := a.dir.Machine(r.Context(), mid)
+	if err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	var req c.UpdateMachinePolicyRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	if req.Owner != nil {
+		if *req.Owner == "" {
+			writeContractErr(w, c.Errorf(c.CodeInvalidArgument, "owner cannot be empty"))
+			return
+		}
+		u, uErr := a.dir.User(r.Context(), *req.Owner)
+		if uErr != nil {
+			writeContractErr(w, uErr)
+			return
+		}
+		if u.Disabled {
+			writeContractErr(w, c.Errorf(c.CodeDenied, "owner %s is disabled", *req.Owner))
+			return
+		}
+		m.Owner = u.ID
+	}
+	if req.Shared != nil {
+		m.Shared = *req.Shared
+	}
+	if req.Dispatchers != nil {
+		m.Dispatchers = cleanUserIDs(*req.Dispatchers)
+	}
+	if req.AllowedProjects != nil {
+		m.AllowedProjects = cleanProjectIDs(*req.AllowedProjects)
+	}
+	if req.DeniedTools != nil {
+		m.DeniedTools = cleanStrings(*req.DeniedTools)
+	}
+	if err := a.dir.UpdateMachine(r.Context(), m); err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (a *apiServer) handleListPeerRules(w http.ResponseWriter, r *http.Request) {
+	rules, err := a.dir.PeerRules(r.Context())
+	if err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c.ListPeerRulesResponse{Rules: rules})
 }
 
 func (a *apiServer) handleListMachines(w http.ResponseWriter, r *http.Request) {
@@ -434,11 +500,18 @@ func (a *apiServer) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *apiServer) handleTagMilestone(w http.ResponseWriter, r *http.Request) {
-	if _, err := a.authorizeAdminOrMachine(r); err != nil {
+	_, machine, err := a.authorizeAdminOrMachine(r)
+	if err != nil {
 		writeContractErr(w, err)
 		return
 	}
 	pid := c.ProjectID(r.PathValue("id"))
+	if machine != nil {
+		if err := c.CheckMachineProject(*machine, pid); err != nil {
+			writeContractErr(w, err)
+			return
+		}
+	}
 	var req c.MilestoneArgs
 	if err := decodeJSON(r, &req); err != nil {
 		writeContractErr(w, err)
@@ -452,12 +525,18 @@ func (a *apiServer) handleTagMilestone(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *apiServer) handlePromote(w http.ResponseWriter, r *http.Request) {
-	isAdmin, err := a.authorizeAdminOrMachine(r)
+	isAdmin, machine, err := a.authorizeAdminOrMachine(r)
 	if err != nil {
 		writeContractErr(w, err)
 		return
 	}
 	pid := c.ProjectID(r.PathValue("id"))
+	if machine != nil {
+		if err := c.CheckMachineProject(*machine, pid); err != nil {
+			writeContractErr(w, err)
+			return
+		}
+	}
 	var req c.PromoteRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeContractErr(w, err)
@@ -531,4 +610,34 @@ func bearerToken(hdr string) (string, bool) {
 	}
 	tok := strings.TrimSpace(strings.TrimPrefix(hdr, prefix))
 	return tok, tok != ""
+}
+
+func cleanStrings(in []string) []string {
+	var out []string
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func cleanUserIDs(in []c.UserID) []c.UserID {
+	var out []c.UserID
+	for _, id := range in {
+		if t := c.UserID(strings.TrimSpace(string(id))); t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func cleanProjectIDs(in []c.ProjectID) []c.ProjectID {
+	var out []c.ProjectID
+	for _, id := range in {
+		if t := c.ProjectID(strings.TrimSpace(string(id))); t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
 }

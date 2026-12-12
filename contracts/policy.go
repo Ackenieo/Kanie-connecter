@@ -30,7 +30,11 @@ type Machine struct {
 	Dispatchers  []UserID `json:"dispatchers,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"` // e.g. "os:windows", "gpu", "provider:claude"
 	Tools        []string `json:"tools,omitempty"`        // local tool names it exposes
-	Revoked      bool     `json:"revoked,omitempty"`      // kill switch
+	// AllowedProjects restricts this machine to the listed projects when non-empty.
+	AllowedProjects []ProjectID `json:"allowed_projects,omitempty"`
+	// DeniedTools blocks specific local tools (or "*" for all) regardless of reported Tools or PeerRules.
+	DeniedTools []string `json:"denied_tools,omitempty"`
+	Revoked     bool     `json:"revoked,omitempty"` // kill switch
 }
 
 // PeerRule allows machine From to machine_call tools on machine To.
@@ -44,6 +48,48 @@ type PeerRule struct {
 // MaxDelegationDepth: user tasks are depth 0; their children depth 1; depth-1
 // tasks cannot delegate further. Same idea as the no-transitive-call rule.
 const MaxDelegationDepth = 1
+
+// CanAccessProject reports whether machine m is allowed to access project.
+// An empty AllowedProjects list means no project restriction.
+func CanAccessProject(m Machine, project ProjectID) bool {
+	if m.Revoked {
+		return false
+	}
+	if len(m.AllowedProjects) == 0 {
+		return true
+	}
+	if project == "" {
+		return false
+	}
+	return slices.Contains(m.AllowedProjects, project)
+}
+
+// CheckMachineProject validates that machine m may access project.
+func CheckMachineProject(m Machine, project ProjectID) error {
+	if m.Revoked {
+		return Errorf(CodeDenied, "machine %s is revoked", m.ID)
+	}
+	if !CanAccessProject(m, project) {
+		return Errorf(CodeDenied, "machine %s is not permitted on project %s", m.ID, project)
+	}
+	return nil
+}
+
+// ToolAllowedOnMachine reports whether tool may be invoked on machine m,
+// factoring in revocation, DeniedTools ("*" or exact name), and reported Tools.
+func ToolAllowedOnMachine(m Machine, tool string) bool {
+	if m.Revoked || tool == "" {
+		return false
+	}
+	if isToolDenied(m.DeniedTools, tool) {
+		return false
+	}
+	return slices.Contains(m.Tools, tool)
+}
+
+func isToolDenied(denied []string, tool string) bool {
+	return slices.Contains(denied, "*") || slices.Contains(denied, tool)
+}
 
 // CanDispatch reports whether u may run work on m (submit, delegate to, or
 // machine_call it on u's behalf).
@@ -87,9 +133,10 @@ func CheckDelegate(creator User, parent Task, target *Machine) error {
 
 // CallContext describes one machine_call attempt as seen by the broker.
 type CallContext struct {
-	OnBehalfOf User    // task creator, propagated end to end
-	Caller     Machine // machine whose agent issued the call
+	OnBehalfOf User // task creator, propagated end to end
+	Caller     Machine
 	Target     Machine
+	Project    ProjectID // optional project scope of the active task
 	Tool       string
 	// Hop is 0 when the call originates from an agent running a task, 1 when
 	// it originates from inside a remotely invoked tool. Hop>0 is always denied.
@@ -97,9 +144,9 @@ type CallContext struct {
 	Peers []PeerRule
 }
 
-// AuthorizeCall is the normative machine_call policy. All three must hold:
-// peer rule allows Caller->Target:Tool, the human may dispatch to Target,
-// and the call is not transitive.
+// AuthorizeCall is the normative machine_call policy. All must hold:
+// non-transitive, neither machine revoked, tool exposed & not denied on Target,
+// project allowed on Target, peer rule allows Caller->Target:Tool, and human may dispatch to Target.
 func AuthorizeCall(c CallContext) error {
 	if c.Hop > 0 {
 		return Errorf(CodeDenied, "transitive machine_call is not allowed")
@@ -107,8 +154,17 @@ func AuthorizeCall(c CallContext) error {
 	if c.Caller.Revoked {
 		return Errorf(CodeDenied, "caller machine %s is revoked", c.Caller.ID)
 	}
+	if c.Target.Revoked {
+		return Errorf(CodeDenied, "target machine %s is revoked", c.Target.ID)
+	}
+	if isToolDenied(c.Target.DeniedTools, c.Tool) {
+		return Errorf(CodeDenied, "tool %q is denied on machine %s", c.Tool, c.Target.ID)
+	}
 	if !slices.Contains(c.Target.Tools, c.Tool) {
 		return Errorf(CodeNotFound, "machine %s does not expose tool %q", c.Target.ID, c.Tool)
+	}
+	if c.Project != "" && !CanAccessProject(c.Target, c.Project) {
+		return Errorf(CodeDenied, "machine %s is not permitted on project %s", c.Target.ID, c.Project)
 	}
 	if c.Caller.ID != c.Target.ID && !peerAllows(c.Peers, c.Caller.ID, c.Target.ID, c.Tool) {
 		return Errorf(CodeDenied, "no peer rule %s -> %s for %q", c.Caller.ID, c.Target.ID, c.Tool)

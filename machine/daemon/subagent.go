@@ -58,6 +58,7 @@ func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, args c.Agent
 		Head:      wsHandle.Base,
 	}
 	ag := &subAgent{
+		taskID:   taskIDOf(at),
 		info:     info,
 		session:  sess,
 		wsHandle: wsHandle,
@@ -110,7 +111,7 @@ func (d *Daemon) watchSubAgent(ag *subAgent) {
 	ag.mu.Unlock()
 }
 
-func (d *Daemon) cancelSubAgent(ctx context.Context, sessionID string) (c.AgentSession, error) {
+func (d *Daemon) cancelSubAgent(ctx context.Context, callerTaskID c.TaskID, sessionID string) (c.AgentSession, error) {
 	d.mu.Lock()
 	ag := d.agents[sessionID]
 	d.mu.Unlock()
@@ -118,6 +119,10 @@ func (d *Daemon) cancelSubAgent(ctx context.Context, sessionID string) (c.AgentS
 		return c.AgentSession{}, c.Errorf(c.CodeNotFound, "session %s", sessionID)
 	}
 	ag.mu.Lock()
+	if ag.taskID != callerTaskID {
+		ag.mu.Unlock()
+		return c.AgentSession{}, c.Errorf(c.CodeDenied, "session %s belongs to another task", sessionID)
+	}
 	ag.info.State = "cancelled"
 	sess := ag.session
 	ag.mu.Unlock()

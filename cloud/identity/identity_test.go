@@ -136,6 +136,9 @@ func TestPostgresDirectoryEdgeCases(t *testing.T) {
 		m1.Dispatchers = []c.UserID{u2.ID}
 		m1.Capabilities = []string{"os:linux", "gpu"}
 		m1.Tools = []string{c.ToolConsoleExec, c.ToolWorkspaceDiff}
+		wantProj := c.NewProjectID()
+		m1.AllowedProjects = []c.ProjectID{wantProj}
+		m1.DeniedTools = []string{c.ToolConsoleExec}
 		if err := dir.UpdateMachine(ctx, m1); err != nil {
 			t.Fatalf("UpdateMachine: %v", err)
 		}
@@ -143,7 +146,8 @@ func TestPostgresDirectoryEdgeCases(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Machine: %v", err)
 		}
-		if !gotM1.Shared || !slices.Equal(gotM1.Dispatchers, []c.UserID{u2.ID}) || !slices.Equal(gotM1.Capabilities, m1.Capabilities) {
+		if !gotM1.Shared || !slices.Equal(gotM1.Dispatchers, []c.UserID{u2.ID}) || !slices.Equal(gotM1.Capabilities, m1.Capabilities) ||
+			!slices.Equal(gotM1.AllowedProjects, []c.ProjectID{wantProj}) || !slices.Equal(gotM1.DeniedTools, []string{c.ToolConsoleExec}) {
 			t.Fatalf("updated machine mismatch: %+v", gotM1)
 		}
 

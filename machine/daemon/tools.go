@@ -3,7 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
@@ -11,10 +15,24 @@ import (
 )
 
 func (d *Daemon) handleCallInvoke(ctx context.Context, msgID c.MessageID, inv c.CallInvoke) {
+	if d.cfg.DenyRemoteCalls {
+		d.sendCallReply(msgID, c.CallReply{
+			Call:  inv.Call,
+			Error: c.Errorf(c.CodeDenied, "remote machine_call invocations are disabled on this machine"),
+		})
+		return
+	}
 	if !slices.Contains(c.LocalTools, inv.Tool) {
 		d.sendCallReply(msgID, c.CallReply{
 			Call:  inv.Call,
 			Error: c.Errorf(c.CodeDenied, "tool %q is not remotely invocable", inv.Tool),
+		})
+		return
+	}
+	if !d.isLocalToolAllowed(inv.Tool) {
+		d.sendCallReply(msgID, c.CallReply{
+			Call:  inv.Call,
+			Error: c.Errorf(c.CodeDenied, "tool %q is disabled on this machine", inv.Tool),
 		})
 		return
 	}
@@ -55,18 +73,22 @@ func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, tool string, 
 }
 
 func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+	if !d.isLocalToolAllowed(tool) {
+		return nil, c.Errorf(c.CodeDenied, "tool %q is disabled on this machine", tool)
+	}
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
 	}
+	callerTaskID := taskIDOf(at)
 	switch tool {
 	case c.ToolConsoleExec:
 		var args c.ConsoleExecArgs
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return nil, c.Errorf(c.CodeInvalidArgument, "console_exec args: %v", err)
 		}
-		cwd := args.Cwd
-		if cwd == "" && at != nil {
-			cwd = at.wsHandle.Root
+		cwd, cwdErr := d.resolveConsoleCwd(at, args.Cwd)
+		if cwdErr != nil {
+			return nil, cwdErr
 		}
 		runCtx := ctx
 		var cancel context.CancelFunc
@@ -107,7 +129,9 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 		out := make([]c.AgentSession, 0, len(d.agents))
 		for _, ag := range d.agents {
 			ag.mu.Lock()
-			out = append(out, ag.info)
+			if ag.taskID == callerTaskID {
+				out = append(out, ag.info)
+			}
 			ag.mu.Unlock()
 		}
 		d.mu.Unlock()
@@ -125,6 +149,10 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 			return nil, c.Errorf(c.CodeNotFound, "session %s", args.SessionID)
 		}
 		ag.mu.Lock()
+		if ag.taskID != callerTaskID {
+			ag.mu.Unlock()
+			return nil, c.Errorf(c.CodeDenied, "session %s belongs to another task", args.SessionID)
+		}
 		info := ag.info
 		ag.mu.Unlock()
 		return jsonToolResult(info)
@@ -134,7 +162,7 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 		if err := json.Unmarshal(rawArgs, &args); err != nil || args.SessionID == "" {
 			return nil, c.Errorf(c.CodeInvalidArgument, "session_id required")
 		}
-		info, err := d.cancelSubAgent(ctx, args.SessionID)
+		info, err := d.cancelSubAgent(ctx, callerTaskID, args.SessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -365,4 +393,131 @@ func truncateToolResult(res *c.ToolResult) *c.ToolResult {
 		out.Content = append(out.Content, c.ToolContent{Type: item.Type, Text: txt})
 	}
 	return out
+}
+
+func taskIDOf(at *activeTask) c.TaskID {
+	if at == nil {
+		return ""
+	}
+	return at.task.ID
+}
+
+func (d *Daemon) resolveConsoleCwd(at *activeTask, reqCwd string) (string, error) {
+	trimmed := strings.TrimSpace(reqCwd)
+	if !d.cfg.RestrictCwd {
+		if trimmed == "" && at != nil {
+			return at.wsHandle.Root, nil
+		}
+		return trimmed, nil
+	}
+
+	var allowed []string
+	if at != nil && strings.TrimSpace(at.wsHandle.Root) != "" {
+		allowed = append(allowed, at.wsHandle.Root)
+	}
+	var explicitWorkDir bool
+	workDirCanon := ""
+	if wd := strings.TrimSpace(d.cfg.WorkDir); wd != "" {
+		if cpath, err := canonicalPath(wd); err == nil {
+			workDirCanon = cpath
+		}
+	}
+	for _, r := range d.cfg.AllowedWorkRoots {
+		if t := strings.TrimSpace(r); t != "" {
+			allowed = append(allowed, t)
+			if workDirCanon != "" {
+				if rc, err := canonicalPath(t); err == nil && rc == workDirCanon {
+					explicitWorkDir = true
+				}
+			}
+		}
+	}
+	defaultWorktrees := ""
+	if len(allowed) == 0 && strings.TrimSpace(d.cfg.WorkDir) != "" {
+		defaultWorktrees = filepath.Join(d.cfg.WorkDir, "worktrees")
+		allowed = append(allowed, defaultWorktrees)
+	}
+	if len(allowed) == 0 {
+		return "", c.Errorf(c.CodeDenied, "console_exec denied: no allowed working directory")
+	}
+
+	var target string
+	if trimmed == "" {
+		if at != nil && strings.TrimSpace(at.wsHandle.Root) != "" {
+			target = at.wsHandle.Root
+		} else {
+			target = allowed[0]
+			if target == defaultWorktrees {
+				if err := os.MkdirAll(target, 0o750); err != nil {
+					return "", c.Errorf(c.CodeInternal, "create worktrees dir: %v", err)
+				}
+			}
+		}
+	} else if !filepath.IsAbs(trimmed) {
+		target = filepath.Join(allowed[0], trimmed)
+	} else {
+		target = trimmed
+	}
+
+	canonTarget, err := canonicalPath(target)
+	if err != nil {
+		return "", c.Errorf(c.CodeInvalidArgument, "invalid cwd %q: %v", reqCwd, err)
+	}
+	if workDirCanon != "" && !explicitWorkDir {
+		if canonTarget == workDirCanon || isWithinDir(canonTarget, filepath.Join(workDirCanon, "cache")) {
+			return "", c.Errorf(c.CodeDenied, "console_exec cwd cannot target machine credential directory")
+		}
+	}
+	for _, root := range allowed {
+		canonRoot, rErr := canonicalPath(root)
+		if rErr != nil {
+			continue
+		}
+		if isWithinDir(canonTarget, canonRoot) {
+			return canonTarget, nil
+		}
+	}
+	return "", c.Errorf(c.CodeDenied, "console_exec cwd %q is outside allowed workspace", reqCwd)
+}
+
+func canonicalPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved), nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	// Walk up until an existing ancestor is found so symlinks on parent paths still resolve.
+	var tail []string
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			slices.Reverse(tail)
+			parts := append([]string{resolved}, tail...)
+			return filepath.Clean(filepath.Join(parts...)), nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+}
+
+func isWithinDir(target, root string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }

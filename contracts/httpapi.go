@@ -14,6 +14,7 @@ const (
 	RouteAdminUserBindCode      = "/v1/admin/users/{id}/bind-code"
 	RouteAdminUserBootKey       = "/v1/admin/users/{id}/boot-key"
 	RouteAdminMachines          = "/v1/admin/machines"
+	RouteAdminMachinePolicy     = "/v1/admin/machines/{id}/policy"
 	RouteAdminMachineRev        = "/v1/admin/machines/{id}/revoke"
 	RouteAdminPeerRules         = "/v1/admin/peer-rules"
 	RouteTasks                  = "/v1/tasks"
@@ -51,24 +52,43 @@ type BroadcastBootKeyResponse struct {
 	Sent  int    `json:"sent"`
 }
 
-// RegisterMachineRequest registers a machine and optionally sets sharing/caps.
+// RegisterMachineRequest registers a machine and optionally sets sharing/caps/isolation.
 type RegisterMachineRequest struct {
-	Name         string   `json:"name"`
-	Owner        UserID   `json:"owner"`
-	Shared       bool     `json:"shared,omitempty"`
-	Dispatchers  []UserID `json:"dispatchers,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	Name            string      `json:"name"`
+	Owner           UserID      `json:"owner"`
+	Shared          bool        `json:"shared,omitempty"`
+	Dispatchers     []UserID    `json:"dispatchers,omitempty"`
+	Capabilities    []string    `json:"capabilities,omitempty"`
+	AllowedProjects []ProjectID `json:"allowed_projects,omitempty"`
+	DeniedTools     []string    `json:"denied_tools,omitempty"`
 }
 
 // SelfRegisterMachineRequest registers a machine on startup after proving
 // possession of the server's current startup key file.
 type SelfRegisterMachineRequest struct {
-	Name               string   `json:"name"`
-	Owner              UserID   `json:"owner,omitempty"`
-	Shared             bool     `json:"shared,omitempty"`
-	Capabilities       []string `json:"capabilities,omitempty"`
-	ChallengeID        string   `json:"challenge_id,omitempty"`
-	ChallengePlaintext string   `json:"challenge_plaintext,omitempty"`
+	Name               string      `json:"name"`
+	Owner              UserID      `json:"owner,omitempty"`
+	Shared             bool        `json:"shared,omitempty"`
+	Capabilities       []string    `json:"capabilities,omitempty"`
+	AllowedProjects    []ProjectID `json:"allowed_projects,omitempty"`
+	DeniedTools        []string    `json:"denied_tools,omitempty"`
+	ChallengeID        string      `json:"challenge_id,omitempty"`
+	ChallengePlaintext string      `json:"challenge_plaintext,omitempty"`
+}
+
+// UpdateMachinePolicyRequest updates ownership, sharing, project scoping, or tool denials.
+// Nil fields are left unchanged; empty slice pointers clear existing lists.
+type UpdateMachinePolicyRequest struct {
+	Owner           *UserID      `json:"owner,omitempty"`
+	Shared          *bool        `json:"shared,omitempty"`
+	Dispatchers     *[]UserID    `json:"dispatchers,omitempty"`
+	AllowedProjects *[]ProjectID `json:"allowed_projects,omitempty"`
+	DeniedTools     *[]string    `json:"denied_tools,omitempty"`
+}
+
+// ListPeerRulesResponse lists configured cross-machine peer ACL rules.
+type ListPeerRulesResponse struct {
+	Rules []PeerRule `json:"rules"`
 }
 
 // RegisterMachineResponse returns the machine and its one-time bearer token.

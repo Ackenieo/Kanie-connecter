@@ -106,7 +106,7 @@ func (d *Daemon) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
 		writeRPCResult(w, req.ID, map[string]any{
-			"tools": c.ToolSpecs,
+			"tools": d.ToolSpecs(),
 		})
 	case "tools/call":
 		var params struct {

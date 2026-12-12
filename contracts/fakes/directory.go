@@ -158,13 +158,22 @@ func (d *Directory) RegisterMachine(_ context.Context, name string, owner c.User
 	return m, token, nil
 }
 
+func cloneMachine(m c.Machine) c.Machine {
+	m.Dispatchers = append([]c.UserID(nil), m.Dispatchers...)
+	m.Capabilities = append([]string(nil), m.Capabilities...)
+	m.Tools = append([]string(nil), m.Tools...)
+	m.AllowedProjects = append([]c.ProjectID(nil), m.AllowedProjects...)
+	m.DeniedTools = append([]string(nil), m.DeniedTools...)
+	return m
+}
+
 func (d *Directory) UpdateMachine(_ context.Context, m c.Machine) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if _, ok := d.machines[m.ID]; !ok {
 		return c.Errorf(c.CodeNotFound, "machine %s", m.ID)
 	}
-	d.machines[m.ID] = m
+	d.machines[m.ID] = cloneMachine(m)
 	return nil
 }
 

@@ -11,7 +11,7 @@
 - `contracts/ids.go`：实体前缀 ULID 生成与校验（`UserID`/`MachineID`/`TaskID`/`ProjectID` 等）及内容寻址 `ChangesetID`
 - `contracts/errors.go`：线协议错误码 `*Error`；区分可重试（`machine_offline`/`unavailable`）与禁自动重放（`outcome_unknown`）
 - `contracts/task.go`：任务状态转移表 `TaskTransitions`、租约栅栏 `Lease{Holder,Epoch}`、`OnLeaseExpiry`、输出字节上限常量
-- `contracts/policy.go`：50 人权限纯函数（`CanDispatch`/`CheckSubmit`/`CheckDelegate`/`AuthorizeCall`/`CanConfirm`/`CanCancel`）
+- `contracts/policy.go`：50 人权限与多机器隔离纯函数（`CanDispatch`/`CanAccessProject`/`CheckMachineProject`/`ToolAllowedOnMachine`/`CheckSubmit`/`CheckDelegate`/`AuthorizeCall`/`CanConfirm`/`CanCancel`）
 - `contracts/control.go`：`/v1/machine/connect` WebSocket `Envelope` 帧与控制消息定义（含 `boot.key`/`auth.challenge`/`auth.response`）
 - `contracts/bootkey.go`：服务端每次启动生成的 RSA-2048 密钥对、`Katieo` 挑战加解密、密钥校验与分发契约接口
 - `contracts/mcp.go`：暴露给权威 Agent 的 15 个本地与 `mesh_*` MCP 工具参数结构体及 JSON Schema（`ToolSpecs`）
@@ -26,7 +26,7 @@
 
 ### `cmd/` — 进程组装入口
 - `cmd/meshd/{main,app,bootkey,http_api,migrate,audit_pg,grants_pg,meshd_test,bootkey_test}.go`：云端单二进制组装、启动 RSA 密钥生成与下发、内嵌幂等 SQL 迁移、Postgres 审计/Grant、REST 管理接口与租约清扫
-- `cmd/meshagent/{main,register,register_test}.go`：机器端守护进程入口（支持 `mcp-stdio`/`mcp-config` 子模式、`-clis` 多 CLI 自动探测注册、`-key` 密钥文件 `Katieo` 解密自注册与本地 `machine.json`/`mesh.key` 持久化及 `wsclient.NewGit` / `-inmemory` 切换）
+- `cmd/meshagent/{main,register,register_test}.go`：机器端守护进程入口（支持 `mcp-stdio`/`mcp-config` 子模式、`-clis` 多 CLI 自动探测注册、`-key` 密钥文件 `Katieo` 解密自注册、`-shared`/`-allow-tools`/`-allow-projects`/`-restrict-cwd` 权限隔离参数与本地 `machine.json`/`mesh.key` 持久化及 `wsclient.NewGit` / `-inmemory` 切换）
 - `cmd/meshctl/main.go`：管理员与派单 CLI 入口，转调 `cli.Run`
 
 ### `cloud/` — 云端业务实现
@@ -38,14 +38,14 @@
 - `cloud/vcs/{vcs,backend,guard,promote,vcs_test}.go`：`/git/` 裸仓库 Smart-HTTP（3 并发信号量、pre-CGI pkt-line 与 `pre-receive` 双重只追加防线及 `Promoter`）
 
 ### `machine/` & `cli/` — 机器端与命令行实现
-- `machine/daemon/{daemon,keystore,conn,runner,subagent,mcp_http,mcp_stdio,tools,daemon_test}.go`：出站 WebSocket 重连续租、最新启动密钥文件持久化（`mesh.key`）与 `Katieo` 握手、`127.0.0.1:0` JSON-RPC MCP 宿主、15 工具路由及写后自动快照
+- `machine/daemon/{daemon,keystore,conn,runner,subagent,mcp_http,mcp_stdio,tools,daemon_test}.go`：出站 WebSocket 重连续租、最新启动密钥文件持久化（`mesh.key`）与 `Katieo` 握手、`127.0.0.1:0` JSON-RPC MCP 宿主、15 工具路由（含本地工具白名单、`DenyRemoteCalls`、工作区路径隔离与子 Agent 按任务隔离）及写后自动快照
 - `machine/provider/{provider,mcp_config,agy,claude,codex,opencode,gemini,script,job_windows,job_unix,provider_test,mcp_config_test}.go`：统一 MCP 多 CLI 翻译注入（AGY/Claude/Codex/OpenCode/Gemini/Script）与 Windows Job Object（`KILL_ON_JOB_CLOSE`）/ Unix 进程组清理
 - `machine/wsclient/{wsclient,git,repo,trailers,offline,wsclient_test}.go`：Git `--filter=blob:none` 部分克隆、`--no-cone` 稀疏检出、`SnapshotMeta` Trailer 与 `pending.jsonl` 离线补推
-- `cli/{cli,client,commands,mcp_serve,ide_install,ide_store,ide_skill,cli_test,ide_test}.go`：`meshctl` 完整 REST 客户端、常驻 IDE MCP Server（`mcp-serve`）、`agyide`/`gptide`/`cursor`/`vscode` 一键配置与 Skill 安装器及全部子命令实现
+- `cli/{cli,client,commands,mcp_serve,ide_install,ide_store,ide_skill,cli_test,ide_test}.go`：`meshctl` 完整 REST 客户端、常驻 IDE MCP Server（`mcp-serve`）、`agyide`/`gptide`/`cursor`/`vscode` 一键配置与 Skill 安装器、机器策略/PeerACL 管理及全部子命令实现
 
 ### `deploy/`、`.github/`、`docs/` & `test/` — CI/CD、部署、文档与验收
 - `.github/workflows/ci-deploy.yml`：每次 Push 跑 `gofmt`/`vet`/`test -race -p 1`（含 Postgres 16 Service）并交叉编译；`main` 经 SSH 自动部署探活
-- `deploy/migrations/{0001_init.sql,0002_mvp.sql,0003_boot_key.sql,0004_boot_key_policy.sql,embed.go}`：Postgres 16 表结构、GIN/部分索引、`grants`/`schema_migrations` 表、已连机器/IM 会话与用户密钥分发策略及嵌入式 SQL FS
+- `deploy/migrations/{0001_init.sql,0002_mvp.sql,0003_boot_key.sql,0004_boot_key_policy.sql,0005_machine_isolation.sql,embed.go}`：Postgres 16 表结构、GIN/部分索引、`grants`/`schema_migrations` 表、已连机器/IM 会话、用户密钥分发策略、机器项目/工具隔离列及嵌入式 SQL FS
 - `deploy/postgres-2c2g.conf`、`deploy/docker-compose*.yml`、`deploy/Dockerfile*`、`deploy/meshd.service`、`deploy/demo-mvp.ps1`：2C2G 部署配置与 Windows 一键 MVP 演示脚本
 - `docs/mvp-security-check.md`：四大系统不变量与依赖/Git 卫生审计报告
 - `test/e2e/{p0_flow_test,helpers_test,pg_rest_helpers_test,mvp_real_test,binary_smoke_test}.go`：P0 契约闭环、真栈 8 场景 E2E 与真实三端二进制冒烟测试

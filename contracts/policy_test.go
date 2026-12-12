@@ -107,4 +107,65 @@ func TestPolicy(t *testing.T) {
 			t.Error("admin must not approve on others' behalf")
 		}
 	})
+
+	t.Run("project_and_tool_isolation", func(t *testing.T) {
+		projA := NewProjectID()
+		projB := NewProjectID()
+
+		unrestricted := ma
+		if !CanAccessProject(unrestricted, projA) || !CanAccessProject(unrestricted, projB) {
+			t.Fatal("empty AllowedProjects should allow any project")
+		}
+
+		scoped := ma
+		scoped.AllowedProjects = []ProjectID{projA}
+		scoped.DeniedTools = []string{ToolConsoleExec}
+		if !CanAccessProject(scoped, projA) || CanAccessProject(scoped, projB) || CanAccessProject(scoped, "") {
+			t.Fatal("project isolation failed")
+		}
+		if !IsCode(CheckMachineProject(scoped, projB), CodeDenied) {
+			t.Fatal("expected CodeDenied for disallowed project")
+		}
+		if ToolAllowedOnMachine(scoped, ToolConsoleExec) {
+			t.Fatal("denied tool must not be allowed")
+		}
+		if !ToolAllowedOnMachine(scoped, ToolWorkspaceDiff) {
+			t.Fatal("non-denied local tool should remain allowed")
+		}
+
+		allDenied := ma
+		allDenied.DeniedTools = []string{"*"}
+		if ToolAllowedOnMachine(allDenied, ToolWorkspaceDiff) {
+			t.Fatal("wildcard DeniedTools should block all tools")
+		}
+
+		mb2 := mb
+		mb2.Dispatchers = []UserID{alice.ID}
+		mb2.AllowedProjects = []ProjectID{projA}
+		mb2.DeniedTools = []string{ToolAgentSpawn}
+		rule := PeerRule{From: ma.ID, To: mb2.ID, Tools: []string{"*"}}
+
+		ok := CallContext{OnBehalfOf: alice, Caller: ma, Target: mb2, Project: projA, Tool: ToolConsoleExec, Peers: []PeerRule{rule}}
+		if err := AuthorizeCall(ok); err != nil {
+			t.Fatalf("allowed scoped call denied: %v", err)
+		}
+
+		crossProj := ok
+		crossProj.Project = projB
+		if !IsCode(AuthorizeCall(crossProj), CodeDenied) {
+			t.Fatal("cross-project call should be denied")
+		}
+
+		deniedTool := ok
+		deniedTool.Tool = ToolAgentSpawn
+		if !IsCode(AuthorizeCall(deniedTool), CodeDenied) {
+			t.Fatal("denied tool call should be denied even with wildcard peer rule")
+		}
+
+		revokedTarget := ok
+		revokedTarget.Target.Revoked = true
+		if !IsCode(AuthorizeCall(revokedTarget), CodeDenied) {
+			t.Fatal("revoked target should be denied")
+		}
+	})
 }

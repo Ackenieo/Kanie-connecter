@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -397,5 +398,121 @@ func TestMeshdOpenSelfRegister(t *testing.T) {
 				t.Fatalf("expected CodeDenied, got %q", ce.Code)
 			}
 		})
+	}
+}
+
+func TestMeshdMachinePolicyAndIsolation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	app, err := buildMeshApp(ctx, appConfig{
+		ReposRoot:   t.TempDir(),
+		MaxGitPacks: 2,
+		DSN:         dsn,
+		AdminToken:  "adm_test_secret",
+		InMemory:    dsn == "",
+	})
+	if err != nil {
+		t.Fatalf("buildMeshApp: %v", err)
+	}
+	defer app.close()
+
+	if app.pool != nil {
+		if _, err := app.pool.Exec(ctx, `TRUNCATE TABLE audit_events, grants, task_events, tasks, peer_rules, machines, bind_codes, im_bindings, users, memories CASCADE`); err != nil {
+			t.Fatalf("truncate postgres: %v", err)
+		}
+	}
+
+	ts := httptest.NewServer(app.mux)
+	defer ts.Close()
+	admin := cli.NewClient(ts.URL, "adm_test_secret", ts.Client())
+
+	alice, err := admin.CreateUser(ctx, c.CreateUserRequest{Name: "alice", Role: c.RoleMember})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projA := c.NewProjectID()
+	projB := c.NewProjectID()
+
+	regA, err := admin.RegisterMachine(ctx, c.RegisterMachineRequest{
+		Name:            "box-a",
+		Owner:           alice.ID,
+		AllowedProjects: []c.ProjectID{projA},
+		DeniedTools:     []string{c.ToolConsoleExec},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	regB, err := admin.RegisterMachine(ctx, c.RegisterMachineRequest{
+		Name:  "box-b",
+		Owner: alice.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Task targeting box-a for disallowed projB must be denied.
+	if _, err := admin.SubmitTask(ctx, c.SubmitRequest{
+		CreatedBy:     alice.ID,
+		Project:       projB,
+		Prompt:        "forbidden project",
+		TargetMachine: regA.Machine.ID,
+	}); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected CodeDenied for disallowed project, got %v", err)
+	}
+	if _, err := admin.SubmitTask(ctx, c.SubmitRequest{
+		CreatedBy:     alice.ID,
+		Project:       projA,
+		Prompt:        "allowed project",
+		TargetMachine: regA.Machine.ID,
+	}); err != nil {
+		t.Fatalf("SubmitTask on allowed project failed: %v", err)
+	}
+
+	// Machine token calling milestone endpoint on disallowed project must get CodeDenied.
+	mClient := cli.NewClient(ts.URL, regA.Token, ts.Client())
+	if _, err := mClient.TagMilestone(ctx, projB, c.MilestoneArgs{
+		Changeset: c.ChangesetFromHash("0123456789abcdef0123456789abcdef01234567"),
+		Name:      "v1",
+	}); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected CodeDenied for machine milestone on disallowed project, got %v", err)
+	}
+
+	// UpdateMachinePolicy expands allowed projects and sets denied tools.
+	shared := true
+	projects := []c.ProjectID{projA, projB}
+	denied := []string{c.ToolConsoleExec, c.ToolAgentSpawn}
+	updated, err := admin.UpdateMachinePolicy(ctx, regA.Machine.ID, c.UpdateMachinePolicyRequest{
+		Shared:          &shared,
+		AllowedProjects: &projects,
+		DeniedTools:     &denied,
+	})
+	if err != nil {
+		t.Fatalf("UpdateMachinePolicy: %v", err)
+	}
+	if !updated.Shared || !slices.Equal(updated.AllowedProjects, projects) || !slices.Equal(updated.DeniedTools, denied) {
+		t.Fatalf("unexpected updated policy: %+v", updated)
+	}
+	if _, err := admin.SubmitTask(ctx, c.SubmitRequest{
+		CreatedBy:     alice.ID,
+		Project:       projB,
+		Prompt:        "now allowed",
+		TargetMachine: regA.Machine.ID,
+	}); err != nil {
+		t.Fatalf("SubmitTask after policy update failed: %v", err)
+	}
+
+	// Peer rules grant + list.
+	if _, err := admin.GrantPeer(ctx, c.PeerRule{
+		From:  regA.Machine.ID,
+		To:    regB.Machine.ID,
+		Tools: []string{c.ToolWorkspaceDiff},
+	}); err != nil {
+		t.Fatalf("GrantPeer: %v", err)
+	}
+	rulesResp, err := admin.ListPeerRules(ctx)
+	if err != nil || len(rulesResp.Rules) != 1 || rulesResp.Rules[0].From != regA.Machine.ID {
+		t.Fatalf("ListPeerRules = %+v, err=%v", rulesResp, err)
 	}
 }
