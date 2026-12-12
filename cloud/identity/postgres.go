@@ -71,6 +71,28 @@ func toStrings(in []c.UserID) []string {
 	return out
 }
 
+func toProjectStrings(in []c.ProjectID) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(in))
+	for i, p := range in {
+		out[i] = string(p)
+	}
+	return out
+}
+
+func toProjectIDs(in []string) []c.ProjectID {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]c.ProjectID, len(in))
+	for i, s := range in {
+		out[i] = c.ProjectID(s)
+	}
+	return out
+}
+
 func toUserIDs(in []string) []c.UserID {
 	if len(in) == 0 {
 		return nil
@@ -89,14 +111,16 @@ func isForeignKeyViolation(err error) bool {
 
 func scanMachine(row pgx.Row) (c.Machine, error) {
 	var (
-		m           c.Machine
-		dispatchers []string
-		caps        []string
-		tools       []string
+		m               c.Machine
+		dispatchers     []string
+		caps            []string
+		tools           []string
+		allowedProjects []string
+		deniedTools     []string
 	)
 	err := row.Scan(
 		&m.ID, &m.Name, &m.Owner, &m.Shared,
-		&dispatchers, &caps, &tools, &m.Revoked,
+		&dispatchers, &caps, &tools, &allowedProjects, &deniedTools, &m.Revoked,
 	)
 	if err != nil {
 		return c.Machine{}, err
@@ -107,6 +131,10 @@ func scanMachine(row pgx.Row) (c.Machine, error) {
 	}
 	if len(tools) > 0 {
 		m.Tools = tools
+	}
+	m.AllowedProjects = toProjectIDs(allowedProjects)
+	if len(deniedTools) > 0 {
+		m.DeniedTools = deniedTools
 	}
 	return m, nil
 }
@@ -128,7 +156,7 @@ func (s *postgresStore) User(ctx context.Context, id c.UserID) (c.User, error) {
 
 func (s *postgresStore) Machine(ctx context.Context, id c.MachineID) (c.Machine, error) {
 	m, err := scanMachine(s.pool.QueryRow(ctx,
-		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, revoked
+		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, allowed_projects, denied_tools, revoked
 		 FROM machines WHERE id = $1`,
 		string(id),
 	))
@@ -143,7 +171,7 @@ func (s *postgresStore) Machine(ctx context.Context, id c.MachineID) (c.Machine,
 
 func (s *postgresStore) Machines(ctx context.Context) ([]c.Machine, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, revoked
+		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, allowed_projects, denied_tools, revoked
 		 FROM machines ORDER BY created_at ASC, id ASC`,
 	)
 	if err != nil {
@@ -215,7 +243,7 @@ func (s *postgresStore) AuthenticateMachine(ctx context.Context, token string) (
 		return c.Machine{}, c.Errorf(c.CodeUnauthenticated, "invalid machine token")
 	}
 	m, err := scanMachine(s.pool.QueryRow(ctx,
-		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, revoked
+		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, allowed_projects, denied_tools, revoked
 		 FROM machines
 		 WHERE token_hash = $1 AND revoked = FALSE`,
 		sha256Sum(token),
@@ -340,8 +368,8 @@ func (s *postgresStore) RegisterMachine(ctx context.Context, name string, owner 
 		Tools: slices.Clone(c.LocalTools),
 	}
 	tag, err := s.pool.Exec(ctx,
-		`INSERT INTO machines (id, name, owner_id, token_hash, shared, dispatchers, capabilities, tools, revoked, created_at)
-		 SELECT $1, $2, id, $3, FALSE, '{}', '{}', $4, FALSE, $5
+		`INSERT INTO machines (id, name, owner_id, token_hash, shared, dispatchers, capabilities, tools, allowed_projects, denied_tools, revoked, created_at)
+		 SELECT $1, $2, id, $3, FALSE, '{}', '{}', $4, '{}', '{}', FALSE, $5
 		 FROM users WHERE id = $6`,
 		string(m.ID), m.Name, sha256Sum(token), nonNilStrings(m.Tools), s.clock.Now(), string(owner),
 	)
@@ -361,10 +389,11 @@ func (s *postgresStore) UpdateMachine(ctx context.Context, m c.Machine) error {
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE machines
 		 SET name = $2, owner_id = $3, shared = $4, dispatchers = $5,
-		     capabilities = $6, tools = $7, revoked = $8
+		     capabilities = $6, tools = $7, allowed_projects = $8, denied_tools = $9, revoked = $10
 		 WHERE id = $1`,
 		string(m.ID), m.Name, string(m.Owner), m.Shared,
-		toStrings(m.Dispatchers), nonNilStrings(m.Capabilities), nonNilStrings(m.Tools), m.Revoked,
+		toStrings(m.Dispatchers), nonNilStrings(m.Capabilities), nonNilStrings(m.Tools),
+		toProjectStrings(m.AllowedProjects), nonNilStrings(m.DeniedTools), m.Revoked,
 	)
 	if err != nil {
 		if isForeignKeyViolation(err) {

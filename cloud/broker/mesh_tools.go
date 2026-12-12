@@ -164,19 +164,28 @@ func (s *Server) execMachineList(ctx context.Context, callerID c.MachineID, user
 }
 
 func allowedToolsForPeer(caller c.MachineID, target c.Machine, rules []c.PeerRule) []string {
-	if caller == target.ID {
-		return slices.Clone(target.Tools)
+	if target.Revoked || slices.Contains(target.DeniedTools, "*") {
+		return nil
 	}
 	var allowed []string
+	if caller == target.ID {
+		for _, tool := range target.Tools {
+			if !slices.Contains(target.DeniedTools, tool) {
+				allowed = append(allowed, tool)
+			}
+		}
+		return allowed
+	}
 	for _, r := range rules {
 		if r.From != caller || r.To != target.ID {
 			continue
 		}
-		if slices.Contains(r.Tools, "*") {
-			return slices.Clone(target.Tools)
-		}
+		allowAll := slices.Contains(r.Tools, "*")
 		for _, tool := range target.Tools {
-			if slices.Contains(r.Tools, tool) && !slices.Contains(allowed, tool) {
+			if slices.Contains(target.DeniedTools, tool) {
+				continue
+			}
+			if (allowAll || slices.Contains(r.Tools, tool)) && !slices.Contains(allowed, tool) {
 				allowed = append(allowed, tool)
 			}
 		}

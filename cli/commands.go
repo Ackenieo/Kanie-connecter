@@ -126,7 +126,7 @@ func runUserBootKey(ctx context.Context, cl *Client, opts *globalOpts, args []st
 
 func runMachine(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl machine <register|list|grant-peer|revoke> [flags]")
+		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl machine <register|list|policy|grant-peer|revoke-peer|peer-rules|revoke> [flags]")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -136,6 +136,8 @@ func runMachine(ctx context.Context, cl *Client, opts *globalOpts, args []string
 		owner := fs.String("owner", "", "owner user id")
 		shared := fs.Bool("shared", false, "allow all members to dispatch")
 		caps := fs.String("caps", "", "comma-separated capabilities")
+		allowedProjects := fs.String("allowed-projects", "", "comma-separated allowed project IDs")
+		deniedTools := fs.String("denied-tools", "", "comma-separated denied local tools")
 		if err := fs.Parse(rest); err != nil {
 			return c.Errorf(c.CodeInvalidArgument, "%v", err)
 		}
@@ -143,10 +145,12 @@ func runMachine(ctx context.Context, cl *Client, opts *globalOpts, args []string
 			return c.Errorf(c.CodeInvalidArgument, "--name and --owner are required")
 		}
 		resp, err := cl.RegisterMachine(ctx, c.RegisterMachineRequest{
-			Name:         *name,
-			Owner:        c.UserID(*owner),
-			Shared:       *shared,
-			Capabilities: splitCSV(*caps),
+			Name:            *name,
+			Owner:           c.UserID(*owner),
+			Shared:          *shared,
+			Capabilities:    splitCSV(*caps),
+			AllowedProjects: toProjectIDs(splitCSV(*allowedProjects)),
+			DeniedTools:     splitCSV(*deniedTools),
 		})
 		if err != nil {
 			return err
@@ -171,8 +175,80 @@ func runMachine(ctx context.Context, cl *Client, opts *globalOpts, args []string
 			return writeJSON(out, resp)
 		}
 		for _, m := range resp.Machines {
-			fmt.Fprintf(out, "%s\t%s\towner=%s\tonline=%v\tshared=%v\tcaps=%s\n",
-				m.ID, m.Name, m.Owner, m.Online, m.Shared, strings.Join(m.Capabilities, ","))
+			fmt.Fprintf(out, "%s\t%s\towner=%s\tonline=%v\tshared=%v\tcaps=%s\tprojects=%s\tdenied=%s\n",
+				m.ID, m.Name, m.Owner, m.Online, m.Shared, strings.Join(m.Capabilities, ","),
+				joinProjectIDs(m.AllowedProjects), strings.Join(m.DeniedTools, ","))
+		}
+		return nil
+
+	case "policy":
+		fs := newSubFlagSet("machine policy", opts)
+		mid := fs.String("machine", "", "machine id")
+		owner := fs.String("owner", "", "new owner user id")
+		shared := fs.Bool("shared", false, "allow all members to dispatch")
+		dispatchers := fs.String("dispatchers", "", "comma-separated dispatcher user IDs (empty clears)")
+		allowedProjects := fs.String("allowed-projects", "", "comma-separated allowed project IDs (empty clears)")
+		deniedTools := fs.String("denied-tools", "", "comma-separated denied local tools (empty clears)")
+		if err := fs.Parse(rest); err != nil {
+			return c.Errorf(c.CodeInvalidArgument, "%v", err)
+		}
+		if *mid == "" {
+			return c.Errorf(c.CodeInvalidArgument, "--machine is required")
+		}
+		var req c.UpdateMachinePolicyRequest
+		changed := false
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "owner":
+				v := c.UserID(strings.TrimSpace(*owner))
+				req.Owner = &v
+				changed = true
+			case "shared":
+				v := *shared
+				req.Shared = &v
+				changed = true
+			case "dispatchers":
+				v := toUserIDs(splitCSV(*dispatchers))
+				req.Dispatchers = &v
+				changed = true
+			case "allowed-projects":
+				v := toProjectIDs(splitCSV(*allowedProjects))
+				req.AllowedProjects = &v
+				changed = true
+			case "denied-tools":
+				v := splitCSV(*deniedTools)
+				req.DeniedTools = &v
+				changed = true
+			}
+		})
+		if !changed {
+			return c.Errorf(c.CodeInvalidArgument, "at least one policy flag (--owner|--shared|--dispatchers|--allowed-projects|--denied-tools) is required")
+		}
+		m, err := cl.UpdateMachinePolicy(ctx, c.MachineID(*mid), req)
+		if err != nil {
+			return err
+		}
+		if opts.jsonOut {
+			return writeJSON(out, m)
+		}
+		fmt.Fprintf(out, "machine=%s owner=%s shared=%v dispatchers=%d projects=%s denied=%s\n",
+			m.ID, m.Owner, m.Shared, len(m.Dispatchers), joinProjectIDs(m.AllowedProjects), strings.Join(m.DeniedTools, ","))
+		return nil
+
+	case "peer-rules":
+		fs := newSubFlagSet("machine peer-rules", opts)
+		if err := fs.Parse(rest); err != nil {
+			return c.Errorf(c.CodeInvalidArgument, "%v", err)
+		}
+		resp, err := cl.ListPeerRules(ctx)
+		if err != nil {
+			return err
+		}
+		if opts.jsonOut {
+			return writeJSON(out, resp)
+		}
+		for _, r := range resp.Rules {
+			fmt.Fprintf(out, "%s -> %s\ttools=%s\n", r.From, r.To, strings.Join(r.Tools, ","))
 		}
 		return nil
 
@@ -200,6 +276,30 @@ func runMachine(ctx context.Context, cl *Client, opts *globalOpts, args []string
 			return writeJSON(out, resp)
 		}
 		fmt.Fprintf(out, "ok=%v peer %s -> %s tools=%s\n", resp.OK, *from, *to, strings.Join(toolList, ","))
+		return nil
+
+	case "revoke-peer":
+		fs := newSubFlagSet("machine revoke-peer", opts)
+		from := fs.String("from", "", "caller machine id")
+		to := fs.String("to", "", "target machine id")
+		if err := fs.Parse(rest); err != nil {
+			return c.Errorf(c.CodeInvalidArgument, "%v", err)
+		}
+		if *from == "" || *to == "" {
+			return c.Errorf(c.CodeInvalidArgument, "--from and --to are required")
+		}
+		resp, err := cl.GrantPeer(ctx, c.PeerRule{
+			From:  c.MachineID(*from),
+			To:    c.MachineID(*to),
+			Tools: []string{},
+		})
+		if err != nil {
+			return err
+		}
+		if opts.jsonOut {
+			return writeJSON(out, resp)
+		}
+		fmt.Fprintf(out, "ok=%v revoked peer %s -> %s\n", resp.OK, *from, *to)
 		return nil
 
 	case "revoke":
@@ -438,4 +538,31 @@ func writeJSON(out io.Writer, v any) error {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+func toUserIDs(in []string) []c.UserID {
+	out := make([]c.UserID, 0, len(in))
+	for _, s := range in {
+		out = append(out, c.UserID(s))
+	}
+	return out
+}
+
+func toProjectIDs(in []string) []c.ProjectID {
+	out := make([]c.ProjectID, 0, len(in))
+	for _, s := range in {
+		out = append(out, c.ProjectID(s))
+	}
+	return out
+}
+
+func joinProjectIDs(in []c.ProjectID) string {
+	if len(in) == 0 {
+		return ""
+	}
+	out := make([]string, len(in))
+	for i, p := range in {
+		out[i] = string(p)
+	}
+	return strings.Join(out, ",")
 }

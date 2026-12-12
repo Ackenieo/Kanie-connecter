@@ -41,15 +41,17 @@ func (d *pgTestDir) RegisterMachine(ctx context.Context, name string, owner c.Us
 	}
 	sum := sha256.Sum256([]byte(tok))
 	_, err = d.pool.Exec(ctx, `
-		INSERT INTO machines (id, name, owner_id, token_hash, shared, dispatchers, capabilities, tools, revoked)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO machines (id, name, owner_id, token_hash, shared, dispatchers, capabilities, tools, allowed_projects, denied_tools, revoked)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		ON CONFLICT (id) DO UPDATE SET
 			name = EXCLUDED.name, owner_id = EXCLUDED.owner_id,
 			shared = EXCLUDED.shared, dispatchers = EXCLUDED.dispatchers,
 			capabilities = EXCLUDED.capabilities, tools = EXCLUDED.tools,
+			allowed_projects = EXCLUDED.allowed_projects, denied_tools = EXCLUDED.denied_tools,
 			revoked = EXCLUDED.revoked`,
 		string(m.ID), m.Name, string(m.Owner), sum[:],
-		m.Shared, nonNil(convertUsers(m.Dispatchers)), nonNil(m.Capabilities), nonNil(m.Tools), m.Revoked,
+		m.Shared, nonNil(convertUsers(m.Dispatchers)), nonNil(m.Capabilities), nonNil(m.Tools),
+		nonNil(convertProjects(m.AllowedProjects)), nonNil(m.DeniedTools), m.Revoked,
 	)
 	return m, tok, err
 }
@@ -60,10 +62,12 @@ func (d *pgTestDir) UpdateMachine(ctx context.Context, m c.Machine) error {
 	}
 	_, err := d.pool.Exec(ctx, `
 		UPDATE machines
-		SET name = $2, owner_id = $3, shared = $4, dispatchers = $5, capabilities = $6, tools = $7, revoked = $8
+		SET name = $2, owner_id = $3, shared = $4, dispatchers = $5, capabilities = $6, tools = $7,
+		    allowed_projects = $8, denied_tools = $9, revoked = $10
 		WHERE id = $1`,
 		string(m.ID), m.Name, string(m.Owner), m.Shared,
-		nonNil(convertUsers(m.Dispatchers)), nonNil(m.Capabilities), nonNil(m.Tools), m.Revoked,
+		nonNil(convertUsers(m.Dispatchers)), nonNil(m.Capabilities), nonNil(m.Tools),
+		nonNil(convertProjects(m.AllowedProjects)), nonNil(m.DeniedTools), m.Revoked,
 	)
 	return err
 }
@@ -77,6 +81,14 @@ func (d *pgTestDir) RevokeMachine(ctx context.Context, id c.MachineID) error {
 }
 
 func convertUsers(ids []c.UserID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = string(id)
+	}
+	return out
+}
+
+func convertProjects(ids []c.ProjectID) []string {
 	out := make([]string, len(ids))
 	for i, id := range ids {
 		out[i] = string(id)

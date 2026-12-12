@@ -61,6 +61,7 @@ func (r *Router) CallWithHop(ctx context.Context, callerID c.MachineID, req c.Ca
 		OnBehalfOf: user,
 		Caller:     caller,
 		Target:     target,
+		Project:    task.Project,
 		Tool:       req.Tool,
 		Hop:        hop,
 		Peers:      rules,

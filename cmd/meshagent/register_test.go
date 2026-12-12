@@ -94,13 +94,16 @@ func TestResolveMachineIdentity_FirstBootRegistersAndPersists(t *testing.T) {
 	keyPath := writeTestKeyFile(t, t.TempDir(), "server.key", pair)
 	wsURL := "ws" + srv.URL[len("http"):] + "/v1/machine/connect?x=1#frag"
 
+	wantProj := c.NewProjectID()
 	id, err := resolveMachineIdentity(context.Background(), registerOpts{
-		CloudURL:  wsURL,
-		WorkDir:   workDir,
-		Name:      "dev-box",
-		Owner:     "usr_0123456789abcdefghjkmnpqrs",
-		KeyFile:   keyPath,
-		ExtraCaps: []string{"gpu", "os:" + runtime.GOOS, "gpu"},
+		CloudURL:        wsURL,
+		WorkDir:         workDir,
+		Name:            "dev-box",
+		Owner:           "usr_0123456789abcdefghjkmnpqrs",
+		KeyFile:         keyPath,
+		ExtraCaps:       []string{"gpu", "os:" + runtime.GOOS, "gpu"},
+		AllowedProjects: []c.ProjectID{wantProj},
+		DeniedTools:     []string{c.ToolConsoleExec},
 	})
 	if err != nil {
 		t.Fatalf("resolveMachineIdentity: %v", err)
@@ -108,8 +111,11 @@ func TestResolveMachineIdentity_FirstBootRegistersAndPersists(t *testing.T) {
 	if regHits.Load() != 1 {
 		t.Fatalf("regHits = %d, want 1", regHits.Load())
 	}
-	if gotReq.Name != "dev-box" || gotReq.Owner != "usr_0123456789abcdefghjkmnpqrs" || !gotReq.Shared {
-		t.Fatalf("unexpected request: %+v", gotReq)
+	if gotReq.Name != "dev-box" || gotReq.Owner != "usr_0123456789abcdefghjkmnpqrs" || gotReq.Shared {
+		t.Fatalf("unexpected request (owner-scoped machine must default shared=false): %+v", gotReq)
+	}
+	if !slices.Equal(gotReq.AllowedProjects, []c.ProjectID{wantProj}) || !slices.Equal(gotReq.DeniedTools, []string{c.ToolConsoleExec}) {
+		t.Fatalf("unexpected isolation fields in request: %+v", gotReq)
 	}
 	if !strings.HasPrefix(gotReq.ChallengePlaintext, c.BootKeyChallengePrefix+":") {
 		t.Fatalf("expected decrypted Katieo challenge plaintext, got %q", gotReq.ChallengePlaintext)

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -519,4 +521,140 @@ func sendFrame(ctx context.Context, conn *websocket.Conn, typ c.MsgType, payload
 	env, _ := c.NewEnvelope(typ, payload)
 	b, _ := json.Marshal(env)
 	_ = conn.Write(ctx, websocket.MessageText, b)
+}
+
+func TestDaemonLocalPermissionAndPathIsolation(t *testing.T) {
+	clk := fakes.NewClock()
+	baseWS := fakes.NewWorkspace(clk)
+	workDir := t.TempDir()
+	wsRoot := filepath.Join(workDir, "worktrees", "task1")
+	outsideDir := t.TempDir()
+	if err := os.MkdirAll(wsRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "machine.json"), []byte(`{"token":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d := New(Config{
+		WorkDir:         workDir,
+		Provider:        "script",
+		Clock:           clk,
+		AllowedTools:    []string{c.ToolConsoleExec, c.ToolAgentSpawn, c.ToolAgentList, c.ToolAgentStatus, c.ToolAgentCancel},
+		DenyRemoteCalls: true,
+		RestrictCwd:     true,
+	}, baseWS)
+
+	// Tool surface excludes disabled local tools while keeping mesh_* tools.
+	for _, spec := range d.ToolSpecs() {
+		if spec.Name == c.ToolWorkspaceDiff || spec.Name == c.ToolWorkspaceSnapshot {
+			t.Fatalf("disabled local tool %s leaked in ToolSpecs", spec.Name)
+		}
+	}
+	if !slices.Equal(d.exposedLocalTools(), []string{c.ToolConsoleExec, c.ToolAgentSpawn, c.ToolAgentList, c.ToolAgentStatus, c.ToolAgentCancel}) {
+		t.Fatalf("unexpected exposedLocalTools: %v", d.exposedLocalTools())
+	}
+
+	ctx := context.Background()
+	pid := c.NewProjectID()
+	tid1 := c.NewTaskID()
+	tid2 := c.NewTaskID()
+	h1, err := baseWS.Open(ctx, c.OpenRequest{Project: pid, Task: tid1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1.Root = wsRoot
+	h2, err := baseWS.Open(ctx, c.OpenRequest{Project: pid, Task: tid2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2.Root = wsRoot
+
+	at1 := &activeTask{task: c.Task{ID: tid1, Project: pid, CreatedBy: c.NewUserID()}, epoch: 1, holder: c.NewMachineID(), wsHandle: h1}
+	at2 := &activeTask{task: c.Task{ID: tid2, Project: pid, CreatedBy: c.NewUserID()}, epoch: 1, holder: at1.holder, wsHandle: h2}
+
+	// Disabled tool is rejected.
+	if _, err := d.execTaskTool(ctx, at1, c.ToolWorkspaceDiff, json.RawMessage(`{"from":"cs_1"}`)); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected CodeDenied for disabled tool, got %v", err)
+	}
+
+	// Path traversal and credential directory are blocked, while workspace root works.
+	for _, badCwd := range []string{outsideDir, workDir, "../..", filepath.Join(workDir, "cache")} {
+		args, _ := json.Marshal(c.ConsoleExecArgs{Command: "echo hi", Cwd: badCwd})
+		if _, err := d.execTaskTool(ctx, at1, c.ToolConsoleExec, args); !c.IsCode(err, c.CodeDenied) {
+			t.Fatalf("expected CodeDenied for cwd %q, got %v", badCwd, err)
+		}
+	}
+	okArgs, _ := json.Marshal(c.ConsoleExecArgs{Command: "echo inside-ok"})
+	if _, err := d.execTaskTool(ctx, at1, c.ToolConsoleExec, okArgs); err != nil {
+		t.Fatalf("console_exec inside workspace failed: %v", err)
+	}
+
+	// DenyRemoteCalls rejects CallInvoke before executing any tool.
+	var gotCallReply c.CallReply
+	callDone := make(chan struct{})
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		_, _, _ = conn.Read(r.Context()) // hello
+		args, _ := json.Marshal(c.ConsoleExecArgs{Command: "echo peer"})
+		sendFrame(r.Context(), conn, c.MsgCallInvoke, c.CallInvoke{
+			Call: c.NewToolCallID(), Caller: c.NewMachineID(), OnBehalfOf: c.NewUserID(),
+			Task: tid1, Tool: c.ToolConsoleExec, Arguments: args, Hop: 1,
+		})
+		for {
+			_, raw, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var env c.Envelope
+			if json.Unmarshal(raw, &env) == nil && env.Type == c.MsgCallReply {
+				_ = env.Decode(&gotCallReply)
+				close(callDone)
+				return
+			}
+		}
+	}))
+	defer wsSrv.Close()
+	d.cfg.CloudURL = "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+	d.cfg.ReconnectBase = 10 * time.Millisecond
+	d.cfg.ReconnectMax = 20 * time.Millisecond
+	d.cfg.HeartbeatInterval = time.Minute
+	runCtx, runCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer runCancel()
+	go func() { _ = d.Run(runCtx) }()
+	<-callDone
+	runCancel()
+	if gotCallReply.Error == nil || gotCallReply.Error.Code != c.CodeDenied {
+		t.Fatalf("expected DenyRemoteCalls CodeDenied, got %+v", gotCallReply)
+	}
+
+	// Sub-agents are isolated per task.
+	spawnArgs, _ := json.Marshal(c.AgentSpawnArgs{Provider: "script", Prompt: `{"summary":"sub1"}`})
+	spawnRes, err := d.execTaskTool(ctx, at1, c.ToolAgentSpawn, spawnArgs)
+	if err != nil {
+		t.Fatalf("agent_spawn: %v", err)
+	}
+	var sessInfo c.AgentSession
+	if err := json.Unmarshal([]byte(spawnRes.Content[0].Text), &sessInfo); err != nil {
+		t.Fatal(err)
+	}
+	list1, err := d.execTaskTool(ctx, at1, c.ToolAgentList, nil)
+	if err != nil || !strings.Contains(list1.Content[0].Text, sessInfo.SessionID) {
+		t.Fatalf("at1 should see own subagent: res=%+v err=%v", list1, err)
+	}
+	list2, err := d.execTaskTool(ctx, at2, c.ToolAgentList, nil)
+	if err != nil || strings.Contains(list2.Content[0].Text, sessInfo.SessionID) {
+		t.Fatalf("at2 must not see at1 subagent: res=%+v err=%v", list2, err)
+	}
+	refArgs, _ := json.Marshal(c.AgentRefArgs{SessionID: sessInfo.SessionID})
+	if _, err := d.execTaskTool(ctx, at2, c.ToolAgentStatus, refArgs); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("at2 agent_status on at1 session should return CodeDenied, got %v", err)
+	}
+	if _, err := d.execTaskTool(ctx, at2, c.ToolAgentCancel, refArgs); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("at2 agent_cancel on at1 session should return CodeDenied, got %v", err)
+	}
 }

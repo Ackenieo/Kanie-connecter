@@ -58,12 +58,34 @@ func TestCLIAllCommands(t *testing.T) {
 				}},
 			})
 
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/machines/"+string(mid1)+"/policy":
+			var req c.UpdateMachinePolicyRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatal(err)
+			}
+			m := c.Machine{ID: mid1, Name: "rig-1", Owner: uid}
+			if req.Shared != nil {
+				m.Shared = *req.Shared
+			}
+			if req.AllowedProjects != nil {
+				m.AllowedProjects = *req.AllowedProjects
+			}
+			if req.DeniedTools != nil {
+				m.DeniedTools = *req.DeniedTools
+			}
+			_ = json.NewEncoder(w).Encode(m)
+
+		case r.Method == http.MethodGet && r.URL.Path == c.RouteAdminPeerRules:
+			_ = json.NewEncoder(w).Encode(c.ListPeerRulesResponse{
+				Rules: []c.PeerRule{{From: mid1, To: mid2, Tools: []string{c.ToolConsoleExec}}},
+			})
+
 		case r.Method == http.MethodPost && r.URL.Path == c.RouteAdminPeerRules:
 			var req c.PeerRule
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Fatal(err)
 			}
-			if req.From != mid1 || req.To != mid2 || len(req.Tools) != 2 {
+			if req.From != mid1 || req.To != mid2 || (len(req.Tools) != 2 && len(req.Tools) != 0) {
 				t.Fatalf("unexpected peer rule: %+v", req)
 			}
 			_ = json.NewEncoder(w).Encode(c.OKResponse{OK: true})
@@ -141,7 +163,10 @@ func TestCLIAllCommands(t *testing.T) {
 		{"user_bind_code", []string{"user", "bind-code", "--user", string(uid)}, "BIND123"},
 		{"machine_register", []string{"--json", "machine", "register", "--name", "rig-1", "--owner", string(uid), "--shared", "--caps", "gpu,win"}, "mch_secret_tok"},
 		{"machine_list", []string{"machine", "list"}, "rig-1"},
+		{"machine_policy", []string{"machine", "policy", "--machine", string(mid1), "--shared=false", "--allowed-projects", string(pid), "--denied-tools", "console_exec"}, "denied=console_exec"},
+		{"machine_peer_rules", []string{"machine", "peer-rules"}, "tools=console_exec"},
 		{"machine_grant_peer", []string{"machine", "grant-peer", "--from", string(mid1), "--to", string(mid2), "--tools", "console_exec,workspace_diff"}, "ok=true"},
+		{"machine_revoke_peer", []string{"machine", "revoke-peer", "--from", string(mid1), "--to", string(mid2)}, "revoked peer"},
 		{"machine_revoke", []string{"machine", "revoke", "--machine", string(mid1)}, "revoked=" + string(mid1)},
 		{"task_submit", []string{"task", "submit", "--user", string(uid), "--project", string(pid), "--prompt", "hi", "--machine", string(mid1), "--caps", "gpu", "--base", string(chg)}, string(tid)},
 		{"task_status_wait", []string{"task", "status", "--task", string(tid), "--wait", "2"}, "state=succeeded"},

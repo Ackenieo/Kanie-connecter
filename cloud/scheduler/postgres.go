@@ -63,6 +63,11 @@ func (s *pgStore) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, erro
 		if err != nil {
 			return c.Task{}, toContractErr(err)
 		}
+		if !m.Revoked {
+			if err := c.CheckMachineProject(m, req.Project); err != nil {
+				return c.Task{}, err
+			}
+		}
 		target = &m
 	}
 

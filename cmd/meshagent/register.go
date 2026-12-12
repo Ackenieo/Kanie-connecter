@@ -28,15 +28,18 @@ type savedIdentity struct {
 }
 
 type registerOpts struct {
-	CloudURL    string
-	RegisterURL string
-	WorkDir     string
-	Name        string
-	Owner       c.UserID
-	Token       string
-	KeyFile     string
-	ExtraCaps   []string
-	HTTPClient  *http.Client
+	CloudURL        string
+	RegisterURL     string
+	WorkDir         string
+	Name            string
+	Owner           c.UserID
+	Shared          *bool
+	Token           string
+	KeyFile         string
+	ExtraCaps       []string
+	AllowedProjects []c.ProjectID
+	DeniedTools     []string
+	HTTPClient      *http.Client
 }
 
 func deriveRegisterURL(cloudURL string) string {
@@ -103,11 +106,17 @@ func resolveMachineIdentity(ctx context.Context, opts registerOpts) (savedIdenti
 		return savedIdentity{}, err
 	}
 
+	shared := opts.Owner == ""
+	if opts.Shared != nil {
+		shared = *opts.Shared
+	}
 	reqBody := c.SelfRegisterMachineRequest{
 		Name:               resolveMachineName(opts.Name),
 		Owner:              opts.Owner,
-		Shared:             true,
+		Shared:             shared,
 		Capabilities:       mergeCapabilities(opts.ExtraCaps),
+		AllowedProjects:    opts.AllowedProjects,
+		DeniedTools:        opts.DeniedTools,
 		ChallengeID:        ch.ChallengeID,
 		ChallengePlaintext: plain,
 	}
@@ -292,4 +301,48 @@ func saveIdentityFile(workDir, identityPath string, id savedIdentity) error {
 	}
 	cleanup = false
 	return nil
+}
+
+func resolveLocalToolPolicy(raw string) (allowed, denied []string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil, nil
+	}
+	if strings.EqualFold(trimmed, "none") {
+		return []string{}, []string{"*"}, nil
+	}
+	for _, part := range strings.Split(trimmed, ",") {
+		t := strings.TrimSpace(part)
+		if t == "" {
+			continue
+		}
+		if !slices.Contains(c.LocalTools, t) {
+			return nil, nil, c.Errorf(c.CodeInvalidArgument, "unknown local tool %q in -allow-tools", t)
+		}
+		if !slices.Contains(allowed, t) {
+			allowed = append(allowed, t)
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, nil, c.Errorf(c.CodeInvalidArgument, "-allow-tools cannot be empty")
+	}
+	for _, tool := range c.LocalTools {
+		if !slices.Contains(allowed, tool) {
+			denied = append(denied, tool)
+		}
+	}
+	return allowed, denied, nil
+}
+
+func toProjectIDs(raw []string) []c.ProjectID {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]c.ProjectID, 0, len(raw))
+	for _, s := range raw {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, c.ProjectID(t))
+		}
+	}
+	return out
 }

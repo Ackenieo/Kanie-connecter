@@ -131,6 +131,19 @@ func (cl *Client) ListMachines(ctx context.Context) (c.ListMachinesResponse, err
 	return out, err
 }
 
+func (cl *Client) UpdateMachinePolicy(ctx context.Context, machineID c.MachineID, req c.UpdateMachinePolicyRequest) (c.Machine, error) {
+	var out c.Machine
+	path := fmt.Sprintf("/v1/admin/machines/%s/policy", url.PathEscape(string(machineID)))
+	err := cl.doJSON(ctx, http.MethodPost, path, req, &out)
+	return out, err
+}
+
+func (cl *Client) ListPeerRules(ctx context.Context) (c.ListPeerRulesResponse, error) {
+	var out c.ListPeerRulesResponse
+	err := cl.doJSON(ctx, http.MethodGet, c.RouteAdminPeerRules, nil, &out)
+	return out, err
+}
+
 func (cl *Client) GrantPeer(ctx context.Context, rule c.PeerRule) (c.OKResponse, error) {
 	var out c.OKResponse
 	err := cl.doJSON(ctx, http.MethodPost, c.RouteAdminPeerRules, rule, &out)

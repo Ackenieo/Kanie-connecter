@@ -11,6 +11,8 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,6 +41,13 @@ type Config struct {
 	ReconnectMax      time.Duration
 	HeartbeatInterval time.Duration
 	MCPBinaryPath     string
+
+	// Local permission & isolation controls.
+	// AllowedTools limits local tools exposed and executable (nil = all contracts.LocalTools).
+	AllowedTools     []string
+	DenyRemoteCalls  bool
+	RestrictCwd      bool
+	AllowedWorkRoots []string
 }
 
 // Daemon owns the control loop and local MCP server for one machine.
@@ -106,6 +115,7 @@ func (at *activeTask) getSession() provider.Session {
 
 type subAgent struct {
 	mu       sync.Mutex
+	taskID   c.TaskID
 	info     c.AgentSession
 	session  provider.Session
 	wsHandle c.WorkspaceHandle
@@ -177,8 +187,45 @@ func resolveProvider(name, bin string) provider.Provider {
 	}
 }
 
-// ToolSpecs returns the normative MCP tool surface exposed to the local
-// authority agent.
+// ToolSpecs returns the MCP tool surface exposed by this daemon (filtered by AllowedTools).
 func (d *Daemon) ToolSpecs() []c.ToolSpec {
-	return c.ToolSpecs
+	if d.cfg.AllowedTools == nil {
+		return c.ToolSpecs
+	}
+	out := make([]c.ToolSpec, 0, len(c.ToolSpecs))
+	for _, spec := range c.ToolSpecs {
+		if slices.Contains(c.LocalTools, spec.Name) && !d.isLocalToolAllowed(spec.Name) {
+			continue
+		}
+		out = append(out, spec)
+	}
+	return out
+}
+
+func (d *Daemon) exposedLocalTools() []string {
+	if d.cfg.AllowedTools == nil {
+		return slices.Clone(c.LocalTools)
+	}
+	out := make([]string, 0, len(c.LocalTools))
+	for _, t := range c.LocalTools {
+		if d.isLocalToolAllowed(t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (d *Daemon) isLocalToolAllowed(tool string) bool {
+	if !slices.Contains(c.LocalTools, tool) {
+		return false
+	}
+	if d.cfg.AllowedTools == nil {
+		return true
+	}
+	for _, allowed := range d.cfg.AllowedTools {
+		if strings.TrimSpace(allowed) == tool {
+			return true
+		}
+	}
+	return false
 }

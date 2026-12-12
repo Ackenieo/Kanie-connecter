@@ -46,12 +46,33 @@ func main() {
 	keyFile := flag.String("key", os.Getenv("MESH_KEY_FILE"), "server startup private key file (auto-saved to <workdir>/mesh.key)")
 	name := flag.String("name", "", "machine name (defaults to hostname)")
 	owner := flag.String("owner", "", "optional owner user id")
+	shared := flag.Bool("shared", false, "allow all team members to dispatch (defaults to true when -owner is empty, false when -owner is set)")
 	workDir := flag.String("workdir", "./data/agent", "local workspaces directory")
 	prov := flag.String("provider", "claude", "authority agent CLI provider (agy|claude|codex|opencode|gemini|script)")
 	clis := flag.String("clis", "", "comma-separated available CLIs to register (defaults to auto-detecting PATH + -provider)")
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
+	allowTools := flag.String("allow-tools", "", "comma-separated local tools to allow (defaults to all; 'none' disables all local tools)")
+	allowProjects := flag.String("allow-projects", "", "comma-separated project IDs this machine is restricted to")
+	denyRemoteCalls := flag.Bool("deny-remote-calls", false, "deny incoming remote mesh_machine_call invocations locally")
+	restrictCwd := flag.Bool("restrict-cwd", true, "restrict console_exec working directory to active task workspace or -allow-dirs")
+	allowDirs := flag.String("allow-dirs", "", "comma-separated extra directories allowed when -restrict-cwd is enabled")
 	flag.Parse()
+
+	var sharedPtr *bool
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "shared" {
+			v := *shared
+			sharedPtr = &v
+		}
+	})
+
+	allowedTools, deniedTools, err := resolveLocalToolPolicy(*allowTools)
+	if err != nil {
+		log.Fatal(err)
+	}
+	allowedProjects := toProjectIDs(splitCaps(*allowProjects))
+	allowedWorkRoots := splitCaps(*allowDirs)
 
 	derivedVCS := *vcsURL
 	if derivedVCS == "" && !*inMemory {
@@ -65,14 +86,17 @@ func main() {
 	extraCaps := splitCaps(*caps)
 	regCaps := appendCLICaps(extraCaps, *prov, availCLIs)
 	id, err := resolveMachineIdentity(ctx, registerOpts{
-		CloudURL:    *cloudURL,
-		RegisterURL: *registerURL,
-		WorkDir:     *workDir,
-		Name:        *name,
-		Owner:       c.UserID(strings.TrimSpace(*owner)),
-		Token:       *token,
-		KeyFile:     *keyFile,
-		ExtraCaps:   regCaps,
+		CloudURL:        *cloudURL,
+		RegisterURL:     *registerURL,
+		WorkDir:         *workDir,
+		Name:            *name,
+		Owner:           c.UserID(strings.TrimSpace(*owner)),
+		Shared:          sharedPtr,
+		Token:           *token,
+		KeyFile:         *keyFile,
+		ExtraCaps:       regCaps,
+		AllowedProjects: allowedProjects,
+		DeniedTools:     deniedTools,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -95,15 +119,19 @@ func main() {
 	}
 
 	d := daemon.New(daemon.Config{
-		CloudURL:      *cloudURL,
-		Token:         id.Token,
-		KeyFile:       *keyFile,
-		MachineID:     id.MachineID,
-		WorkDir:       *workDir,
-		Provider:      *prov,
-		AvailableCLIs: availCLIs,
-		MaxTasks:      *maxTasks,
-		ExtraCaps:     extraCaps,
+		CloudURL:         *cloudURL,
+		Token:            id.Token,
+		KeyFile:          *keyFile,
+		MachineID:        id.MachineID,
+		WorkDir:          *workDir,
+		Provider:         *prov,
+		AvailableCLIs:    availCLIs,
+		MaxTasks:         *maxTasks,
+		ExtraCaps:        extraCaps,
+		AllowedTools:     allowedTools,
+		DenyRemoteCalls:  *denyRemoteCalls,
+		RestrictCwd:      *restrictCwd,
+		AllowedWorkRoots: allowedWorkRoots,
 	}, ws)
 
 	log.Printf("meshagent starting (machine_id=%s, name=%s, cloud=%s, vcs=%s, inmemory=%v, provider=%s, clis=%v, tools=%d)",
