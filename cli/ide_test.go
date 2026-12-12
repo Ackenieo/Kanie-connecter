@@ -127,7 +127,8 @@ func TestIDEInstallStatusUninstallAgyAndCodex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Install global agyide + gptide
+	// 1. Install global agyide + gptide using default --mode local (no tokens embedded).
+	workDir := filepath.Join(home, "agent-work")
 	var buf bytes.Buffer
 	err := Run([]string{
 		"--server", "http://10.0.0.1:8080",
@@ -136,36 +137,38 @@ func TestIDEInstallStatusUninstallAgyAndCodex(t *testing.T) {
 		"ide", "install",
 		"--target", "agyide,gptide",
 		"--home", home,
-		"--bin", `/usr/local/bin/meshctl`,
-		"--default-user", "usr_01test0000000000000000000000",
+		"--workdir", workDir,
+		"--agent-bin", `/usr/local/bin/meshagent`,
 	}, &buf)
 	if err != nil {
 		t.Fatalf("ide install global: %v", err)
 	}
 
-	// Verify Antigravity config preserved existing server and did NOT embed token without --embed-token.
+	// Verify Antigravity config uses meshagent mcp-stdio -local and embeds zero tokens.
 	agRaw, err := os.ReadFile(filepath.Join(agGlobalDir, "mcp_config.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(agRaw), `"existing"`) || !strings.Contains(string(agRaw), `"mesh"`) {
+	if !strings.Contains(string(agRaw), `"existing"`) || !strings.Contains(string(agRaw), `"mesh"`) ||
+		!strings.Contains(string(agRaw), "mcp-stdio") || !strings.Contains(string(agRaw), "-local") {
 		t.Fatalf("unexpected agyide mcp_config.json:\n%s", agRaw)
 	}
-	if strings.Contains(string(agRaw), "adm_secret_do_not_leak") {
-		t.Fatal("token must not be embedded unless --embed-token is explicitly passed")
+	if strings.Contains(string(agRaw), "adm_secret_do_not_leak") || strings.Contains(string(agRaw), "MESH_ADMIN_TOKEN") {
+		t.Fatal("admin token must never be embedded into IDE config")
 	}
 	// Verify legacy ~/.gemini/antigravity/mcp_config.json also updated.
 	if !hasJSONMCPEntry(filepath.Join(agLegacyDir, "mcp_config.json"), "mcpServers", "mesh") {
 		t.Fatal("expected ~/.gemini/antigravity/mcp_config.json to contain mesh entry")
 	}
 
-	// Verify Codex config.toml preserved model & [mcp_servers.keep] and added [mcp_servers.mesh].
+	// Verify Codex config.toml preserved model & [mcp_servers.keep] and added [mcp_servers.mesh] pointing to meshagent.
 	codexRaw, err := os.ReadFile(filepath.Join(codexDir, "config.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	codexText := string(codexRaw)
-	if !strings.Contains(codexText, `model = "gpt-5-codex"`) || !strings.Contains(codexText, `[mcp_servers.keep]`) || !strings.Contains(codexText, `[mcp_servers.mesh]`) {
+	if !strings.Contains(codexText, `model = "gpt-5-codex"`) || !strings.Contains(codexText, `[mcp_servers.keep]`) ||
+		!strings.Contains(codexText, `[mcp_servers.mesh]`) || !strings.Contains(codexText, `meshagent`) || !strings.Contains(codexText, `-local`) {
 		t.Fatalf("unexpected codex config.toml:\n%s", codexText)
 	}
 
@@ -179,18 +182,26 @@ func TestIDEInstallStatusUninstallAgyAndCodex(t *testing.T) {
 		}
 	}
 
-	// Re-installing gptide must be idempotent (single [mcp_servers.mesh] block).
+	// Re-installing gptide in --mode remote --embed-token must reject admin tokens...
+	err = Run([]string{"--server", "http://10.0.0.1:8080", "--token", "adm_secret_do_not_leak", "ide", "install", "--mode", "remote", "--embed-token", "--target", "gptide", "--home", home, "--bin", "/usr/local/bin/meshctl"}, &buf)
+	if !c.IsCode(err, c.CodeInvalidArgument) {
+		t.Fatalf("expected CodeInvalidArgument when trying to embed admin token, got %v", err)
+	}
+
+	// ...and accept user token (ut_...) in global scope, writing MESH_USER_TOKEN idempotently.
 	buf.Reset()
-	if err := Run([]string{"--server", "http://10.0.0.1:8080", "ide", "install", "--target", "gptide", "--home", home, "--bin", "/usr/local/bin/meshctl"}, &buf); err != nil {
-		t.Fatalf("idempotent reinstall: %v", err)
+	if err := Run([]string{"--server", "http://10.0.0.1:8080", "ide", "install", "--mode", "remote", "--embed-token", "--user-token", "ut_user_abc", "--target", "gptide", "--home", home, "--bin", "/usr/local/bin/meshctl"}, &buf); err != nil {
+		t.Fatalf("remote ide install with user token: %v", err)
 	}
 	codexRaw2, _ := os.ReadFile(filepath.Join(codexDir, "config.toml"))
-	if strings.Count(string(codexRaw2), "[mcp_servers.mesh]") != 1 {
-		t.Fatalf("expected exactly one [mcp_servers.mesh] block, got:\n%s", codexRaw2)
+	if strings.Count(string(codexRaw2), "[mcp_servers.mesh]") != 1 ||
+		!strings.Contains(string(codexRaw2), "MESH_USER_TOKEN") ||
+		strings.Contains(string(codexRaw2), "MESH_ADMIN_TOKEN") {
+		t.Fatalf("unexpected codex remote config:\n%s", codexRaw2)
 	}
 
 	// 2. Project scope must forbid --embed-token.
-	err = Run([]string{"--server", "http://10.0.0.1:8080", "--token", "secret", "ide", "install", "--target", "agyide", "--scope", "project", "--dir", proj, "--embed-token"}, &buf)
+	err = Run([]string{"--server", "http://10.0.0.1:8080", "--token", "ut_user_abc", "ide", "install", "--mode", "remote", "--target", "agyide", "--scope", "project", "--dir", proj, "--embed-token"}, &buf)
 	if !c.IsCode(err, c.CodeInvalidArgument) {
 		t.Fatalf("expected CodeInvalidArgument for --scope project --embed-token, got %v", err)
 	}

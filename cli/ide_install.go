@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -20,16 +22,20 @@ const (
 
 type ideInstallConfig struct {
 	Targets     []string
+	Mode        string // "local" | "remote"
 	Scope       string // "global" | "project"
 	ProjectDir  string
 	HomeDir     string
+	WorkDir     string
 	ServerName  string
 	ServerURL   string
 	DefaultUser string
 	Token       string
+	UserToken   string
 	EmbedToken  bool
 	InstallSk   bool
 	MeshCtlBin  string
+	AgentBin    string
 }
 
 type ideActionResult struct {
@@ -64,8 +70,16 @@ func runIDEInstall(opts *globalOpts, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Scope == "project" && cfg.EmbedToken {
+	if cfg.Mode == "local" && cfg.EmbedToken {
+		return c.Errorf(c.CodeInvalidArgument, "--embed-token is not needed in --mode local (auth uses loopback local.secret)")
+	}
+	if cfg.Mode == "remote" && cfg.Scope == "project" && cfg.EmbedToken {
 		return c.Errorf(c.CodeInvalidArgument, "--embed-token is forbidden for --scope project to prevent committing secrets")
+	}
+	if cfg.Mode == "remote" && cfg.EmbedToken {
+		if _, err := resolveEmbeddableUserToken(cfg); err != nil {
+			return err
+		}
 	}
 	results, err := applyIDEInstall(cfg)
 	if err != nil {
@@ -99,16 +113,20 @@ func parseIDEFlags(name string, opts *globalOpts, args []string, withInstallFlag
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	targetRaw := fs.String("target", "agyide,gptide", "comma-separated targets (agyide|gptide|cursor|vscode|all)")
+	mode := fs.String("mode", "local", "IDE connection mode (local=local meshagent session | remote=user-token meshctl)")
 	scope := fs.String("scope", "global", "config scope (global|project)")
 	projectDir := fs.String("dir", ".", "project directory (for --scope project)")
 	homeDir := fs.String("home", "", "override home directory (for testing)")
+	workDir := fs.String("workdir", envOr("MESH_WORKDIR", "./data/agent"), "local meshagent workdir (for --mode local)")
 	serverName := fs.String("name", defaultIDEServerName, "MCP server entry name")
-	defaultUser := fs.String("default-user", envOr("MESH_DEFAULT_USER", ""), "default user id for IDE task dispatch")
+	defaultUser := fs.String("default-user", envOr("MESH_DEFAULT_USER", ""), "default user id for remote IDE task dispatch")
 	binPath := fs.String("bin", "", "path to meshctl binary (defaults to current executable)")
+	agentBin := fs.String("agent-bin", "", "path to meshagent binary (for --mode local)")
+	userToken := fs.String("user-token", os.Getenv("MESH_USER_TOKEN"), "user API token (ut_..., for --mode remote --embed-token)")
 	embedToken := false
 	noSkill := false
 	if withInstallFlags {
-		fs.BoolVar(&embedToken, "embed-token", false, "embed MESH_ADMIN_TOKEN into user-private global IDE config (chmod 600, disallowed for project scope)")
+		fs.BoolVar(&embedToken, "embed-token", false, "embed MESH_USER_TOKEN (ut_...) into user-private global IDE config in --mode remote")
 		fs.BoolVar(&noSkill, "no-skill", false, "skip installing the companion machine-mesh SKILL.md")
 	}
 	if err := fs.Parse(args); err != nil {
@@ -118,6 +136,10 @@ func parseIDEFlags(name string, opts *globalOpts, args []string, withInstallFlag
 	targets, err := normalizeIDETargets(*targetRaw)
 	if err != nil {
 		return ideInstallConfig{}, err
+	}
+	m := strings.ToLower(strings.TrimSpace(*mode))
+	if m != "local" && m != "remote" {
+		return ideInstallConfig{}, c.Errorf(c.CodeInvalidArgument, "invalid mode %q (expected local|remote)", *mode)
 	}
 	sc := strings.ToLower(strings.TrimSpace(*scope))
 	if sc != "global" && sc != "project" {
@@ -136,6 +158,12 @@ func parseIDEFlags(name string, opts *globalOpts, args []string, withInstallFlag
 			pdir = abs
 		}
 	}
+	wd := strings.TrimSpace(*workDir)
+	if m == "local" && wd != "" {
+		if abs, aErr := filepath.Abs(wd); aErr == nil {
+			wd = abs
+		}
+	}
 	exe := strings.TrimSpace(*binPath)
 	if exe == "" {
 		exe, _ = os.Executable()
@@ -150,16 +178,20 @@ func parseIDEFlags(name string, opts *globalOpts, args []string, withInstallFlag
 
 	return ideInstallConfig{
 		Targets:     targets,
+		Mode:        m,
 		Scope:       sc,
 		ProjectDir:  pdir,
 		HomeDir:     home,
+		WorkDir:     wd,
 		ServerName:  sname,
 		ServerURL:   opts.server,
 		DefaultUser: strings.TrimSpace(*defaultUser),
 		Token:       strings.TrimSpace(opts.token),
+		UserToken:   strings.TrimSpace(*userToken),
 		EmbedToken:  embedToken,
 		InstallSk:   !noSkill,
 		MeshCtlBin:  exe,
+		AgentBin:    resolveAgentBin(strings.TrimSpace(*agentBin), exe),
 	}, nil
 }
 
@@ -203,8 +235,7 @@ func normalizeIDETargets(raw string) ([]string, error) {
 }
 
 func applyIDEInstall(cfg ideInstallConfig) ([]ideActionResult, error) {
-	mcpArgs := buildIDEMCPArgs(cfg)
-	mcpEnv := buildIDEMCPEnv(cfg)
+	mcpBin, mcpArgs, mcpEnv, tokenStored := buildIDEMCPCommand(cfg)
 	var results []ideActionResult
 
 	for _, target := range cfg.Targets {
@@ -215,17 +246,20 @@ func applyIDEInstall(cfg ideInstallConfig) ([]ideActionResult, error) {
 			var err error
 			switch target {
 			case "gptide":
-				err = upsertCodexTOML(p, cfg.ServerName, cfg.MeshCtlBin, mcpArgs, mcpEnv)
+				err = upsertCodexTOML(p, cfg.ServerName, mcpBin, mcpArgs, mcpEnv)
 			case "vscode":
-				err = upsertJSONMCP(p, "servers", cfg.ServerName, map[string]any{
+				entry := map[string]any{
 					"type":    "stdio",
-					"command": cfg.MeshCtlBin,
+					"command": mcpBin,
 					"args":    mcpArgs,
-					"env":     mcpEnv,
-				})
+				}
+				if len(mcpEnv) > 0 {
+					entry["env"] = mcpEnv
+				}
+				err = upsertJSONMCP(p, "servers", cfg.ServerName, entry)
 			default: // agyide, cursor
 				entry := map[string]any{
-					"command": cfg.MeshCtlBin,
+					"command": mcpBin,
 					"args":    mcpArgs,
 				}
 				if len(mcpEnv) > 0 {
@@ -255,7 +289,7 @@ func applyIDEInstall(cfg ideInstallConfig) ([]ideActionResult, error) {
 			SkillPaths:  installedSkills,
 			Configured:  true,
 			SkillReady:  len(installedSkills) > 0,
-			TokenStored: cfg.EmbedToken && cfg.Token != "",
+			TokenStored: tokenStored,
 		})
 	}
 	return results, nil
@@ -381,25 +415,62 @@ func resolveIDESkillPaths(target string, cfg ideInstallConfig) []string {
 	}
 }
 
+func buildIDEMCPCommand(cfg ideInstallConfig) (bin string, args []string, env map[string]string, tokenStored bool) {
+	if cfg.Mode != "remote" {
+		return cfg.AgentBin, []string{"mcp-stdio", "-local", "-workdir", cfg.WorkDir}, nil, false
+	}
+	env = map[string]string{
+		"MESH_SERVER": cfg.ServerURL,
+	}
+	if cfg.DefaultUser != "" {
+		env["MESH_DEFAULT_USER"] = cfg.DefaultUser
+	}
+	if cfg.Scope == "global" && cfg.EmbedToken {
+		if tok, err := resolveEmbeddableUserToken(cfg); err == nil && tok != "" {
+			env["MESH_USER_TOKEN"] = tok
+			tokenStored = true
+		}
+	}
+	return cfg.MeshCtlBin, buildIDEMCPArgs(cfg), env, tokenStored
+}
+
+func resolveEmbeddableUserToken(cfg ideInstallConfig) (string, error) {
+	tok := strings.TrimSpace(cfg.UserToken)
+	if tok == "" {
+		tok = strings.TrimSpace(cfg.Token)
+	}
+	if !strings.HasPrefix(tok, "ut_") {
+		return "", c.Errorf(c.CodeInvalidArgument, "refusing to embed admin token into IDE config; use --mode local or a user token (ut_...)")
+	}
+	return tok, nil
+}
+
+func resolveAgentBin(explicit, meshctlBin string) string {
+	if explicit != "" {
+		return explicit
+	}
+	name := "meshagent"
+	if runtime.GOOS == "windows" {
+		name = "meshagent.exe"
+	}
+	if dir := filepath.Dir(meshctlBin); dir != "" && dir != "." {
+		cand := filepath.Join(dir, name)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	return name
+}
+
 func buildIDEMCPArgs(cfg ideInstallConfig) []string {
 	args := []string{"--server", cfg.ServerURL, "mcp-serve"}
 	if cfg.DefaultUser != "" {
 		args = append(args, "--default-user", cfg.DefaultUser)
 	}
 	return args
-}
-
-func buildIDEMCPEnv(cfg ideInstallConfig) map[string]string {
-	env := map[string]string{
-		"MESH_SERVER": cfg.ServerURL,
-	}
-	if cfg.DefaultUser != "" {
-		env["MESH_DEFAULT_USER"] = cfg.DefaultUser
-	}
-	if cfg.Scope == "global" && cfg.EmbedToken && cfg.Token != "" {
-		env["MESH_ADMIN_TOKEN"] = cfg.Token
-	}
-	return env
 }
 
 func sanitizeIDEKey(s string) string {
