@@ -65,8 +65,12 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 			return nil, c.Errorf(c.CodeInvalidArgument, "console_exec args: %v", err)
 		}
 		cwd := args.Cwd
-		if cwd == "" && at != nil {
-			cwd = at.wsHandle.Root
+		if cwd == "" {
+			if at != nil {
+				cwd = at.wsHandle.Root
+			} else if d.cfg.WorkDir != "" {
+				cwd = d.cfg.WorkDir
+			}
 		}
 		runCtx := ctx
 		var cancel context.CancelFunc
@@ -222,12 +226,16 @@ func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, rawArgs js
 
 	req := c.CallRequest{
 		Call:      callID,
-		Task:      at.task.ID,
-		Epoch:     at.epoch,
+		Origin:    c.OriginLocal,
 		Target:    args.Machine,
 		Tool:      args.Tool,
 		Arguments: args.Arguments,
 		Deadline:  d.clock.Now().Add(timeout),
+	}
+	if at != nil {
+		req.Origin = c.OriginTask
+		req.Task = at.task.ID
+		req.Epoch = at.epoch
 	}
 	if err := d.sendEnvelope(ctx, c.MsgCallRequest, req); err != nil {
 		return nil, err
@@ -253,12 +261,19 @@ func (d *Daemon) execMeshTool(ctx context.Context, at *activeTask, tool string, 
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
 	}
-	env, err := c.NewEnvelope(c.MsgMeshRequest, c.MeshRequest{
-		Task:      at.task.ID,
-		Epoch:     at.epoch,
+	req := c.MeshRequest{
+		Origin:    c.OriginLocal,
 		Tool:      tool,
 		Arguments: rawArgs,
-	})
+	}
+	if at != nil {
+		req.Origin = c.OriginTask
+		req.Task = at.task.ID
+		req.Epoch = at.epoch
+	} else if !slices.Contains(c.LocalMeshTools, tool) {
+		return nil, c.Errorf(c.CodeInvalidArgument, "%s requires a task context", tool)
+	}
+	env, err := c.NewEnvelope(c.MsgMeshRequest, req)
 	if err != nil {
 		return nil, err
 	}

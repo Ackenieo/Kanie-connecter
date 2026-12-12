@@ -59,6 +59,7 @@ type Daemon struct {
 	cachedProjs    map[c.ProjectID]bool
 	conn           *wsSession
 	mcpBaseURL     string
+	localSecret    string
 	killed         bool
 
 	wg sync.WaitGroup
