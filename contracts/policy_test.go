@@ -96,6 +96,16 @@ func TestPolicy(t *testing.T) {
 		if !IsCode(AuthorizeCall(c), CodeNotFound) {
 			t.Error("unknown tool not rejected")
 		}
+		// Same owner: one person's fleet needs no peer rule.
+		ma2 := Machine{ID: NewMachineID(), Owner: alice.ID, Tools: LocalTools}
+		same := CallContext{OnBehalfOf: alice, Caller: ma, Target: ma2, Tool: ToolConsoleExec}
+		if err := AuthorizeCall(same); err != nil {
+			t.Errorf("same-owner call denied: %v", err)
+		}
+		same.OnBehalfOf = bob // still needs the human to be allowed on target
+		if !IsCode(AuthorizeCall(same), CodeDenied) {
+			t.Error("same-owner reachability bypassed user permission")
+		}
 	})
 
 	t.Run("confirm", func(t *testing.T) {

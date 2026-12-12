@@ -124,8 +124,28 @@ type TaskResultMsg struct {
 	Result TaskResult `json:"result"`
 }
 
+// CallOrigin identifies who is calling through a machine's control channel.
+// OriginTask (or empty, for old frames) = an agent running a leased task; the
+// task's CreatedBy is OnBehalfOf. OriginLocal = an interactive session on the
+// machine itself (local agent/IDE); the machine owner is OnBehalfOf and
+// Task/Epoch must be empty (docs/rfc/0001-local-session.md).
+type CallOrigin string
+
+const (
+	OriginTask  CallOrigin = "task"
+	OriginLocal CallOrigin = "local"
+)
+
+// IsLocal reports whether o is OriginLocal.
+func (o CallOrigin) IsLocal() bool { return o == OriginLocal }
+
+// LocalMeshTools are the mesh_* tools usable from OriginLocal. The rest need
+// a task (milestone, promote and memory scoping are task-bound).
+var LocalMeshTools = []string{ToolMachineList, ToolMachineCall, ToolDelegate, ToolTaskStatus}
+
 type CallRequest struct {
 	Call      ToolCallID      `json:"call"`
+	Origin    CallOrigin      `json:"origin,omitempty"`
 	Task      TaskID          `json:"task"` // calling task; carries OnBehalfOf
 	Epoch     int64           `json:"epoch"`
 	Target    MachineID       `json:"target"`
@@ -141,6 +161,7 @@ type CallReply struct {
 }
 
 type MeshRequest struct {
+	Origin    CallOrigin      `json:"origin,omitempty"`
 	Task      TaskID          `json:"task"`
 	Epoch     int64           `json:"epoch"`
 	Tool      string          `json:"tool"` // one of the mesh_* tools except machine_call
@@ -199,6 +220,7 @@ type CallInvoke struct {
 	Call       ToolCallID      `json:"call"`
 	Caller     MachineID       `json:"caller"`
 	OnBehalfOf UserID          `json:"on_behalf_of"`
+	Origin     CallOrigin      `json:"origin,omitempty"`
 	Task       TaskID          `json:"task"`
 	Tool       string          `json:"tool"`
 	Arguments  json.RawMessage `json:"arguments"`
