@@ -32,22 +32,11 @@ func (r *Router) CallWithHop(ctx context.Context, callerID c.MachineID, req c.Ca
 		return nil, c.Errorf(c.CodeInternal, "broker dependencies not configured")
 	}
 
-	task, err := r.deps.Tasks.Get(callCtx, req.Task)
+	cc, err := r.resolveCaller(callCtx, callerID, req.Origin, req.Task, req.Epoch, hop == 0)
 	if err != nil {
-		return nil, toContractError(err)
+		return nil, err
 	}
-	if hop == 0 && !r.holdsValidLease(task, callerID, req.Epoch) {
-		return nil, c.Errorf(c.CodeLeaseLost, "caller %s epoch %d does not hold task %s", callerID, req.Epoch, req.Task)
-	}
-
-	user, err := r.deps.Dir.User(callCtx, task.CreatedBy)
-	if err != nil {
-		return nil, toContractError(err)
-	}
-	caller, err := r.deps.Dir.Machine(callCtx, callerID)
-	if err != nil {
-		return nil, toContractError(err)
-	}
+	user, caller := cc.user, cc.caller
 	target, err := r.deps.Dir.Machine(callCtx, req.Target)
 	if err != nil {
 		return nil, toContractError(err)
@@ -95,6 +84,7 @@ func (r *Router) CallWithHop(ctx context.Context, callerID c.MachineID, req c.Ca
 		Call:       req.Call,
 		Caller:     callerID,
 		OnBehalfOf: user.ID,
+		Origin:     req.Origin,
 		Task:       req.Task,
 		Tool:       req.Tool,
 		Arguments:  req.Arguments,

@@ -319,10 +319,13 @@ func TestBrokerCallSuccessAuthAndOutcomeUnknown(t *testing.T) {
 	claimed, _ := env.tasks.Claim(ctx, mA.ID, task.ID)
 	_ = env.tasks.Start(ctx, mA.ID, task.ID, claimed.Lease.Epoch)
 
-	// 1. Disallowed tool -> CodeDenied + AuditAuthDenied.
+	// 1. Cross-owner tool without peer rule -> CodeDenied + AuditAuthDenied.
+	// (Same-owner machines are mutually reachable, docs/rfc/0001.)
+	bob, _ := env.dir.CreateUser(ctx, "bob", c.RoleMember)
+	mC, _, _ := env.dir.RegisterMachine(ctx, "mC", bob.ID)
 	_, err := env.router.Call(ctx, mA.ID, c.CallRequest{
 		Call: c.NewToolCallID(), Task: task.ID, Epoch: claimed.Lease.Epoch,
-		Target: mB.ID, Tool: c.ToolConsoleExec,
+		Target: mC.ID, Tool: c.ToolConsoleExec,
 	})
 	if !c.IsCode(err, c.CodeDenied) {
 		t.Fatalf("expected CodeDenied for disallowed tool, got %v", err)
@@ -466,7 +469,7 @@ func TestMeshToolsAndConfirmRequest(t *testing.T) {
 	listResp := callMesh(t, c1, parent.ID, epoch, c.ToolMachineList, c.MachineListArgs{Capability: "gpu", OnlineOnly: true})
 	var infos []c.MachineInfo
 	_ = json.Unmarshal([]byte(listResp.Result.Content[0].Text), &infos)
-	if len(infos) != 1 || infos[0].ID != m2.ID || !slices.Equal(infos[0].Tools, []string{c.ToolWorkspaceDiff}) {
+	if len(infos) != 1 || infos[0].ID != m2.ID || !slices.Contains(infos[0].Tools, c.ToolWorkspaceDiff) {
 		t.Fatalf("unexpected machine list: %+v", infos)
 	}
 
