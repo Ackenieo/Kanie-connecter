@@ -13,9 +13,16 @@ const (
 	RouteAdminUsers             = "/v1/admin/users"
 	RouteAdminUserBindCode      = "/v1/admin/users/{id}/bind-code"
 	RouteAdminUserBootKey       = "/v1/admin/users/{id}/boot-key"
+	RouteAdminUserTokens        = "/v1/admin/users/{id}/tokens"
+	RouteAdminUserTokenRevoke   = "/v1/admin/user-tokens/{id}/revoke"
 	RouteAdminMachines          = "/v1/admin/machines"
 	RouteAdminMachineRev        = "/v1/admin/machines/{id}/revoke"
 	RouteAdminPeerRules         = "/v1/admin/peer-rules"
+	RouteUserMe                 = "/v1/user/me"
+	RouteUserMachines           = "/v1/user/machines"
+	RouteUserTasks              = "/v1/user/tasks"
+	RouteUserTaskByID           = "/v1/user/tasks/{id}"
+	RouteUserTaskCancel         = "/v1/user/tasks/{id}/cancel"
 	RouteTasks                  = "/v1/tasks"
 	RouteTaskByID               = "/v1/tasks/{id}"
 	RouteTaskCancel             = "/v1/tasks/{id}/cancel"
@@ -27,6 +34,22 @@ const (
 type CreateUserRequest struct {
 	Name string `json:"name"`
 	Role Role   `json:"role"`
+}
+
+// CreateUserTokenRequest issues a user-scoped bearer token (ut_...).
+type CreateUserTokenRequest struct {
+	Name string `json:"name"`
+}
+
+// CreateUserTokenResponse returns the created token metadata and one-time raw secret.
+type CreateUserTokenResponse struct {
+	Token    UserTokenInfo `json:"token"`
+	RawToken string        `json:"raw_token"`
+}
+
+// ListUserTokensResponse lists user-scoped API tokens.
+type ListUserTokensResponse struct {
+	Tokens []UserTokenInfo `json:"tokens"`
 }
 
 // BindCodeResponse returns a single-use IM binding code.

@@ -51,10 +51,19 @@ func (a *apiServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+c.RouteAdminUsers, a.requireAdmin(a.handleCreateUser))
 	mux.HandleFunc("POST "+c.RouteAdminUserBindCode, a.requireAdmin(a.handleCreateBindCode))
 	mux.HandleFunc("POST "+c.RouteAdminUserBootKey, a.requireAdmin(a.handleSetUserBootKeyPolicy))
+	mux.HandleFunc("POST "+c.RouteAdminUserTokens, a.requireAdmin(a.handleCreateUserToken))
+	mux.HandleFunc("GET "+c.RouteAdminUserTokens, a.requireAdmin(a.handleListUserTokens))
+	mux.HandleFunc("POST "+c.RouteAdminUserTokenRevoke, a.requireAdmin(a.handleRevokeUserToken))
 	mux.HandleFunc("POST "+c.RouteAdminMachines, a.requireAdmin(a.handleRegisterMachine))
 	mux.HandleFunc("GET "+c.RouteAdminMachines, a.requireAdmin(a.handleListMachines))
 	mux.HandleFunc("POST "+c.RouteAdminPeerRules, a.requireAdmin(a.handleSetPeerRule))
 	mux.HandleFunc("POST "+c.RouteAdminMachineRev, a.requireAdmin(a.handleRevokeMachine))
+
+	mux.HandleFunc("GET "+c.RouteUserMe, a.requireUser(a.handleUserMe))
+	mux.HandleFunc("GET "+c.RouteUserMachines, a.requireUser(a.handleUserMachines))
+	mux.HandleFunc("POST "+c.RouteUserTasks, a.requireUser(a.handleUserSubmitTask))
+	mux.HandleFunc("GET "+c.RouteUserTaskByID, a.requireUser(a.handleUserTaskStatus))
+	mux.HandleFunc("POST "+c.RouteUserTaskCancel, a.requireUser(a.handleUserCancelTask))
 
 	mux.HandleFunc("POST "+c.RouteTasks, a.requireAdmin(a.handleSubmitTask))
 	mux.HandleFunc("GET "+c.RouteTaskByID, a.requireAdmin(a.handleTaskStatus))
@@ -348,6 +357,16 @@ func (a *apiServer) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 
 func (a *apiServer) handleTaskStatus(w http.ResponseWriter, r *http.Request) {
 	tid := c.TaskID(r.PathValue("id"))
+	task, err := a.tasks.Get(r.Context(), tid)
+	if err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	a.writeTaskStatus(w, r, task)
+}
+
+func (a *apiServer) writeTaskStatus(w http.ResponseWriter, r *http.Request, task c.Task) {
+	tid := task.ID
 	q := r.URL.Query()
 	cursor, _ := strconv.Atoi(q.Get("cursor"))
 	if cursor < 0 {
@@ -361,11 +380,6 @@ func (a *apiServer) handleTaskStatus(w http.ResponseWriter, r *http.Request) {
 		waitS = 300
 	}
 
-	task, err := a.tasks.Get(r.Context(), tid)
-	if err != nil {
-		writeContractErr(w, err)
-		return
-	}
 	if waitS > 0 && !task.State.Terminal() {
 		deadline := time.Now().Add(time.Duration(waitS) * time.Second)
 		ticker := time.NewTicker(25 * time.Millisecond)

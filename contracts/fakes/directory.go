@@ -3,12 +3,18 @@ package fakes
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"sync"
 	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
 )
+
+type fakeUserToken struct {
+	info c.UserTokenInfo
+	hash [32]byte
+}
 
 // Directory is an in-memory contracts.Directory + contracts.DirectoryAdmin.
 type Directory struct {
@@ -18,6 +24,8 @@ type Directory struct {
 	machines      map[c.MachineID]c.Machine
 	connected     map[c.MachineID]time.Time
 	tokens        map[string]c.MachineID
+	userTokens    map[string]fakeUserToken
+	userTokHashes map[[32]byte]string
 	im            map[c.IMIdentity]c.UserID
 	imChats       map[c.IMIdentity]c.IMChat
 	codes         map[string]c.UserID
@@ -29,6 +37,7 @@ var (
 	_ c.DirectoryAdmin           = (*Directory)(nil)
 	_ c.MachineConnectionTracker = (*Directory)(nil)
 	_ c.IMChatStore              = (*Directory)(nil)
+	_ c.UserTokenStore           = (*Directory)(nil)
 )
 
 func NewDirectory() *Directory {
@@ -38,6 +47,8 @@ func NewDirectory() *Directory {
 		machines:      map[c.MachineID]c.Machine{},
 		connected:     map[c.MachineID]time.Time{},
 		tokens:        map[string]c.MachineID{},
+		userTokens:    map[string]fakeUserToken{},
+		userTokHashes: map[[32]byte]string{},
 		im:            map[c.IMIdentity]c.UserID{},
 		imChats:       map[c.IMIdentity]c.IMChat{},
 		codes:         map[string]c.UserID{},
@@ -328,4 +339,73 @@ func (d *Directory) EligibleBootKeyIMChats(_ context.Context) ([]c.IMChat, error
 		out = append(out, chat)
 	}
 	return out, nil
+}
+
+func (d *Directory) CreateUserToken(_ context.Context, user c.UserID, name string) (c.UserTokenInfo, string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.users[user]; !ok {
+		return c.UserTokenInfo{}, "", c.Errorf(c.CodeNotFound, "user %s", user)
+	}
+	id := "utk_" + randHex(12)
+	raw := "ut_" + randHex(24)
+	sum := sha256.Sum256([]byte(raw))
+	info := c.UserTokenInfo{
+		ID:        id,
+		UserID:    user,
+		Name:      name,
+		CreatedAt: time.Now().UTC(),
+	}
+	d.userTokens[id] = fakeUserToken{info: info, hash: sum}
+	d.userTokHashes[sum] = id
+	return info, raw, nil
+}
+
+func (d *Directory) AuthenticateUser(_ context.Context, rawToken string) (c.User, error) {
+	sum := sha256.Sum256([]byte(rawToken))
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	id, ok := d.userTokHashes[sum]
+	if !ok {
+		return c.User{}, c.Errorf(c.CodeUnauthenticated, "invalid user token")
+	}
+	ft := d.userTokens[id]
+	if ft.info.Revoked {
+		return c.User{}, c.Errorf(c.CodeUnauthenticated, "invalid user token")
+	}
+	u, ok := d.users[ft.info.UserID]
+	if !ok {
+		return c.User{}, c.Errorf(c.CodeUnauthenticated, "invalid user token")
+	}
+	if u.Disabled {
+		return c.User{}, c.Errorf(c.CodeDenied, "user is disabled")
+	}
+	return u, nil
+}
+
+func (d *Directory) ListUserTokens(_ context.Context, user c.UserID) ([]c.UserTokenInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.users[user]; !ok {
+		return nil, c.Errorf(c.CodeNotFound, "user %s", user)
+	}
+	var out []c.UserTokenInfo
+	for _, ft := range d.userTokens {
+		if ft.info.UserID == user {
+			out = append(out, ft.info)
+		}
+	}
+	return out, nil
+}
+
+func (d *Directory) RevokeUserToken(_ context.Context, tokenID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ft, ok := d.userTokens[tokenID]
+	if !ok {
+		return c.Errorf(c.CodeNotFound, "user token %s", tokenID)
+	}
+	ft.info.Revoked = true
+	d.userTokens[tokenID] = ft
+	return nil
 }

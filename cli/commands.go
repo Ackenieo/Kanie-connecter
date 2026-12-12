@@ -14,7 +14,7 @@ import (
 
 func runUser(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl user <create|bind-code|boot-key> [flags]")
+		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl user <create|bind-code|boot-key|token> [flags]")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -64,8 +64,82 @@ func runUser(ctx context.Context, cl *Client, opts *globalOpts, args []string, o
 	case "boot-key":
 		return runUserBootKey(ctx, cl, opts, rest, out)
 
+	case "token":
+		return runUserToken(ctx, cl, opts, rest, out)
+
 	default:
 		return c.Errorf(c.CodeInvalidArgument, "unknown user subcommand %q", sub)
+	}
+}
+
+func runUserToken(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl user token <create|list|revoke> [flags]")
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "create":
+		fs := newSubFlagSet("user token create", opts)
+		uid := fs.String("user", "", "user id")
+		name := fs.String("name", "", "label for this token")
+		if err := fs.Parse(rest); err != nil {
+			return c.Errorf(c.CodeInvalidArgument, "%v", err)
+		}
+		if *uid == "" {
+			return c.Errorf(c.CodeInvalidArgument, "--user is required")
+		}
+		resp, err := cl.CreateUserToken(ctx, c.UserID(*uid), *name)
+		if err != nil {
+			return err
+		}
+		if opts.jsonOut {
+			return writeJSON(out, resp)
+		}
+		fmt.Fprintf(out, "id=%s user=%s token=%s\n", resp.Token.ID, resp.Token.UserID, resp.RawToken)
+		return nil
+
+	case "list":
+		fs := newSubFlagSet("user token list", opts)
+		uid := fs.String("user", "", "user id")
+		if err := fs.Parse(rest); err != nil {
+			return c.Errorf(c.CodeInvalidArgument, "%v", err)
+		}
+		if *uid == "" {
+			return c.Errorf(c.CodeInvalidArgument, "--user is required")
+		}
+		resp, err := cl.ListUserTokens(ctx, c.UserID(*uid))
+		if err != nil {
+			return err
+		}
+		if opts.jsonOut {
+			return writeJSON(out, resp)
+		}
+		for _, t := range resp.Tokens {
+			fmt.Fprintf(out, "%s\tname=%s\trevoked=%v\tcreated=%s\n", t.ID, t.Name, t.Revoked, t.CreatedAt.Format(time.RFC3339))
+		}
+		return nil
+
+	case "revoke":
+		fs := newSubFlagSet("user token revoke", opts)
+		id := fs.String("id", "", "user token id")
+		if err := fs.Parse(rest); err != nil {
+			return c.Errorf(c.CodeInvalidArgument, "%v", err)
+		}
+		if *id == "" {
+			return c.Errorf(c.CodeInvalidArgument, "--id is required")
+		}
+		resp, err := cl.RevokeUserToken(ctx, *id)
+		if err != nil {
+			return err
+		}
+		if opts.jsonOut {
+			return writeJSON(out, resp)
+		}
+		fmt.Fprintf(out, "ok=%v\n", resp.OK)
+		return nil
+
+	default:
+		return c.Errorf(c.CodeInvalidArgument, "unknown user token subcommand %q", sub)
 	}
 }
 

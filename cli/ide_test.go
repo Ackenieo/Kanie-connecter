@@ -217,3 +217,62 @@ func TestIDEInstallStatusUninstallAgyAndCodex(t *testing.T) {
 		t.Fatalf("unexpected codex config after uninstall:\n%s", codexAfter)
 	}
 }
+
+func TestIDEMCPServerUserTokenRoutes(t *testing.T) {
+	mid := c.NewMachineID()
+	tid := c.NewTaskID()
+	var (
+		gotPaths []string
+		gotAuth  string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPaths = append(gotPaths, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == c.RouteUserMachines:
+			_ = json.NewEncoder(w).Encode(c.ListMachinesResponse{
+				Machines: []c.MachineStatus{{Machine: c.Machine{ID: mid, Name: "u-pc"}, Online: true}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == c.RouteUserTasks:
+			_ = json.NewEncoder(w).Encode(c.Task{ID: tid, State: c.TaskQueued})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/user/tasks/"+string(tid):
+			_ = json.NewEncoder(w).Encode(c.TaskStatusResponse{Task: c.Task{ID: tid, State: c.TaskSucceeded}})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/user/tasks/"+string(tid)+"/cancel":
+			_ = json.NewEncoder(w).Encode(c.OKResponse{OK: true})
+		default:
+			http.Error(w, "unexpected route "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	mcp := &ideMCPServer{cl: NewClient(srv.URL, "ut_user_secret", srv.Client())}
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mesh_machine_list","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_task_submit","arguments":{"prompt":"hi","machine":"` + string(mid) + `"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mesh_task_status","arguments":{"task":"` + string(tid) + `"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mesh_task_cancel","arguments":{"task":"` + string(tid) + `"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mesh_milestone_tag","arguments":{"project":"prj_1","changeset":"chg_1","name":"v1"}}}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	if err := mcp.serveStdio(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("serveStdio: %v", err)
+	}
+	if gotAuth != "Bearer ut_user_secret" {
+		t.Fatalf("unexpected auth header: %q", gotAuth)
+	}
+	wantPaths := []string{
+		"GET /v1/user/machines",
+		"POST /v1/user/tasks",
+		"GET /v1/user/tasks/" + string(tid),
+		"POST /v1/user/tasks/" + string(tid) + "/cancel",
+	}
+	if strings.Join(gotPaths, ",") != strings.Join(wantPaths, ",") {
+		t.Fatalf("got paths=%v want=%v", gotPaths, wantPaths)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 || !strings.Contains(lines[4], `"isError":true`) {
+		t.Fatalf("expected milestone_tag error with user token, got:\n%s", out.String())
+	}
+}

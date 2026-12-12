@@ -150,8 +150,17 @@ func (cl *Client) SubmitTask(ctx context.Context, req c.SubmitRequest) (c.Task, 
 	return out, err
 }
 
+func (cl *Client) IsUserToken() bool {
+	return strings.HasPrefix(cl.token, "ut_")
+}
+
 func (cl *Client) TaskStatus(ctx context.Context, taskID c.TaskID, cursor, waitS int) (c.TaskStatusResponse, error) {
 	var out c.TaskStatusResponse
+	err := cl.doJSON(ctx, http.MethodGet, taskStatusPath("/v1/tasks/", taskID, cursor, waitS), nil, &out)
+	return out, err
+}
+
+func taskStatusPath(prefix string, taskID c.TaskID, cursor, waitS int) string {
 	q := url.Values{}
 	if cursor > 0 {
 		q.Set("cursor", strconv.Itoa(cursor))
@@ -159,12 +168,11 @@ func (cl *Client) TaskStatus(ctx context.Context, taskID c.TaskID, cursor, waitS
 	if waitS > 0 {
 		q.Set("wait_s", strconv.Itoa(waitS))
 	}
-	path := fmt.Sprintf("/v1/tasks/%s", url.PathEscape(string(taskID)))
+	path := prefix + url.PathEscape(string(taskID))
 	if encoded := q.Encode(); encoded != "" {
 		path += "?" + encoded
 	}
-	err := cl.doJSON(ctx, http.MethodGet, path, nil, &out)
-	return out, err
+	return path
 }
 
 func (cl *Client) CancelTask(ctx context.Context, taskID c.TaskID, by c.UserID) (c.OKResponse, error) {
@@ -185,5 +193,57 @@ func (cl *Client) Promote(ctx context.Context, projectID c.ProjectID, req c.Prom
 	var out c.OKResponse
 	path := fmt.Sprintf("/v1/projects/%s/promote", url.PathEscape(string(projectID)))
 	err := cl.doJSON(ctx, http.MethodPost, path, req, &out)
+	return out, err
+}
+
+func (cl *Client) CreateUserToken(ctx context.Context, userID c.UserID, name string) (c.CreateUserTokenResponse, error) {
+	var out c.CreateUserTokenResponse
+	path := fmt.Sprintf("/v1/admin/users/%s/tokens", url.PathEscape(string(userID)))
+	err := cl.doJSON(ctx, http.MethodPost, path, c.CreateUserTokenRequest{Name: name}, &out)
+	return out, err
+}
+
+func (cl *Client) ListUserTokens(ctx context.Context, userID c.UserID) (c.ListUserTokensResponse, error) {
+	var out c.ListUserTokensResponse
+	path := fmt.Sprintf("/v1/admin/users/%s/tokens", url.PathEscape(string(userID)))
+	err := cl.doJSON(ctx, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
+func (cl *Client) RevokeUserToken(ctx context.Context, tokenID string) (c.OKResponse, error) {
+	var out c.OKResponse
+	path := fmt.Sprintf("/v1/admin/user-tokens/%s/revoke", url.PathEscape(tokenID))
+	err := cl.doJSON(ctx, http.MethodPost, path, nil, &out)
+	return out, err
+}
+
+func (cl *Client) UserMe(ctx context.Context) (c.User, error) {
+	var out c.User
+	err := cl.doJSON(ctx, http.MethodGet, c.RouteUserMe, nil, &out)
+	return out, err
+}
+
+func (cl *Client) UserMachines(ctx context.Context) (c.ListMachinesResponse, error) {
+	var out c.ListMachinesResponse
+	err := cl.doJSON(ctx, http.MethodGet, c.RouteUserMachines, nil, &out)
+	return out, err
+}
+
+func (cl *Client) UserSubmitTask(ctx context.Context, req c.SubmitRequest) (c.Task, error) {
+	var out c.Task
+	err := cl.doJSON(ctx, http.MethodPost, c.RouteUserTasks, req, &out)
+	return out, err
+}
+
+func (cl *Client) UserTaskStatus(ctx context.Context, taskID c.TaskID, cursor, waitS int) (c.TaskStatusResponse, error) {
+	var out c.TaskStatusResponse
+	err := cl.doJSON(ctx, http.MethodGet, taskStatusPath("/v1/user/tasks/", taskID, cursor, waitS), nil, &out)
+	return out, err
+}
+
+func (cl *Client) UserCancelTask(ctx context.Context, taskID c.TaskID) (c.OKResponse, error) {
+	var out c.OKResponse
+	path := fmt.Sprintf("/v1/user/tasks/%s/cancel", url.PathEscape(string(taskID)))
+	err := cl.doJSON(ctx, http.MethodPost, path, nil, &out)
 	return out, err
 }
