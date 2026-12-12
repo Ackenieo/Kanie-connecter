@@ -53,6 +53,7 @@ type Daemon struct {
 	mu             sync.Mutex
 	tasks          map[c.TaskID]*activeTask
 	agents         map[string]*subAgent
+	consoles       map[c.ConsoleID]*daemonConsole
 	pendingCalls   map[c.ToolCallID]chan c.CallResponse
 	pendingMesh    map[c.MessageID]chan c.MeshResponse
 	pendingConfirm map[c.ConfirmID]chan c.ConfirmResult
@@ -154,6 +155,7 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		keys:           NewKeyStore(cfg.WorkDir, cfg.KeyFile),
 		tasks:          make(map[c.TaskID]*activeTask),
 		agents:         make(map[string]*subAgent),
+		consoles:       make(map[c.ConsoleID]*daemonConsole),
 		pendingCalls:   make(map[c.ToolCallID]chan c.CallResponse),
 		pendingMesh:    make(map[c.MessageID]chan c.MeshResponse),
 		pendingConfirm: make(map[c.ConfirmID]chan c.ConfirmResult),

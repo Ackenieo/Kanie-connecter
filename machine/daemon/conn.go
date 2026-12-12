@@ -286,6 +286,31 @@ func (d *Daemon) handleEnvelope(
 		if err := env.Decode(&res); err == nil {
 			d.deliverConfirmResult(res)
 		}
+	case c.MsgConsoleOpen:
+		var open c.ConsoleOpen
+		if err := env.Decode(&open); err == nil {
+			d.handleConsoleOpen(runCtx, env.ID, open)
+		}
+	case c.MsgConsoleData:
+		var data c.ConsoleData
+		if err := env.Decode(&data); err == nil {
+			d.handleConsoleData(data)
+		}
+	case c.MsgConsoleResize:
+		var rsz c.ConsoleResize
+		if err := env.Decode(&rsz); err == nil {
+			d.handleConsoleResize(rsz)
+		}
+	case c.MsgConsoleAck:
+		var ack c.ConsoleAck
+		if err := env.Decode(&ack); err == nil {
+			d.handleConsoleAck(ack)
+		}
+	case c.MsgConsoleClose:
+		var cl c.ConsoleClose
+		if err := env.Decode(&cl); err == nil {
+			d.handleConsoleClose(cl)
+		}
 	}
 	return nil
 }
@@ -454,7 +479,20 @@ func (d *Daemon) clearConn(s *wsSession) {
 	if d.conn == s {
 		d.conn = nil
 	}
+	var relays []*daemonConsole
+	for id, dc := range d.consoles {
+		if dc.remoteRelay {
+			relays = append(relays, dc)
+			delete(d.consoles, id)
+		}
+	}
 	d.mu.Unlock()
+	for _, dc := range relays {
+		if dc.cancel != nil {
+			dc.cancel()
+		}
+		_ = dc.sess.Close()
+	}
 }
 
 func (d *Daemon) capabilities() []string {

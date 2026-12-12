@@ -323,6 +323,11 @@ func (d *Daemon) cancelAllSessions(_ string) {
 	for _, ag := range d.agents {
 		agentCancels = append(agentCancels, ag.cancel)
 	}
+	consoles := make([]*daemonConsole, 0, len(d.consoles))
+	for id, dc := range d.consoles {
+		consoles = append(consoles, dc)
+		delete(d.consoles, id)
+	}
 	d.mu.Unlock()
 
 	for _, fn := range taskCancels {
@@ -330,5 +335,11 @@ func (d *Daemon) cancelAllSessions(_ string) {
 	}
 	for _, fn := range agentCancels {
 		fn()
+	}
+	for _, dc := range consoles {
+		if dc.cancel != nil {
+			dc.cancel()
+		}
+		_ = dc.sess.Close()
 	}
 }

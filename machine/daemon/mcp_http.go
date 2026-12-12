@@ -207,7 +207,8 @@ func localSessionToolSpecs() []c.ToolSpec {
 	out := make([]c.ToolSpec, 0, len(c.ToolSpecs))
 	for _, spec := range c.ToolSpecs {
 		switch spec.Name {
-		case c.ToolConsoleExec, c.ToolAgentSpawn, c.ToolAgentList, c.ToolAgentStatus, c.ToolAgentCancel:
+		case c.ToolConsoleExec, c.ToolConsoleOpen, c.ToolConsoleWrite, c.ToolConsoleRead, c.ToolConsoleClose,
+			c.ToolAgentSpawn, c.ToolAgentList, c.ToolAgentStatus, c.ToolAgentCancel:
 			out = append(out, spec)
 		default:
 			if slices.Contains(c.LocalMeshTools, spec.Name) {

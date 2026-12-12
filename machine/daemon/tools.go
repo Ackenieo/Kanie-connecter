@@ -92,6 +92,34 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 			Truncated: trunc,
 		})
 
+	case c.ToolConsoleOpen:
+		res, err := d.toolConsoleOpen(ctx, at, rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
+
+	case c.ToolConsoleWrite:
+		res, err := d.toolConsoleWrite(rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
+
+	case c.ToolConsoleRead:
+		res, err := d.toolConsoleRead(ctx, rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
+
+	case c.ToolConsoleClose:
+		res, err := d.toolConsoleClose(rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
+
 	case c.ToolAgentSpawn:
 		var args c.AgentSpawnArgs
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
