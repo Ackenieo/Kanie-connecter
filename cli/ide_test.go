@@ -287,3 +287,41 @@ func TestIDEMCPServerUserTokenRoutes(t *testing.T) {
 		t.Fatalf("expected milestone_tag error with user token, got:\n%s", out.String())
 	}
 }
+
+func TestCompanionSkillContentAndPrivacy(t *testing.T) {
+	if !strings.HasPrefix(companionSkillMarkdown, "---\n") {
+		t.Fatalf("expected YAML frontmatter in companionSkillMarkdown")
+	}
+	for _, want := range []string{
+		"name: machine-mesh",
+		"description:",
+		"meshagent service",
+		"mesh_machine_list",
+		"mesh_machine_call",
+		"console_open",
+		"console_close",
+		"mesh_file_push",
+		"mesh_file_pull",
+		"meshctl file",
+		"meshctl console attach",
+		"outcome_unknown",
+	} {
+		if !strings.Contains(companionSkillMarkdown, want) {
+			t.Fatalf("companionSkillMarkdown missing required guidance %q", want)
+		}
+	}
+	for _, secret := range []string{
+		"BEGIN PRIVATE KEY",
+		"BEGIN RSA PRIVATE KEY",
+		"43.159.",
+		`C:\Users\`,
+		`D:\AAAWORK`,
+		"mch_01",
+		"usr_01",
+		"@163.com",
+	} {
+		if strings.Contains(companionSkillMarkdown, secret) {
+			t.Fatalf("companionSkillMarkdown leaked forbidden sensitive string %q", secret)
+		}
+	}
+}

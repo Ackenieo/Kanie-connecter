@@ -43,7 +43,7 @@
 - `machine/daemon/{daemon,keystore,conn,runner,subagent,mcp_http,mcp_stdio,tools,console,xfer,daemon_test,local_mcp_test,console_test,xfer_test}.go`：出站 WebSocket 重连续租、最新启动密钥文件持久化（`mesh.key`）与 `Katieo` 握手、`127.0.0.1:0` JSON-RPC MCP 宿主（含 `/mcp/local` + `-local` 自轮换桥接）、交互式 console 与跨机文件流工具/Offer 处理及写后自动快照
 - `machine/provider/{provider,console,mcp_config,agy,claude,codex,opencode,gemini,script,job_windows,job_unix,provider_test,console_test,mcp_config_test}.go`：统一 MCP 多 CLI 翻译注入（AGY/Claude/Codex/OpenCode/Gemini/Script）、进程树托管交互式 `ConsoleSession` 与 Windows Job Object（`KILL_ON_JOB_CLOSE`）/ Unix 进程组清理
 - `machine/wsclient/{wsclient,git,repo,trailers,offline,xfer,wsclient_test,xfer_test}.go`：Git `--filter=blob:none` 部分克隆、`--no-cone` 稀疏检出、`SnapshotMeta` Trailer、`pending.jsonl` 离线补推与路径沙箱断点续传文件客户端
-- `cli/{cli,client,commands,console,file,mcp_serve,ide_install,ide_store,ide_skill,cli_test,console_test,file_test,ide_test}.go`：`meshctl` 完整 REST 客户端、实时 `console attach`、文件传输 `file put|get|ls`、常驻 IDE MCP Server（`mcp-serve`）、`agyide`/`gptide`/`cursor`/`vscode` 一键配置与 Skill 安装器及全部子命令实现
+- `cli/{cli,client,commands,console,file,mcp_serve,ide_install,ide_store,ide_skill,cli_test,console_test,file_test,ide_test}.go` & `cli/skills/machine-mesh/SKILL.md`：`meshctl` 完整 REST 客户端、实时 `console attach`、文件传输 `file put|get|ls`、常驻 IDE MCP Server（`mcp-serve`）、`agyide`/`gptide`/`cursor`/`vscode` 一键配置、内嵌脱敏版注册机器使用 Skill 及全部子命令实现
 
 ### `deploy/`、`.github/`、`docs/` & `test/` — CI/CD、部署、文档与验收
 - `.github/workflows/ci-deploy.yml`：每次 Push 跑 `gofmt`/`vet`/`test -race -p 1`（含 Postgres 16 Service）并交叉编译；`main` 经 SSH 自动部署探活
