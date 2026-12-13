@@ -514,6 +514,14 @@ func (d *Daemon) capabilities() []string {
 			}
 		}
 	}
+	for _, ideName := range d.cfg.AvailableIDEs {
+		if t := strings.ToLower(strings.TrimSpace(ideName)); t != "" {
+			capTag := "ide:" + t
+			if !slices.Contains(caps, capTag) {
+				caps = append(caps, capTag)
+			}
+		}
+	}
 	for _, capName := range d.cfg.ExtraCaps {
 		if t := strings.TrimSpace(capName); t != "" && !slices.Contains(caps, t) {
 			caps = append(caps, t)

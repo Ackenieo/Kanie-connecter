@@ -17,6 +17,7 @@ import (
 	"unicode/utf16"
 
 	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/provider"
 )
 
 type cmdRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -216,7 +217,8 @@ func ensureServiceIdentity(ctx context.Context, cfg agentConfig, tok string, ski
 	if skipRegister {
 		return nil
 	}
-	availCLIs := resolveAvailableCLIs(cfg.CLIs, cfg.Provider)
+	effProv, availCLIs, _ := resolveProviderAndCLIs(cfg.CLIs, cfg.Provider, provider.DetectAvailableCLIs, provider.IsCLIAvailable)
+	availIDEs := provider.DetectAvailableIDEs()
 	_, err := resolveMachineIdentity(ctx, registerOpts{
 		CloudURL:    cfg.CloudURL,
 		RegisterURL: cfg.RegisterURL,
@@ -224,7 +226,7 @@ func ensureServiceIdentity(ctx context.Context, cfg agentConfig, tok string, ski
 		Name:        cfg.Name,
 		Owner:       cfg.Owner,
 		KeyFile:     cfg.KeyFile,
-		ExtraCaps:   appendCLICaps(cfg.Caps, cfg.Provider, availCLIs),
+		ExtraCaps:   appendRuntimeCaps(cfg.Caps, effProv, availCLIs, availIDEs),
 	})
 	return err
 }

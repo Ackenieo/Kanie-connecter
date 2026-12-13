@@ -11,6 +11,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,12 +30,14 @@ type Config struct {
 	FSRoots           []string
 	Provider          string // default "claude"
 	AvailableCLIs     []string
+	AvailableIDEs     []string
 	MaxTasks          int
 	ExtraCaps         []string
 	AgentVersion      string
 	MachineID         c.MachineID
 	Clock             c.Clock
 	ProviderImpl      provider.Provider
+	ProviderResolver  func(name, bin string) provider.Provider
 	ProviderBin       string
 	HTTPClient        *http.Client
 	ReconnectBase     time.Duration
@@ -163,6 +166,14 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		pendingConfirm: make(map[c.ConfirmID]chan c.ConfirmResult),
 		cachedProjs:    make(map[c.ProjectID]bool),
 	}
+}
+
+func (d *Daemon) providerByName(name string) provider.Provider {
+	norm := strings.ToLower(strings.TrimSpace(name))
+	if d.cfg.ProviderResolver != nil {
+		return d.cfg.ProviderResolver(norm, d.cfg.ProviderBin)
+	}
+	return resolveProvider(norm, d.cfg.ProviderBin)
 }
 
 func resolveProvider(name, bin string) provider.Provider {

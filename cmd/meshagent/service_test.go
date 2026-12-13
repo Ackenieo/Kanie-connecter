@@ -379,3 +379,31 @@ func TestRunServiceInstallStartStopStatusUninstall(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveProviderAndCLIsFallback(t *testing.T) {
+	detect := func() []string { return []string{"opencode"} }
+	onlyOpenCode := func(name string) bool { return name == "opencode" || name == "script" }
+
+	eff, clis, fellBack := resolveProviderAndCLIs("", "agy", detect, onlyOpenCode)
+	if !fellBack || eff != "opencode" || !slices.Equal(clis, []string{"opencode"}) {
+		t.Fatalf("unexpected fallback result: eff=%q clis=%v fellBack=%v", eff, clis, fellBack)
+	}
+
+	caps := appendRuntimeCaps([]string{"os:windows"}, eff, clis, []string{"agyide"})
+	for _, want := range []string{"provider:opencode", "cli:opencode", "ide:agyide", "os:windows"} {
+		if !slices.Contains(caps, want) {
+			t.Fatalf("missing cap %q in %v", want, caps)
+		}
+	}
+	for _, forbidden := range []string{"cli:agy", "provider:agy"} {
+		if slices.Contains(caps, forbidden) {
+			t.Fatalf("unexpected phantom cap %q in %v", forbidden, caps)
+		}
+	}
+
+	// Explicit script provider works even when no real CLI is requested.
+	eff2, _, fellBack2 := resolveProviderAndCLIs("", "script", detect, onlyOpenCode)
+	if fellBack2 || eff2 != "script" {
+		t.Fatalf("script provider should not fall back: eff=%q fellBack=%v", eff2, fellBack2)
+	}
+}
