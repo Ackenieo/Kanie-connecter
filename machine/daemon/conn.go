@@ -311,6 +311,15 @@ func (d *Daemon) handleEnvelope(
 		if err := env.Decode(&cl); err == nil {
 			d.handleConsoleClose(cl)
 		}
+	case c.MsgXferOffer:
+		var offer c.XferOffer
+		if err := env.Decode(&offer); err == nil {
+			d.wg.Add(1)
+			go func() {
+				defer d.wg.Done()
+				d.handleXferOffer(runCtx, offer)
+			}()
+		}
 	}
 	return nil
 }

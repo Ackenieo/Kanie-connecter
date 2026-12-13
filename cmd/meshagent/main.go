@@ -40,6 +40,7 @@ func main() {
 
 	cloudURL := flag.String("cloud", "ws://127.0.0.1:8080/v1/machine/connect", "meshd WebSocket URL")
 	vcsURL := flag.String("vcs", "", "meshd Git Smart-HTTP base URL (derived from -cloud if empty)")
+	xferURL := flag.String("xfer", "", "meshd file transfer HTTP base URL (derived from -cloud if empty)")
 	registerURL := flag.String("register-url", "", "meshd machine self-register URL (derived from -cloud if empty)")
 	inMemory := flag.Bool("inmemory", false, "use in-memory workspace instead of git wsclient")
 	token := flag.String("token", os.Getenv("MESH_MACHINE_TOKEN"), "machine bearer token")
@@ -47,6 +48,7 @@ func main() {
 	name := flag.String("name", "", "machine name (defaults to hostname)")
 	owner := flag.String("owner", "", "optional owner user id")
 	workDir := flag.String("workdir", "./data/agent", "local workspaces directory")
+	fsRoots := flag.String("fs-roots", "", "comma-separated allowed filesystem roots for file transfers (defaults to -workdir)")
 	prov := flag.String("provider", "claude", "authority agent CLI provider (agy|claude|codex|opencode|gemini|script)")
 	clis := flag.String("clis", "", "comma-separated available CLIs to register (defaults to auto-detecting PATH + -provider)")
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
@@ -94,12 +96,18 @@ func main() {
 		}
 	}
 
+	derivedXfer := strings.TrimSpace(*xferURL)
+	if derivedXfer == "" {
+		derivedXfer = deriveHTTPURL(*cloudURL, "")
+	}
 	d := daemon.New(daemon.Config{
 		CloudURL:      *cloudURL,
+		XferURL:       derivedXfer,
 		Token:         id.Token,
 		KeyFile:       *keyFile,
 		MachineID:     id.MachineID,
 		WorkDir:       *workDir,
+		FSRoots:       splitCaps(*fsRoots),
 		Provider:      *prov,
 		AvailableCLIs: availCLIs,
 		MaxTasks:      *maxTasks,

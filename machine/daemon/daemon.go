@@ -22,9 +22,11 @@ import (
 // Config configures a machine daemon instance.
 type Config struct {
 	CloudURL          string
+	XferURL           string
 	Token             string
 	KeyFile           string
 	WorkDir           string
+	FSRoots           []string
 	Provider          string // default "claude"
 	AvailableCLIs     []string
 	MaxTasks          int

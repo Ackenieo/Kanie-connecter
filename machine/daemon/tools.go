@@ -47,6 +47,18 @@ func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, tool string, 
 	switch tool {
 	case c.ToolMachineCall:
 		return d.execMachineCall(ctx, at, rawArgs)
+	case c.ToolFilePush:
+		res, err := d.toolFilePush(ctx, at, rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
+	case c.ToolFilePull:
+		res, err := d.toolFilePull(ctx, at, rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
 	case c.ToolMachineList, c.ToolDelegate, c.ToolTaskStatus, c.ToolMilestone, c.ToolPromote, c.ToolMemoryWrite:
 		return d.execMeshTool(ctx, at, tool, rawArgs)
 	default:

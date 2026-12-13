@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -16,12 +17,14 @@ import (
 	"github.com/machine-mesh/mesh/cloud/memory"
 	"github.com/machine-mesh/mesh/cloud/scheduler"
 	"github.com/machine-mesh/mesh/cloud/vcs"
+	"github.com/machine-mesh/mesh/cloud/xfer"
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/contracts/fakes"
 )
 
 type appConfig struct {
 	ReposRoot           string
+	XferDir             string
 	MaxGitPacks         int
 	DSN                 string
 	AdminToken          string
@@ -43,6 +46,7 @@ type meshApp struct {
 	bootKey   *bootKeyManager
 	brokerSrv *broker.Server
 	vcsSrv    *vcs.Server
+	xferSrv   *xfer.Server
 	gateway   *imgw.Gateway
 	imEnabled bool
 	sweepInt  time.Duration
@@ -117,6 +121,21 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Grants:             grants,
 		Clock:              clock,
 	})
+	xferDir := cfg.XferDir
+	if xferDir == "" {
+		xferDir = filepath.Join(cfg.ReposRoot, "_xfer")
+	}
+	xferSrv, err := xfer.NewServer(xfer.Config{
+		RootDir: xferDir,
+		Clock:   clock,
+		Audit:   audit,
+	}, pool)
+	if err != nil {
+		if pool != nil {
+			pool.Close()
+		}
+		return nil, err
+	}
 
 	var imAdapter c.IM = fakes.NewIM()
 	imEnabled := cfg.TelegramBotToken != ""
@@ -160,6 +179,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Confirm:        gw,
 		VCS:            vcsSrv,
 		BootKey:        bootKey,
+		Xfer:           xferSrv,
 		OnTaskProgress: onProgress,
 	})
 	brokerSrv = broker.NewServer(broker.Deps{
@@ -172,6 +192,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Confirm:        gw,
 		VCS:            vcsSrv,
 		BootKey:        bootKey,
+		Xfer:           xferSrv,
 		OnTaskProgress: onProgress,
 	}, router)
 
@@ -194,6 +215,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		tasks:             tasks,
 		broker:            brokerSrv,
 		vcs:               vcsSrv,
+		xfer:              xferSrv,
 		grants:            grants,
 		audit:             audit,
 		clock:             clock,
@@ -220,6 +242,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		bootKey:   bootKey,
 		brokerSrv: brokerSrv,
 		vcsSrv:    vcsSrv,
+		xferSrv:   xferSrv,
 		gateway:   gw,
 		imEnabled: imEnabled,
 		sweepInt:  sweep,
@@ -235,6 +258,13 @@ func (a *meshApp) startBackground(ctx context.Context) {
 		defer a.wg.Done()
 		scheduler.RunLeaseSweeper(bgCtx, a.tasks, a.sweepInt)
 	}()
+	if a.xferSrv != nil {
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			a.xferSrv.RunGC(bgCtx, 10*time.Minute)
+		}()
+	}
 
 	if a.imEnabled {
 		a.wg.Add(1)

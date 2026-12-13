@@ -21,6 +21,7 @@ import (
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
 	reposRoot := flag.String("repos", "./data/repos", "bare git repositories directory")
+	xferDir := flag.String("xfer-dir", envOr("MESH_XFER_DIR", "./data/xfer"), "file transfer staging directory")
 	maxPacks := flag.Int("max-git-packs", vcs.DefaultMaxConcurrentPacks, "max concurrent git pack operations (2C2G guardrail)")
 	dsn := flag.String("dsn", os.Getenv("DATABASE_URL"), "Postgres DSN")
 	adminToken := flag.String("admin-token", os.Getenv("MESH_ADMIN_TOKEN"), "admin bearer token for meshctl REST API")
@@ -35,6 +36,7 @@ func main() {
 
 	app, err := buildMeshApp(ctx, appConfig{
 		ReposRoot:           *reposRoot,
+		XferDir:             *xferDir,
 		MaxGitPacks:         *maxPacks,
 		DSN:                 *dsn,
 		AdminToken:          *adminToken,
@@ -67,4 +69,11 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
 }

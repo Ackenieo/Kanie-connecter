@@ -328,6 +328,7 @@ func (s *Server) readLoop(sess *session) {
 		s.core.mu.Unlock()
 
 		s.core.failPendingForSession(sess.machineID, sess.sessionID)
+		s.core.failPendingXfersForSession(sess.machineID, sess.sessionID)
 		if s.deps.Audit != nil {
 			aCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = s.deps.Audit.Append(aCtx, c.AuditEvent{
@@ -371,6 +372,8 @@ func (s *Server) dispatchFrame(sess *session, env c.Envelope) {
 		s.spawnSessionWork(sess, func() { s.handleConfirmRequest(sess, env) })
 	case c.MsgConsoleOpened, c.MsgConsoleData, c.MsgConsoleAck, c.MsgConsoleExit:
 		s.core.routeConsoleFrame(sess.machineID, env)
+	case c.MsgXferDone:
+		s.handleXferDone(env)
 	default:
 		s.sendReplyError(sess, env.ID, c.Errorf(c.CodeInvalidArgument, "unsupported message type %q", env.Type))
 	}

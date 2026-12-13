@@ -18,6 +18,7 @@ import (
 	"github.com/machine-mesh/mesh/cloud/identity"
 	"github.com/machine-mesh/mesh/cloud/imgw"
 	"github.com/machine-mesh/mesh/cloud/vcs"
+	"github.com/machine-mesh/mesh/cloud/xfer"
 	c "github.com/machine-mesh/mesh/contracts"
 )
 
@@ -27,6 +28,7 @@ type apiServer struct {
 	tasks             c.TaskService
 	broker            *broker.Server
 	vcs               *vcs.Server
+	xfer              *xfer.Server
 	grants            c.GrantStore
 	audit             c.AuditSink
 	clock             c.Clock
@@ -65,6 +67,14 @@ func (a *apiServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+c.RouteUserTaskByID, a.requireUser(a.handleUserTaskStatus))
 	mux.HandleFunc("POST "+c.RouteUserTaskCancel, a.requireUser(a.handleUserCancelTask))
 	mux.HandleFunc("GET "+c.RouteConsoleAttach, a.handleConsoleAttach)
+
+	mux.HandleFunc("POST "+c.RouteXferCreate, a.handleXferCreate)
+	mux.HandleFunc("GET "+c.RouteXferCreate, a.handleXferList)
+	mux.HandleFunc("HEAD "+c.RouteXferItem, a.handleXferHead)
+	mux.HandleFunc("PUT "+c.RouteXferItem, a.handleXferPut)
+	mux.HandleFunc("GET "+c.RouteXferItem, a.handleXferGet)
+	mux.HandleFunc("POST "+c.RouteXferDeliver, a.handleXferDeliver)
+	mux.HandleFunc("POST "+c.RouteXferFetch, a.handleXferFetch)
 
 	mux.HandleFunc("POST "+c.RouteTasks, a.requireAdmin(a.handleSubmitTask))
 	mux.HandleFunc("GET "+c.RouteTaskByID, a.requireAdmin(a.handleTaskStatus))
