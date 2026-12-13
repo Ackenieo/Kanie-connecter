@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,15 +29,19 @@ type savedIdentity struct {
 }
 
 type registerOpts struct {
-	CloudURL    string
-	RegisterURL string
-	WorkDir     string
-	Name        string
-	Owner       c.UserID
-	Token       string
-	KeyFile     string
-	ExtraCaps   []string
-	HTTPClient  *http.Client
+	CloudURL       string
+	RegisterURL    string
+	WorkDir        string
+	Name           string
+	Owner          c.UserID
+	Token          string
+	KeyFile        string
+	ExtraCaps      []string
+	HTTPClient     *http.Client
+	WaitForNetwork bool
+	RetryBase      time.Duration
+	RetryMax       time.Duration
+	SleepFunc      func(context.Context, time.Duration) error
 }
 
 func deriveRegisterURL(cloudURL string) string {
@@ -94,6 +99,51 @@ func resolveMachineIdentity(ctx context.Context, opts registerOpts) (savedIdenti
 
 	ks := daemon.NewKeyStore(opts.WorkDir, opts.KeyFile)
 	chURL := deriveChallengeURL(regURL, opts.CloudURL)
+	if !opts.WaitForNetwork {
+		return attemptSelfRegister(ctx, opts, ks, chURL, regURL, identityPath)
+	}
+
+	backoff := opts.RetryBase
+	if backoff <= 0 {
+		backoff = 2 * time.Second
+	}
+	maxBackoff := opts.RetryMax
+	if maxBackoff < backoff {
+		maxBackoff = 30 * time.Second
+	}
+	sleepFn := opts.SleepFunc
+	if sleepFn == nil {
+		sleepFn = sleepContext
+	}
+
+	for {
+		id, err := attemptSelfRegister(ctx, opts, ks, chURL, regURL, identityPath)
+		if err == nil {
+			return id, nil
+		}
+		if !c.IsCode(err, c.CodeUnavailable) || ctx.Err() != nil {
+			return savedIdentity{}, err
+		}
+		log.Printf("meshagent waiting for server/network before registration: %v (retrying in %s)", err, backoff)
+		if sleepErr := sleepFn(ctx, backoff); sleepErr != nil {
+			return savedIdentity{}, sleepErr
+		}
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return c.Errorf(c.CodeCancelled, "registration wait cancelled: %v", ctx.Err())
+	case <-t.C:
+		return nil
+	}
+}
+
+func attemptSelfRegister(ctx context.Context, opts registerOpts, ks *daemon.KeyStore, chURL, regURL, identityPath string) (savedIdentity, error) {
 	ch, err := fetchBootChallenge(ctx, opts.HTTPClient, chURL)
 	if err != nil {
 		return savedIdentity{}, err

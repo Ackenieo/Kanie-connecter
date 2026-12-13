@@ -35,9 +35,20 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "service":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			err := runServiceCmd(ctx, os.Args[2:], os.Stdout)
+			stop()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "service:", err)
+				os.Exit(1)
+			}
+			return
 		}
 	}
 
+	configPath := flag.String("config", "", "path to persistent agent.json config file")
+	logFile := flag.String("log-file", "", "optional rotating log file path")
 	cloudURL := flag.String("cloud", "ws://127.0.0.1:8080/v1/machine/connect", "meshd WebSocket URL")
 	vcsURL := flag.String("vcs", "", "meshd Git Smart-HTTP base URL (derived from -cloud if empty)")
 	xferURL := flag.String("xfer", "", "meshd file transfer HTTP base URL (derived from -cloud if empty)")
@@ -55,70 +66,161 @@ func main() {
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
 	flag.Parse()
 
-	derivedVCS := *vcsURL
-	if derivedVCS == "" && !*inMemory {
-		derivedVCS = deriveVCSURL(*cloudURL)
+	cfg := agentConfig{
+		CloudURL:    *cloudURL,
+		VCSURL:      *vcsURL,
+		XferURL:     *xferURL,
+		RegisterURL: *registerURL,
+		InMemory:    *inMemory,
+		WorkDir:     *workDir,
+		FSRoots:     splitCaps(*fsRoots),
+		Name:        *name,
+		Owner:       c.UserID(strings.TrimSpace(*owner)),
+		KeyFile:     *keyFile,
+		Provider:    *prov,
+		CLIs:        *clis,
+		MaxTasks:    *maxTasks,
+		Caps:        splitCaps(*caps),
+		LogFile:     *logFile,
+	}
+	if cp := strings.TrimSpace(*configPath); cp != "" {
+		loaded, err := loadAgentConfig(cp)
+		if err != nil {
+			log.Fatal(err)
+		}
+		setFlags := make(map[string]bool)
+		flag.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+		cfg = mergeAgentFlags(loaded, cfg, setFlags)
+	}
+	var err error
+	cfg, err = normalizeAgentConfig(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	applyConfigEnv(cfg.Env)
+
+	if cfg.LogFile != "" {
+		lf, err := openRotatingLog(cfg.LogFile, defaultMaxLogBytes)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer lf.Close()
+		log.SetOutput(lf)
+	}
+
+	derivedVCS := cfg.VCSURL
+	if derivedVCS == "" && !cfg.InMemory {
+		derivedVCS = deriveVCSURL(cfg.CloudURL)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	availCLIs := resolveAvailableCLIs(*clis, *prov)
-	extraCaps := splitCaps(*caps)
-	regCaps := appendCLICaps(extraCaps, *prov, availCLIs)
+	availCLIs := resolveAvailableCLIs(cfg.CLIs, cfg.Provider)
+	regCaps := appendCLICaps(cfg.Caps, cfg.Provider, availCLIs)
 	id, err := resolveMachineIdentity(ctx, registerOpts{
-		CloudURL:    *cloudURL,
-		RegisterURL: *registerURL,
-		WorkDir:     *workDir,
-		Name:        *name,
-		Owner:       c.UserID(strings.TrimSpace(*owner)),
-		Token:       *token,
-		KeyFile:     *keyFile,
-		ExtraCaps:   regCaps,
+		CloudURL:       cfg.CloudURL,
+		RegisterURL:    cfg.RegisterURL,
+		WorkDir:        cfg.WorkDir,
+		Name:           cfg.Name,
+		Owner:          cfg.Owner,
+		Token:          *token,
+		KeyFile:        cfg.KeyFile,
+		ExtraCaps:      regCaps,
+		WaitForNetwork: true,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	var ws c.Workspace
-	if *inMemory || derivedVCS == "" {
+	if cfg.InMemory || derivedVCS == "" {
 		ws = wsclient.NewInMemory(c.SystemClock{})
 	} else {
 		var err error
 		ws, err = wsclient.NewGit(wsclient.Config{
 			RemoteBaseURL: derivedVCS,
 			Token:         id.Token,
-			CacheDir:      filepath.Join(*workDir, "cache"),
-			WorktreesDir:  filepath.Join(*workDir, "worktrees"),
+			CacheDir:      filepath.Join(cfg.WorkDir, "cache"),
+			WorktreesDir:  filepath.Join(cfg.WorkDir, "worktrees"),
 		}, c.SystemClock{})
 		if err != nil {
 			log.Fatal(err)
 		}
 	}
 
-	derivedXfer := strings.TrimSpace(*xferURL)
+	derivedXfer := strings.TrimSpace(cfg.XferURL)
 	if derivedXfer == "" {
-		derivedXfer = deriveHTTPURL(*cloudURL, "")
+		derivedXfer = deriveHTTPURL(cfg.CloudURL, "")
 	}
 	d := daemon.New(daemon.Config{
-		CloudURL:      *cloudURL,
+		CloudURL:      cfg.CloudURL,
 		XferURL:       derivedXfer,
 		Token:         id.Token,
-		KeyFile:       *keyFile,
+		KeyFile:       cfg.KeyFile,
 		MachineID:     id.MachineID,
-		WorkDir:       *workDir,
-		FSRoots:       splitCaps(*fsRoots),
-		Provider:      *prov,
+		WorkDir:       cfg.WorkDir,
+		FSRoots:       cfg.FSRoots,
+		Provider:      cfg.Provider,
 		AvailableCLIs: availCLIs,
-		MaxTasks:      *maxTasks,
-		ExtraCaps:     extraCaps,
+		MaxTasks:      cfg.MaxTasks,
+		ExtraCaps:     cfg.Caps,
 	}, ws)
 
 	log.Printf("meshagent starting (machine_id=%s, name=%s, cloud=%s, vcs=%s, inmemory=%v, provider=%s, clis=%v, tools=%d)",
-		id.MachineID, id.Name, *cloudURL, derivedVCS, *inMemory, *prov, availCLIs, len(d.ToolSpecs()))
+		id.MachineID, id.Name, cfg.CloudURL, derivedVCS, cfg.InMemory, cfg.Provider, availCLIs, len(d.ToolSpecs()))
 	if err := d.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func mergeAgentFlags(base, over agentConfig, setFlags map[string]bool) agentConfig {
+	if setFlags["cloud"] {
+		base.CloudURL = over.CloudURL
+	}
+	if setFlags["vcs"] {
+		base.VCSURL = over.VCSURL
+	}
+	if setFlags["xfer"] {
+		base.XferURL = over.XferURL
+	}
+	if setFlags["register-url"] {
+		base.RegisterURL = over.RegisterURL
+	}
+	if setFlags["inmemory"] {
+		base.InMemory = over.InMemory
+	}
+	if setFlags["workdir"] {
+		base.WorkDir = over.WorkDir
+	}
+	if setFlags["fs-roots"] {
+		base.FSRoots = over.FSRoots
+	}
+	if setFlags["name"] {
+		base.Name = over.Name
+	}
+	if setFlags["owner"] {
+		base.Owner = over.Owner
+	}
+	if setFlags["key"] {
+		base.KeyFile = over.KeyFile
+	}
+	if setFlags["provider"] {
+		base.Provider = over.Provider
+	}
+	if setFlags["clis"] {
+		base.CLIs = over.CLIs
+	}
+	if setFlags["max-tasks"] {
+		base.MaxTasks = over.MaxTasks
+	}
+	if setFlags["caps"] {
+		base.Caps = over.Caps
+	}
+	if setFlags["log-file"] {
+		base.LogFile = over.LogFile
+	}
+	return base
 }
 
 func resolveAvailableCLIs(clisFlag, primary string) []string {
