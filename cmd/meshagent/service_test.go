@@ -354,7 +354,7 @@ func TestRunServiceInstallStartStopStatusUninstall(t *testing.T) {
 				t.Fatalf("expected %q calls, got:\n%s", tc.wantBin, joined)
 			}
 			if tc.name == "windows-logon" {
-				for _, want := range []string{"powershell.exe", "-Command Start-Process", "reg query " + windowsRunRegKey, "reg delete " + windowsRunRegKey} {
+				for _, want := range []string{"powershell.exe", "Stop-Process -Force", "-Command Start-Process", "reg query " + windowsRunRegKey, "reg delete " + windowsRunRegKey} {
 					if !strings.Contains(joined, want) {
 						t.Fatalf("expected %q in logon flow, got:\n%s", want, joined)
 					}
