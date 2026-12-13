@@ -1,0 +1,6 @@
+{
+  "connecting":   {"label": "云端连接中", "color": "#3182F6"},
+  "online":       {"label": "云端已连接", "color": "#14A36D"},
+  "stale":        {"label": "心跳超时", "color": "#E59614"},
+  "reconnecting": {"label": "已断开，重连中", "color": "#DB404A"}
+}
