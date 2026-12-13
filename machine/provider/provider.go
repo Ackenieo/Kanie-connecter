@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 
 	c "github.com/Ackenieo/ssrconnecter/contracts"
@@ -87,12 +88,21 @@ func NewProvider(name, bin string) Provider {
 // termination mechanism used by agent sessions (Job Objects on Windows, process
 // groups on Unix).
 func RunCommand(ctx context.Context, cmdline, cwd string, env map[string]string) (exitCode int, stdout, stderr string, truncated bool, err error) {
+	return RunCommandWithStdin(ctx, cmdline, cwd, "", env)
+}
+
+// RunCommandWithStdin executes cmdline via the OS shell and optionally pipes
+// stdin as UTF-8 input into the child process.
+func RunCommandWithStdin(ctx context.Context, cmdline, cwd, stdin string, env map[string]string) (exitCode int, stdout, stderr string, truncated bool, err error) {
 	if cmdline == "" {
 		return 0, "", "", false, c.Errorf(c.CodeInvalidArgument, "command is required")
 	}
 	cmd := buildShellCommand(cmdline)
 	if cwd != "" {
 		cmd.Dir = cwd
+	}
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
 	}
 	cmd.Env = mergeEnv(env)
 	prepareCommand(cmd)
@@ -180,10 +190,17 @@ type cliSession struct {
 }
 
 func startCLISession(ctx context.Context, binary string, args []string, spec SpawnSpec, parse lineParser) (Session, error) {
-	return startCLISessionWithCleanup(ctx, binary, args, spec, parse, nil)
+	return startCLISessionWithIO(ctx, binary, args, spec, parse, "", nil)
 }
 
 func startCLISessionWithCleanup(ctx context.Context, binary string, args []string, spec SpawnSpec, parse lineParser, cleanup func()) (Session, error) {
+	return startCLISessionWithIO(ctx, binary, args, spec, parse, "", cleanup)
+}
+
+// startCLISessionWithIO starts a provider CLI process, optionally piping
+// stdinText as UTF-8 bytes on stdin. Passing multiline prompts over stdin avoids
+// Windows .cmd shim truncation at the first newline and shell metacharacter bugs.
+func startCLISessionWithIO(ctx context.Context, binary string, args []string, spec SpawnSpec, parse lineParser, stdinText string, cleanup func()) (Session, error) {
 	runCleanup := func() {
 		if cleanup != nil {
 			cleanup()
@@ -192,6 +209,9 @@ func startCLISessionWithCleanup(ctx context.Context, binary string, args []strin
 	cmd := exec.Command(binary, args...)
 	if spec.WorkspaceRoot != "" {
 		cmd.Dir = spec.WorkspaceRoot
+	}
+	if stdinText != "" {
+		cmd.Stdin = strings.NewReader(stdinText)
 	}
 	cmd.Env = mergeEnv(spec.Env)
 	prepareCommand(cmd)

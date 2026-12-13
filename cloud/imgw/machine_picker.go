@@ -224,6 +224,12 @@ func (g *Gateway) finishTaskPicker(ctx context.Context, chat c.IMChat, ref c.IMM
 		}
 	}
 	// Best-effort delivery when the picker message cannot be edited.
+	if sender, ok := adapterForChat(g.deps.IM, chat).(interface {
+		sendCard(context.Context, c.IMChat, string, string, [][]Button) (c.IMMessageRef, error)
+	}); ok {
+		sent, _ := sender.sendCard(ctx, chat, "任务进度", text, nil)
+		return sent
+	}
 	sent, _ := g.deps.IM.Send(ctx, chat, text)
 	return sent
 }

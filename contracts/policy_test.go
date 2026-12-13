@@ -96,6 +96,16 @@ func TestPolicy(t *testing.T) {
 		if !IsCode(AuthorizeCall(c), CodeNotFound) {
 			t.Error("unknown tool not rejected")
 		}
+		// Same owner: one person's fleet needs no peer rule.
+		ma2 := Machine{ID: NewMachineID(), Owner: alice.ID, Tools: LocalTools}
+		same := CallContext{OnBehalfOf: alice, Caller: ma, Target: ma2, Tool: ToolConsoleExec}
+		if err := AuthorizeCall(same); err != nil {
+			t.Errorf("same-owner call denied: %v", err)
+		}
+		same.OnBehalfOf = bob // still needs the human to be allowed on target
+		if !IsCode(AuthorizeCall(same), CodeDenied) {
+			t.Error("same-owner reachability bypassed user permission")
+		}
 	})
 
 	t.Run("confirm", func(t *testing.T) {
@@ -105,6 +115,27 @@ func TestPolicy(t *testing.T) {
 		}
 		if CanConfirm(admin, task, mb) {
 			t.Error("admin must not approve on others' behalf")
+		}
+	})
+
+	t.Run("transfer", func(t *testing.T) {
+		ma2 := Machine{ID: NewMachineID(), Owner: alice.ID, Tools: LocalTools}
+		if err := AuthorizeTransfer(ma, ma2, alice, nil); err != nil {
+			t.Fatalf("same-owner transfer denied: %v", err)
+		}
+		if !IsCode(AuthorizeTransfer(ma, mb, alice, nil), CodeDenied) {
+			t.Fatal("expected CodeDenied for cross-owner transfer without peer rule")
+		}
+		mbShared := mb
+		mbShared.Dispatchers = []UserID{alice.ID}
+		rule := PeerRule{From: ma.ID, To: mbShared.ID, Tools: []string{"file_transfer"}}
+		if err := AuthorizeTransfer(ma, mbShared, alice, []PeerRule{rule}); err != nil {
+			t.Fatalf("explicit peer rule transfer denied: %v", err)
+		}
+		revoked := ma2
+		revoked.Revoked = true
+		if !IsCode(AuthorizeTransfer(ma, revoked, alice, nil), CodeDenied) {
+			t.Fatal("revoked target transfer must be denied")
 		}
 	})
 }

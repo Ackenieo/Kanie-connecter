@@ -10,11 +10,15 @@ import "encoding/json"
 // cloud and are never remotely invocable.
 const (
 	// Local: console & agent CLI management (Multica-like).
-	ToolConsoleExec = "console_exec"
-	ToolAgentSpawn  = "agent_spawn"
-	ToolAgentList   = "agent_list"
-	ToolAgentStatus = "agent_status"
-	ToolAgentCancel = "agent_cancel"
+	ToolConsoleExec  = "console_exec"
+	ToolConsoleOpen  = "console_open"
+	ToolConsoleWrite = "console_write"
+	ToolConsoleRead  = "console_read"
+	ToolConsoleClose = "console_close"
+	ToolAgentSpawn   = "agent_spawn"
+	ToolAgentList    = "agent_list"
+	ToolAgentStatus  = "agent_status"
+	ToolAgentCancel  = "agent_cancel"
 
 	// Local: workspace.
 	ToolWorkspaceSnapshot = "workspace_snapshot"
@@ -29,6 +33,8 @@ const (
 	ToolMilestone   = "mesh_milestone_tag"
 	ToolPromote     = "mesh_promote" // tier 2
 	ToolMemoryWrite = "mesh_memory_write"
+	ToolFilePush    = "mesh_file_push"
+	ToolFilePull    = "mesh_file_pull"
 )
 
 // ToolTiers is normative. Note console_exec is tier 1: without a sandbox we
@@ -36,6 +42,10 @@ const (
 // credentials, not by inspecting commands (docs/adr/0004).
 var ToolTiers = map[string]Tier{
 	ToolConsoleExec:       Tier1WorkspaceWrite,
+	ToolConsoleOpen:       Tier1WorkspaceWrite,
+	ToolConsoleWrite:      Tier1WorkspaceWrite,
+	ToolConsoleRead:       Tier0ReadOnly,
+	ToolConsoleClose:      Tier1WorkspaceWrite,
 	ToolAgentSpawn:        Tier1WorkspaceWrite,
 	ToolAgentList:         Tier0ReadOnly,
 	ToolAgentStatus:       Tier0ReadOnly,
@@ -50,11 +60,14 @@ var ToolTiers = map[string]Tier{
 	ToolMilestone:         Tier1WorkspaceWrite,
 	ToolPromote:           Tier2External,
 	ToolMemoryWrite:       Tier1WorkspaceWrite,
+	ToolFilePush:          Tier1WorkspaceWrite,
+	ToolFilePull:          Tier1WorkspaceWrite,
 }
 
 // LocalTools are invocable remotely through mesh_machine_call.
 var LocalTools = []string{
-	ToolConsoleExec, ToolAgentSpawn, ToolAgentList, ToolAgentStatus, ToolAgentCancel,
+	ToolConsoleExec, ToolConsoleOpen, ToolConsoleWrite, ToolConsoleRead, ToolConsoleClose,
+	ToolAgentSpawn, ToolAgentList, ToolAgentStatus, ToolAgentCancel,
 	ToolWorkspaceSnapshot, ToolWorkspaceRestore, ToolWorkspaceDiff,
 }
 
@@ -63,6 +76,7 @@ var LocalTools = []string{
 type ConsoleExecArgs struct {
 	Command  string            `json:"command"`
 	Cwd      string            `json:"cwd,omitempty"`
+	Stdin    string            `json:"stdin,omitempty"`
 	TimeoutS int               `json:"timeout_s,omitempty"`
 	Env      map[string]string `json:"env,omitempty"`
 }
@@ -72,6 +86,49 @@ type ConsoleExecResult struct {
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`
 	Truncated bool   `json:"truncated"`
+}
+
+type ConsoleOpenArgs struct {
+	Shell string            `json:"shell,omitempty"`
+	Cwd   string            `json:"cwd,omitempty"`
+	Cols  int               `json:"cols,omitempty"`
+	Rows  int               `json:"rows,omitempty"`
+	Env   map[string]string `json:"env,omitempty"`
+}
+
+type ConsoleOpenResult struct {
+	Session ConsoleID `json:"session"`
+}
+
+type ConsoleWriteArgs struct {
+	Session ConsoleID `json:"session"`
+	Data    string    `json:"data"`
+}
+
+type ConsoleWriteResult struct {
+	Written int `json:"written"`
+}
+
+type ConsoleReadArgs struct {
+	Session  ConsoleID `json:"session"`
+	WaitMS   int       `json:"wait_ms,omitempty"`
+	MaxBytes int       `json:"max_bytes,omitempty"`
+}
+
+type ConsoleReadResult struct {
+	Data     string `json:"data"`
+	EOF      bool   `json:"eof"`
+	Exited   bool   `json:"exited"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+}
+
+type ConsoleCloseArgs struct {
+	Session ConsoleID `json:"session"`
+}
+
+type ConsoleCloseResult struct {
+	Closed   bool `json:"closed"`
+	ExitCode *int `json:"exit_code,omitempty"`
 }
 
 type AgentSpawnArgs struct {
@@ -157,6 +214,27 @@ type MemoryWriteArgs struct {
 	Tags  []string        `json:"tags,omitempty"`
 }
 
+type FilePushArgs struct {
+	Target       MachineID `json:"target"`
+	Src          string    `json:"src"`
+	Dst          string    `json:"dst"`
+	AllowOffline bool      `json:"allow_offline,omitempty"`
+}
+
+type FilePullArgs struct {
+	Target MachineID `json:"target"`
+	Src    string    `json:"src"`
+	Dst    string    `json:"dst"`
+}
+
+type FileTransferResult struct {
+	Transfer TransferID    `json:"transfer"`
+	SHA256   string        `json:"sha256,omitempty"`
+	Size     int64         `json:"size"`
+	Dst      string        `json:"dst,omitempty"`
+	State    TransferState `json:"state"`
+}
+
 // ToolResult mirrors MCP CallToolResult (text content only in v1).
 type ToolResult struct {
 	Content []ToolContent `json:"content"`
@@ -180,8 +258,20 @@ type ToolSpec struct {
 // ToolSpecs is the normative MCP tool surface.
 var ToolSpecs = []ToolSpec{
 	{ToolConsoleExec, "Run a shell command on this machine as the agent OS user. No sandbox; output truncated.",
-		raw(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":3600},"env":{"type":"object","additionalProperties":{"type":"string"}}}}`),
+		raw(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"},"stdin":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":3600},"env":{"type":"object","additionalProperties":{"type":"string"}}}}`),
 		ConsoleExecArgs{}},
+	{ToolConsoleOpen, "Open a persistent interactive console session on this machine.",
+		raw(`{"type":"object","properties":{"shell":{"type":"string"},"cwd":{"type":"string"},"cols":{"type":"integer","minimum":1,"maximum":1000},"rows":{"type":"integer","minimum":1,"maximum":1000},"env":{"type":"object","additionalProperties":{"type":"string"}}}}`),
+		ConsoleOpenArgs{}},
+	{ToolConsoleWrite, "Write input bytes to an interactive console session.",
+		raw(`{"type":"object","required":["session","data"],"properties":{"session":{"type":"string"},"data":{"type":"string"}}}`),
+		ConsoleWriteArgs{}},
+	{ToolConsoleRead, "Read buffered output from an interactive console session, optionally waiting for new data.",
+		raw(`{"type":"object","required":["session"],"properties":{"session":{"type":"string"},"wait_ms":{"type":"integer","minimum":0,"maximum":30000},"max_bytes":{"type":"integer","minimum":1,"maximum":16384}}}`),
+		ConsoleReadArgs{}},
+	{ToolConsoleClose, "Close an interactive console session and terminate its process tree.",
+		raw(`{"type":"object","required":["session"],"properties":{"session":{"type":"string"}}}`),
+		ConsoleCloseArgs{}},
 	{ToolAgentSpawn, "Start a coding agent CLI session (agy/claude/codex/opencode/gemini) in a fresh workspace.",
 		raw(`{"type":"object","required":["provider","prompt"],"properties":{"provider":{"type":"string","enum":["agy","claude","codex","opencode","gemini"]},"prompt":{"type":"string"},"project":{"type":"string"},"base_changeset":{"type":"string"}}}`),
 		AgentSpawnArgs{}},
@@ -214,6 +304,12 @@ var ToolSpecs = []ToolSpec{
 	{ToolMemoryWrite, "Store a durable memory for future tasks.",
 		raw(`{"type":"object","required":["scope","text"],"properties":{"scope":{"type":"string","enum":["user","machine","project"]},"text":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}}}`),
 		MemoryWriteArgs{}},
+	{ToolFilePush, "Stream a local file to another machine via cloud HTTP staging (/v1/xfer).",
+		raw(`{"type":"object","required":["target","src","dst"],"properties":{"target":{"type":"string"},"src":{"type":"string"},"dst":{"type":"string"},"allow_offline":{"type":"boolean"}}}`),
+		FilePushArgs{}},
+	{ToolFilePull, "Stream a file from another machine to this machine via cloud HTTP staging (/v1/xfer).",
+		raw(`{"type":"object","required":["target","src","dst"],"properties":{"target":{"type":"string"},"src":{"type":"string"},"dst":{"type":"string"}}}`),
+		FilePullArgs{}},
 }
 
 func raw(s string) json.RawMessage { return json.RawMessage(s) }

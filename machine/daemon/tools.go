@@ -47,6 +47,18 @@ func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, tool string, 
 	switch tool {
 	case c.ToolMachineCall:
 		return d.execMachineCall(ctx, at, rawArgs)
+	case c.ToolFilePush:
+		res, err := d.toolFilePush(ctx, at, rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
+	case c.ToolFilePull:
+		res, err := d.toolFilePull(ctx, at, rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
 	case c.ToolMachineList, c.ToolDelegate, c.ToolTaskStatus, c.ToolMilestone, c.ToolPromote, c.ToolMemoryWrite:
 		return d.execMeshTool(ctx, at, tool, rawArgs)
 	default:
@@ -65,8 +77,12 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 			return nil, c.Errorf(c.CodeInvalidArgument, "console_exec args: %v", err)
 		}
 		cwd := args.Cwd
-		if cwd == "" && at != nil {
-			cwd = at.wsHandle.Root
+		if cwd == "" {
+			if at != nil {
+				cwd = at.wsHandle.Root
+			} else if d.cfg.WorkDir != "" {
+				cwd = d.cfg.WorkDir
+			}
 		}
 		runCtx := ctx
 		var cancel context.CancelFunc
@@ -74,7 +90,7 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 			runCtx, cancel = context.WithTimeout(ctx, time.Duration(args.TimeoutS)*time.Second)
 			defer cancel()
 		}
-		code, stdout, stderr, trunc, err := provider.RunCommand(runCtx, args.Command, cwd, args.Env)
+		code, stdout, stderr, trunc, err := provider.RunCommandWithStdin(runCtx, args.Command, cwd, args.Stdin, args.Env)
 		if err != nil {
 			return nil, err
 		}
@@ -87,6 +103,34 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 			Stderr:    stderr,
 			Truncated: trunc,
 		})
+
+	case c.ToolConsoleOpen:
+		res, err := d.toolConsoleOpen(ctx, at, rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
+
+	case c.ToolConsoleWrite:
+		res, err := d.toolConsoleWrite(rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
+
+	case c.ToolConsoleRead:
+		res, err := d.toolConsoleRead(ctx, rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
+
+	case c.ToolConsoleClose:
+		res, err := d.toolConsoleClose(rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		return jsonToolResult(res)
 
 	case c.ToolAgentSpawn:
 		var args c.AgentSpawnArgs
@@ -222,12 +266,16 @@ func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, rawArgs js
 
 	req := c.CallRequest{
 		Call:      callID,
-		Task:      at.task.ID,
-		Epoch:     at.epoch,
+		Origin:    c.OriginLocal,
 		Target:    args.Machine,
 		Tool:      args.Tool,
 		Arguments: args.Arguments,
 		Deadline:  d.clock.Now().Add(timeout),
+	}
+	if at != nil {
+		req.Origin = c.OriginTask
+		req.Task = at.task.ID
+		req.Epoch = at.epoch
 	}
 	if err := d.sendEnvelope(ctx, c.MsgCallRequest, req); err != nil {
 		return nil, err
@@ -253,12 +301,19 @@ func (d *Daemon) execMeshTool(ctx context.Context, at *activeTask, tool string, 
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
 	}
-	env, err := c.NewEnvelope(c.MsgMeshRequest, c.MeshRequest{
-		Task:      at.task.ID,
-		Epoch:     at.epoch,
+	req := c.MeshRequest{
+		Origin:    c.OriginLocal,
 		Tool:      tool,
 		Arguments: rawArgs,
-	})
+	}
+	if at != nil {
+		req.Origin = c.OriginTask
+		req.Task = at.task.ID
+		req.Epoch = at.epoch
+	} else if !slices.Contains(c.LocalMeshTools, tool) {
+		return nil, c.Errorf(c.CodeInvalidArgument, "%s requires a task context", tool)
+	}
+	env, err := c.NewEnvelope(c.MsgMeshRequest, req)
 	if err != nil {
 		return nil, err
 	}
@@ -294,6 +349,8 @@ func (d *Daemon) execMeshTool(ctx context.Context, at *activeTask, tool string, 
 			return &c.ToolResult{}, nil
 		}
 		return truncateToolResult(resp.Result), nil
+	case <-sess.closed:
+		return nil, c.Errorf(c.CodeUnavailable, "daemon disconnected")
 	case <-waitCtx.Done():
 		return nil, c.Errorf(c.CodeOutcomeUnknown, "%s timed out awaiting cloud response", tool)
 	}

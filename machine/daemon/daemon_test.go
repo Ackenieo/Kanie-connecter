@@ -98,8 +98,8 @@ func TestDaemonMCP15ToolsAndStdio(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != len(c.ToolSpecs) || len(listResp.Result.Tools) != 15 {
-		t.Fatalf("expected 15 MCP tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != len(c.ToolSpecs) || len(listResp.Result.Tools) < 19 {
+		t.Fatalf("expected %d (>=19) MCP tools, got %d", len(c.ToolSpecs), len(listResp.Result.Tools))
 	}
 }
 
@@ -428,7 +428,6 @@ func TestDaemonWorkspaceRestoreSnapshotsFirstAndMeshTools(t *testing.T) {
 	mid := c.NewMachineID()
 	pid := c.NewProjectID()
 	tid := c.NewTaskID()
-	welcomed := make(chan struct{})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -447,11 +446,6 @@ func TestDaemonWorkspaceRestoreSnapshotsFirstAndMeshTools(t *testing.T) {
 			switch env.Type {
 			case c.MsgHello:
 				sendFrame(ctx, conn, c.MsgWelcome, c.Welcome{Session: "s", HeartbeatSeconds: 60})
-				select {
-				case <-welcomed:
-				default:
-					close(welcomed)
-				}
 			case c.MsgMeshRequest:
 				var mreq c.MeshRequest
 				_ = env.Decode(&mreq)
@@ -481,7 +475,20 @@ func TestDaemonWorkspaceRestoreSnapshotsFirstAndMeshTools(t *testing.T) {
 	defer cancel()
 	go func() { _ = d.Run(ctx) }()
 
-	<-welcomed
+	// The server writing Welcome does not imply the daemon has processed it.
+	for {
+		d.mu.Lock()
+		ready := d.conn != nil
+		d.mu.Unlock()
+		if ready {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("daemon did not process Welcome")
+		case <-time.After(time.Millisecond):
+		}
+	}
 
 	h, err := baseWS.Open(ctx, c.OpenRequest{Project: pid, Task: tid, Machine: mid, User: uid})
 	if err != nil {

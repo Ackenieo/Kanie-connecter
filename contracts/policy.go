@@ -110,13 +110,26 @@ func AuthorizeCall(c CallContext) error {
 	if !slices.Contains(c.Target.Tools, c.Tool) {
 		return Errorf(CodeNotFound, "machine %s does not expose tool %q", c.Target.ID, c.Tool)
 	}
-	if c.Caller.ID != c.Target.ID && !peerAllows(c.Peers, c.Caller.ID, c.Target.ID, c.Tool) {
+	if !PeerReachable(c.Caller, c.Target, c.Peers, c.Tool) {
 		return Errorf(CodeDenied, "no peer rule %s -> %s for %q", c.Caller.ID, c.Target.ID, c.Tool)
 	}
 	if !CanDispatch(c.OnBehalfOf, c.Target) {
 		return Errorf(CodeDenied, "user %s may not use machine %s", c.OnBehalfOf.ID, c.Target.ID)
 	}
 	return nil
+}
+
+// PeerReachable reports whether caller may reach tool on target at the
+// machine level: self, same owner (one person's fleet is one trust domain),
+// or an explicit PeerRule. Human authorization (CanDispatch) is separate.
+func PeerReachable(caller, target Machine, rules []PeerRule, tool string) bool {
+	if caller.ID == target.ID {
+		return true
+	}
+	if caller.Owner != "" && caller.Owner == target.Owner {
+		return true
+	}
+	return peerAllows(rules, caller.ID, target.ID, tool)
 }
 
 func peerAllows(rules []PeerRule, from, to MachineID, tool string) bool {
@@ -136,4 +149,24 @@ func CanConfirm(approver User, t Task, m Machine) bool {
 		return false
 	}
 	return approver.ID == t.CreatedBy || approver.ID == m.Owner
+}
+
+// AuthorizeTransfer enforces cross-machine file transfer authorization:
+// neither machine may be revoked, peer reachability must hold for
+// "file_transfer" (self, same owner, or explicit PeerRule), and onBehalfOf
+// must be allowed to use target.
+func AuthorizeTransfer(caller, target Machine, onBehalfOf User, rules []PeerRule) error {
+	if caller.Revoked {
+		return Errorf(CodeDenied, "caller machine %s is revoked", caller.ID)
+	}
+	if target.Revoked {
+		return Errorf(CodeDenied, "target machine %s is revoked", target.ID)
+	}
+	if !PeerReachable(caller, target, rules, "file_transfer") {
+		return Errorf(CodeDenied, "no peer rule %s -> %s for file_transfer", caller.ID, target.ID)
+	}
+	if !CanDispatch(onBehalfOf, target) {
+		return Errorf(CodeDenied, "user %s may not transfer files to machine %s", onBehalfOf.ID, target.ID)
+	}
+	return nil
 }

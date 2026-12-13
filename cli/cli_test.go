@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
@@ -123,6 +124,22 @@ func TestCLIAllCommands(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(c.OKResponse{OK: true})
 
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/users/"+string(uid)+"/tokens":
+			var req c.CreateUserTokenRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(c.CreateUserTokenResponse{
+				Token:    c.UserTokenInfo{ID: "utk_123", UserID: uid, Name: req.Name, CreatedAt: time.Unix(1700000000, 0).UTC()},
+				RawToken: "ut_secret_123",
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/users/"+string(uid)+"/tokens":
+			_ = json.NewEncoder(w).Encode(c.ListUserTokensResponse{
+				Tokens: []c.UserTokenInfo{{ID: "utk_123", UserID: uid, Name: "laptop", CreatedAt: time.Unix(1700000000, 0).UTC()}},
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/user-tokens/utk_123/revoke":
+			_ = json.NewEncoder(w).Encode(c.OKResponse{OK: true})
+
 		default:
 			http.Error(w, "unexpected route "+r.Method+" "+r.URL.Path, http.StatusNotFound)
 		}
@@ -139,6 +156,9 @@ func TestCLIAllCommands(t *testing.T) {
 	}{
 		{"user_create", []string{"user", "create", "--name", "alice", "--role", "admin"}, string(uid)},
 		{"user_bind_code", []string{"user", "bind-code", "--user", string(uid)}, "BIND123"},
+		{"user_token_create", []string{"user", "token", "create", "--user", string(uid), "--name", "laptop"}, "ut_secret_123"},
+		{"user_token_list", []string{"user", "token", "list", "--user", string(uid)}, "utk_123"},
+		{"user_token_revoke", []string{"user", "token", "revoke", "--id", "utk_123"}, "ok=true"},
 		{"machine_register", []string{"--json", "machine", "register", "--name", "rig-1", "--owner", string(uid), "--shared", "--caps", "gpu,win"}, "mch_secret_tok"},
 		{"machine_list", []string{"machine", "list"}, "rig-1"},
 		{"machine_grant_peer", []string{"machine", "grant-peer", "--from", string(mid1), "--to", string(mid2), "--tools", "console_exec,workspace_diff"}, "ok=true"},

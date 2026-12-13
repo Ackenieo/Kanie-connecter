@@ -74,6 +74,7 @@ type matrixEvent struct {
 }
 
 type matrixContent struct {
+	URL      string `json:"url"`
 	MsgType  string `json:"msgtype"`
 	Body     string `json:"body"`
 	FileName string `json:"filename,omitempty"`
@@ -167,6 +168,9 @@ func matrixEventToMessage(roomID string, event matrixEvent) Message {
 		Chat: c.IMChat{Platform: "matrix", ChatID: roomID},
 		At:   matrixTime(event.OriginServerTS),
 	}
+	if content.RelatesTo != nil && content.RelatesTo.RelType == "m.thread" {
+		m.Thread = content.RelatesTo.EventID
+	}
 	switch content.MsgType {
 	case "m.text":
 		m.Text = content.Body
@@ -192,7 +196,7 @@ func matrixAttachment(content matrixContent) Attachment {
 	}
 	attachment := Attachment{
 		Kind:     kind,
-		FileName: content.Body,
+		FileName: content.Body, FileID: content.URL,
 	}
 	if content.FileName != "" {
 		attachment.FileName = content.FileName
@@ -240,12 +244,16 @@ func (m *matrixIM) AskConfirm(ctx context.Context, p c.ConfirmPrompt) (c.IMMessa
 	return m.Send(ctx, p.Chat, plainConfirmText(p))
 }
 
-func (m *matrixIM) sendContent(ctx context.Context, roomID string, content any) (string, error) {
-	if strings.TrimSpace(roomID) == "" {
+func (m *matrixIM) sendContent(ctx context.Context, address string, content map[string]any) (string, error) {
+	room := roomID(address)
+	if thread := topicID(address); thread != "" && content["m.relates_to"] == nil {
+		content["m.relates_to"] = map[string]any{"rel_type": "m.thread", "event_id": thread, "is_falling_back": true, "m.in_reply_to": map[string]string{"event_id": thread}}
+	}
+	if strings.TrimSpace(room) == "" {
 		return "", c.Errorf(c.CodeInvalidArgument, "matrix room id required")
 	}
 	endpoint := fmt.Sprintf("%s/_matrix/client/v3/rooms/%s/send/m.room.message/%s",
-		m.homeserver, url.PathEscape(roomID), matrixTxnID())
+		m.homeserver, url.PathEscape(room), matrixTxnID())
 	status, body, err := httpJSON(ctx, m.client, http.MethodPut, endpoint, m.headers(), content)
 	if err != nil {
 		return "", err

@@ -23,6 +23,7 @@ type MsgType string
 const (
 	// machine -> cloud
 	MsgHello          MsgType = "hello"
+	MsgAuthResponse   MsgType = "auth.response"
 	MsgHeartbeat      MsgType = "heartbeat"
 	MsgTaskClaim      MsgType = "task.claim"
 	MsgTaskStart      MsgType = "task.start"
@@ -34,6 +35,8 @@ const (
 	MsgConfirmRequest MsgType = "confirm.request" // tier-2 action needs approval
 
 	// cloud -> machine
+	MsgBootKey       MsgType = "boot.key"
+	MsgAuthChallenge MsgType = "auth.challenge"
 	MsgWelcome       MsgType = "welcome"
 	MsgHeartbeatAck  MsgType = "heartbeat.ack"
 	MsgTaskOffer     MsgType = "task.offer"
@@ -45,6 +48,24 @@ const (
 	MsgConfirmResult MsgType = "confirm.result"
 	MsgKill          MsgType = "kill" // revoked: cancel everything and exit
 	MsgError         MsgType = "error"
+
+	// bidirectional interactive console channel (machine <-> cloud <-> client)
+	MsgConsoleOpen   MsgType = "console.open"
+	MsgConsoleOpened MsgType = "console.opened"
+	MsgConsoleData   MsgType = "console.data"
+	MsgConsoleResize MsgType = "console.resize"
+	MsgConsoleAck    MsgType = "console.ack"
+	MsgConsoleClose  MsgType = "console.close"
+	MsgConsoleExit   MsgType = "console.exit"
+
+	// file transfer control notifications (binary bytes travel strictly via /v1/xfer HTTP)
+	MsgXferOffer MsgType = "xfer.offer"
+	MsgXferDone  MsgType = "xfer.done"
+)
+
+const (
+	MaxConsoleFrameBytes = 16 << 10
+	ConsoleWindowBytes   = 64 << 10
 )
 
 // Envelope wraps every frame.
@@ -74,6 +95,12 @@ func NewEnvelope(t MsgType, payload any) (Envelope, error) {
 func (e Envelope) Decode(v any) error { return json.Unmarshal(e.Payload, v) }
 
 // ---- machine -> cloud
+
+// AuthResponse replies to MsgAuthChallenge with the decrypted challenge plaintext.
+type AuthResponse struct {
+	ChallengeID string `json:"challenge_id"`
+	Plaintext   string `json:"plaintext"`
+}
 
 type Hello struct {
 	Machine      MachineID `json:"machine"`
@@ -115,8 +142,28 @@ type TaskResultMsg struct {
 	Result TaskResult `json:"result"`
 }
 
+// CallOrigin identifies who is calling through a machine's control channel.
+// OriginTask (or empty, for old frames) = an agent running a leased task; the
+// task's CreatedBy is OnBehalfOf. OriginLocal = an interactive session on the
+// machine itself (local agent/IDE); the machine owner is OnBehalfOf and
+// Task/Epoch must be empty (docs/rfc/0001-local-session.md).
+type CallOrigin string
+
+const (
+	OriginTask  CallOrigin = "task"
+	OriginLocal CallOrigin = "local"
+)
+
+// IsLocal reports whether o is OriginLocal.
+func (o CallOrigin) IsLocal() bool { return o == OriginLocal }
+
+// LocalMeshTools are the mesh_* tools usable from OriginLocal. The rest need
+// a task (milestone, promote and memory scoping are task-bound).
+var LocalMeshTools = []string{ToolMachineList, ToolMachineCall, ToolDelegate, ToolTaskStatus, ToolFilePush, ToolFilePull}
+
 type CallRequest struct {
 	Call      ToolCallID      `json:"call"`
+	Origin    CallOrigin      `json:"origin,omitempty"`
 	Task      TaskID          `json:"task"` // calling task; carries OnBehalfOf
 	Epoch     int64           `json:"epoch"`
 	Target    MachineID       `json:"target"`
@@ -132,6 +179,7 @@ type CallReply struct {
 }
 
 type MeshRequest struct {
+	Origin    CallOrigin      `json:"origin,omitempty"`
 	Task      TaskID          `json:"task"`
 	Epoch     int64           `json:"epoch"`
 	Tool      string          `json:"tool"` // one of the mesh_* tools except machine_call
@@ -190,6 +238,7 @@ type CallInvoke struct {
 	Call       ToolCallID      `json:"call"`
 	Caller     MachineID       `json:"caller"`
 	OnBehalfOf UserID          `json:"on_behalf_of"`
+	Origin     CallOrigin      `json:"origin,omitempty"`
 	Task       TaskID          `json:"task"`
 	Tool       string          `json:"tool"`
 	Arguments  json.RawMessage `json:"arguments"`
@@ -216,4 +265,69 @@ type ConfirmResult struct {
 
 type Kill struct {
 	Reason string `json:"reason"`
+}
+
+// ---- interactive console frames
+
+type ConsoleOpen struct {
+	Session    ConsoleID         `json:"session"`
+	Target     MachineID         `json:"target,omitempty"`
+	OnBehalfOf UserID            `json:"on_behalf_of,omitempty"`
+	Shell      string            `json:"shell,omitempty"`
+	Cwd        string            `json:"cwd,omitempty"`
+	Cols       int               `json:"cols,omitempty"`
+	Rows       int               `json:"rows,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+}
+
+type ConsoleOpened struct {
+	Session ConsoleID `json:"session"`
+	Error   *Error    `json:"error,omitempty"`
+}
+
+type ConsoleData struct {
+	Session ConsoleID `json:"session"`
+	Stream  string    `json:"stream"` // "in" | "out"
+	Data    []byte    `json:"data"`
+}
+
+type ConsoleResize struct {
+	Session ConsoleID `json:"session"`
+	Cols    int       `json:"cols"`
+	Rows    int       `json:"rows"`
+}
+
+type ConsoleAck struct {
+	Session ConsoleID `json:"session"`
+	Bytes   int       `json:"bytes"`
+}
+
+type ConsoleClose struct {
+	Session ConsoleID `json:"session"`
+	Reason  string    `json:"reason,omitempty"`
+}
+
+type ConsoleExit struct {
+	Session  ConsoleID `json:"session"`
+	ExitCode int       `json:"exit_code"`
+	Error    string    `json:"error,omitempty"`
+}
+
+// ---- file transfer control frames (data travels over HTTP /v1/xfer)
+
+type XferOffer struct {
+	Transfer       TransferID `json:"transfer"`
+	Direction      string     `json:"direction"` // "upload" | "download"
+	Path           string     `json:"path"`
+	Grant          string     `json:"grant"`
+	ExpectedSHA256 string     `json:"expected_sha256,omitempty"`
+	ExpectedSize   int64      `json:"expected_size,omitempty"`
+}
+
+type XferDone struct {
+	Transfer TransferID `json:"transfer"`
+	SHA256   string     `json:"sha256,omitempty"`
+	Size     int64      `json:"size,omitempty"`
+	Path     string     `json:"path,omitempty"`
+	Error    *Error     `json:"error,omitempty"`
 }

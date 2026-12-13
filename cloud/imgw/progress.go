@@ -3,7 +3,7 @@ package imgw
 import (
 	"context"
 	"log"
-	"slices"
+	"reflect"
 	"time"
 
 	c "github.com/Ackenieo/ssrconnecter/contracts"
@@ -20,18 +20,20 @@ type taskProgress struct {
 }
 
 type progressMessage struct {
-	text     string
-	entities []tgMessageEntity
-	fallback string
+	text string
+	card *ResultCard
 }
 
 func (m progressMessage) equal(other progressMessage) bool {
-	return m.text == other.text && m.fallback == other.fallback && slices.Equal(m.entities, other.entities)
+	return m.text == other.text && reflect.DeepEqual(m.card, other.card)
 }
 
 func (g *Gateway) trackTaskProgress(taskID c.TaskID, ref c.IMMessageRef, initialText string) {
 	if taskID == "" || ref.MessageID == "" {
 		return
+	}
+	if err := g.saveRoute(taskID, ref); err != nil {
+		log.Printf("imgw: save route %s: %v", taskID, err)
 	}
 	g.mu.Lock()
 	g.progress[taskID] = &taskProgress{
@@ -62,6 +64,13 @@ func (g *Gateway) refreshSubmittedTasks(ctx context.Context) {
 		}
 		task, err := g.deps.Tasks.Get(ctx, id)
 		if err != nil {
+			if c.IsCode(err, c.CodeNotFound) {
+				g.mu.Lock()
+				delete(g.progress, id)
+				g.mu.Unlock()
+				g.forgetRoute(id)
+				continue
+			}
 			log.Printf("imgw: refresh task %s: %s", id, safeErrorText(err))
 			continue
 		}
@@ -73,10 +82,15 @@ func (g *Gateway) refreshSubmittedTasks(ctx context.Context) {
 		}
 		if terminal {
 			g.mu.Lock()
-			if p := g.progress[id]; p != nil && !p.dirty && p.lastMessage.equal(message) {
+			p := g.progress[id]
+			done := p != nil && !p.dirty && p.lastMessage.equal(message)
+			if done {
 				delete(g.progress, id)
 			}
 			g.mu.Unlock()
+			if done {
+				g.forgetRoute(id)
+			}
 		}
 	}
 }
@@ -140,7 +154,7 @@ func (g *Gateway) initLazyProgress(ctx context.Context, taskID c.TaskID, text st
 	if err != nil {
 		return err
 	}
-	chat, ok := g.lookupChat(task.CreatedBy)
+	chat, ok := g.taskChat(task)
 	if !ok {
 		return nil
 	}

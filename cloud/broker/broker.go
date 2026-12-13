@@ -35,6 +35,8 @@ type Deps struct {
 	Grants         c.GrantStore
 	Confirm        c.ConfirmGate
 	VCS            c.VCSAdmin
+	BootKey        c.BootKeyService
+	Xfer           c.TransferService
 	OnTaskProgress func(ctx context.Context, taskID c.TaskID, text string)
 }
 
@@ -42,11 +44,13 @@ type Deps struct {
 type Router struct {
 	deps Deps
 
-	mu       sync.RWMutex
-	sessions map[c.MachineID]*session
-	pending  map[c.ToolCallID]*pendingCall
-	waiters  map[c.TaskID][]chan struct{}
-	closed   bool
+	mu          sync.RWMutex
+	sessions    map[c.MachineID]*session
+	pending     map[c.ToolCallID]*pendingCall
+	pendingXfer map[c.TransferID]*pendingXfer
+	waiters     map[c.TaskID][]chan struct{}
+	consoles    map[c.ConsoleID]*consoleRelay
+	closed      bool
 
 	wg sync.WaitGroup
 }
@@ -59,10 +63,12 @@ func NewRouter(deps Deps) *Router {
 		deps.Clock = c.SystemClock{}
 	}
 	return &Router{
-		deps:     deps,
-		sessions: make(map[c.MachineID]*session),
-		pending:  make(map[c.ToolCallID]*pendingCall),
-		waiters:  make(map[c.TaskID][]chan struct{}),
+		deps:        deps,
+		sessions:    make(map[c.MachineID]*session),
+		pending:     make(map[c.ToolCallID]*pendingCall),
+		pendingXfer: make(map[c.TransferID]*pendingXfer),
+		waiters:     make(map[c.TaskID][]chan struct{}),
+		consoles:    make(map[c.ConsoleID]*consoleRelay),
 	}
 }
 
@@ -244,6 +250,11 @@ func (s *Server) CancelTask(ctx context.Context, machine c.MachineID, task c.Tas
 		return s.router.Send(ctx, machine, env)
 	}
 	return s.core.CancelTask(ctx, machine, task, reason)
+}
+
+// BroadcastBootKey pushes a new startup private key to all online machines.
+func (s *Server) BroadcastBootKey(ctx context.Context, bundle c.BootKeyBundle) int {
+	return s.core.BroadcastBootKey(ctx, bundle)
 }
 
 // Close stops all active sessions managed by the server.

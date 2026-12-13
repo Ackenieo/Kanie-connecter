@@ -189,11 +189,20 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	clientKeyID := strings.TrimSpace(r.Header.Get(c.HeaderMachineKeyID))
+	if s.deps.BootKey != nil {
+		w.Header().Set(c.HeaderAuthMode, c.AuthModeBootKey)
+	}
+
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(maxReadLimit)
+
+	if !s.authenticateBootKey(r.Context(), conn, m, clientKeyID) {
+		return
+	}
 
 	helloCtx, helloCancel := context.WithTimeout(r.Context(), handshakeTimeout)
 	var helloEnv c.Envelope
@@ -297,6 +306,7 @@ func (s *Server) loadHandshakeState(ctx context.Context, mid c.MachineID, runnin
 
 func (s *Server) readLoop(sess *session) {
 	defer func() {
+		s.core.closeConsolesForMachine(sess.machineID, "machine disconnected")
 		sess.close(websocket.StatusNormalClosure, "session closed")
 		sess.wg.Wait()
 
@@ -307,6 +317,7 @@ func (s *Server) readLoop(sess *session) {
 		s.core.mu.Unlock()
 
 		s.core.failPendingForSession(sess.machineID, sess.sessionID)
+		s.core.failPendingXfersForSession(sess.machineID, sess.sessionID)
 		if s.deps.Audit != nil {
 			aCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = s.deps.Audit.Append(aCtx, c.AuditEvent{
@@ -348,6 +359,10 @@ func (s *Server) dispatchFrame(sess *session, env c.Envelope) {
 		s.spawnSessionWork(sess, func() { s.handleMeshRequest(sess, env) })
 	case c.MsgConfirmRequest:
 		s.spawnSessionWork(sess, func() { s.handleConfirmRequest(sess, env) })
+	case c.MsgConsoleOpened, c.MsgConsoleData, c.MsgConsoleAck, c.MsgConsoleExit:
+		s.core.routeConsoleFrame(sess.machineID, env)
+	case c.MsgXferDone:
+		s.handleXferDone(env)
 	default:
 		s.sendReplyError(sess, env.ID, c.Errorf(c.CodeInvalidArgument, "unsupported message type %q", env.Type))
 	}

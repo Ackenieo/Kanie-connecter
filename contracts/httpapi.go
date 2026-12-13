@@ -4,19 +4,36 @@ import "net/http"
 
 // HTTP REST routes for meshctl <-> meshd administration and task operations.
 const (
-	RouteHealthz             = "/healthz"
-	RouteMachineSelfRegister = "/v1/machine/register"
-	RouteAdminUsers          = "/v1/admin/users"
-	RouteAdminUserBindCode   = "/v1/admin/users/{id}/bind-code"
-	RouteAdminMachines       = "/v1/admin/machines"
-	RouteAdminMachineRev     = "/v1/admin/machines/{id}/revoke"
-	RouteAdminMachineByID    = "/v1/admin/machines/{id}"
-	RouteAdminPeerRules      = "/v1/admin/peer-rules"
-	RouteTasks               = "/v1/tasks"
-	RouteTaskByID            = "/v1/tasks/{id}"
-	RouteTaskCancel          = "/v1/tasks/{id}/cancel"
-	RouteProjectMilestones   = "/v1/projects/{id}/milestones"
-	RouteProjectPromote      = "/v1/projects/{id}/promote"
+	RouteHealthz                = "/healthz"
+	RouteMachineChallenge       = "/v1/machine/challenge"
+	RouteMachineSelfRegister    = "/v1/machine/register"
+	RouteAdminBootKey           = "/v1/admin/boot-key"
+	RouteAdminBootKeyRecipients = "/v1/admin/boot-key/recipients"
+	RouteAdminBootKeyBroadcast  = "/v1/admin/boot-key/broadcast"
+	RouteAdminUsers             = "/v1/admin/users"
+	RouteAdminUserBindCode      = "/v1/admin/users/{id}/bind-code"
+	RouteAdminUserBootKey       = "/v1/admin/users/{id}/boot-key"
+	RouteAdminUserTokens        = "/v1/admin/users/{id}/tokens"
+	RouteAdminUserTokenRevoke   = "/v1/admin/user-tokens/{id}/revoke"
+	RouteAdminMachines          = "/v1/admin/machines"
+	RouteAdminMachineRev        = "/v1/admin/machines/{id}/revoke"
+	RouteAdminPeerRules         = "/v1/admin/peer-rules"
+	RouteUserMe                 = "/v1/user/me"
+	RouteUserMachines           = "/v1/user/machines"
+	RouteUserTasks              = "/v1/user/tasks"
+	RouteUserTaskByID           = "/v1/user/tasks/{id}"
+	RouteUserTaskCancel         = "/v1/user/tasks/{id}/cancel"
+	RouteConsoleAttach          = "/v1/console/attach"
+	RouteXferCreate             = "/v1/xfer"
+	RouteXferItem               = "/v1/xfer/{id}"
+	RouteXferDeliver            = "/v1/xfer/{id}/deliver"
+	RouteXferFetch              = "/v1/xfer/{id}/fetch"
+	RouteTasks                  = "/v1/tasks"
+	RouteTaskByID               = "/v1/tasks/{id}"
+	RouteTaskCancel             = "/v1/tasks/{id}/cancel"
+	RouteProjectMilestones      = "/v1/projects/{id}/milestones"
+	RouteProjectPromote         = "/v1/projects/{id}/promote"
+	RouteAdminMachineByID       = "/v1/admin/machines/{id}"
 )
 
 // CreateUserRequest creates a new team member.
@@ -25,10 +42,42 @@ type CreateUserRequest struct {
 	Role Role   `json:"role"`
 }
 
+// CreateUserTokenRequest issues a user-scoped bearer token (ut_...).
+type CreateUserTokenRequest struct {
+	Name string `json:"name"`
+}
+
+// CreateUserTokenResponse returns the created token metadata and one-time raw secret.
+type CreateUserTokenResponse struct {
+	Token    UserTokenInfo `json:"token"`
+	RawToken string        `json:"raw_token"`
+}
+
+// ListUserTokensResponse lists user-scoped API tokens.
+type ListUserTokensResponse struct {
+	Tokens []UserTokenInfo `json:"tokens"`
+}
+
 // BindCodeResponse returns a single-use IM binding code.
 type BindCodeResponse struct {
 	Code      string `json:"code"`
 	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+// SetBootKeyPolicyRequest updates whether a user receives startup key files via IM.
+type SetBootKeyPolicyRequest struct {
+	Policy BootKeyPolicy `json:"policy"`
+}
+
+// ListBootKeyRecipientsResponse lists users and their boot-key IM eligibility.
+type ListBootKeyRecipientsResponse struct {
+	Recipients []BootKeyRecipient `json:"recipients"`
+}
+
+// BroadcastBootKeyResponse reports the result of an on-demand IM key broadcast.
+type BroadcastBootKeyResponse struct {
+	KeyID string `json:"key_id"`
+	Sent  int    `json:"sent"`
 }
 
 // RegisterMachineRequest registers a machine and optionally sets sharing/caps.
@@ -40,12 +89,15 @@ type RegisterMachineRequest struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
-// SelfRegisterMachineRequest registers a machine directly on startup without admin auth.
+// SelfRegisterMachineRequest registers a machine on startup after proving
+// possession of the server's current startup key file.
 type SelfRegisterMachineRequest struct {
-	Name         string   `json:"name"`
-	Owner        UserID   `json:"owner,omitempty"`
-	Shared       bool     `json:"shared,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	Name               string   `json:"name"`
+	Owner              UserID   `json:"owner,omitempty"`
+	Shared             bool     `json:"shared,omitempty"`
+	Capabilities       []string `json:"capabilities,omitempty"`
+	ChallengeID        string   `json:"challenge_id,omitempty"`
+	ChallengePlaintext string   `json:"challenge_plaintext,omitempty"`
 }
 
 // RegisterMachineResponse returns the machine and its one-time bearer token.

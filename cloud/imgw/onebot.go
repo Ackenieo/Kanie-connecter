@@ -80,9 +80,11 @@ type oneBotEvent struct {
 type oneBotSegment struct {
 	Type string `json:"type"`
 	Data struct {
-		File string `json:"file"`
-		Name string `json:"name"`
-		URL  string `json:"url"`
+		Text   string `json:"text"`
+		FileID string `json:"file_id"`
+		File   string `json:"file"`
+		Name   string `json:"name"`
+		URL    string `json:"url"`
 	} `json:"data"`
 }
 
@@ -190,7 +192,11 @@ func oneBotContent(event oneBotEvent) (string, []Attachment) {
 	for _, segment := range segments {
 		switch segment.Type {
 		case "text":
-			text.WriteString(segment.Data.File)
+			if segment.Data.Text != "" {
+				text.WriteString(segment.Data.Text)
+			} else {
+				text.WriteString(segment.Data.File)
+			}
 		case "at":
 			text.WriteString(segment.Data.Name)
 		case "image":
@@ -200,7 +206,13 @@ func oneBotContent(event oneBotEvent) (string, []Attachment) {
 		case "video":
 			attachments = append(attachments, Attachment{Kind: "video", FileID: segment.Data.File, FileName: segment.Data.Name})
 		case "file":
-			attachments = append(attachments, Attachment{Kind: "document", FileID: segment.Data.File, FileName: segment.Data.Name})
+			id, name := segment.Data.FileID, segment.Data.Name
+			if id == "" {
+				id = segment.Data.File
+			} else if name == "" {
+				name = segment.Data.File
+			}
+			attachments = append(attachments, Attachment{Kind: "document", FileID: id, FileName: name})
 		}
 	}
 	return strings.TrimSpace(text.String()), attachments

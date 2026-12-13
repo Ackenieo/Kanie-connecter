@@ -274,20 +274,6 @@ func (m *MultiIM) editTaskPicker(ctx context.Context, ref c.IMMessageRef, text s
 	return picker.editTaskPicker(ctx, ref, text, buttons)
 }
 
-// editText routes rich Telegram-card edits; the gateway falls back to plain
-// Edit when the platform has no markup support.
-func (m *MultiIM) editText(ctx context.Context, ref c.IMMessageRef, text string, entities []tgMessageEntity) error {
-	adapter, err := m.require(ref.Chat.Platform)
-	if err != nil {
-		return err
-	}
-	editor, ok := adapter.(telegramCardEditor)
-	if !ok {
-		return c.Errorf(c.CodeInvalidArgument, "platform %q has no rich text editor", ref.Chat.Platform)
-	}
-	return editor.editText(ctx, ref, text, entities)
-}
-
 // WebhookHandler dispatches inbound HTTP pushes to the named adapter.
 func (m *MultiIM) WebhookHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -319,7 +305,7 @@ func (m *MultiIM) WebhookHandler() http.Handler {
 // without inline buttons; the gateway maps "approve/deny <id>" back to a
 // confirmation decision.
 func plainConfirmText(p c.ConfirmPrompt) string {
-	return p.Text + "\n\n回复 approve " + string(p.Confirm) + " 或 deny " + string(p.Confirm) + " 完成审批。"
+	return p.Text + "\n\n回复 /approve " + string(p.Confirm) + " 或 /deny " + string(p.Confirm) + " 完成审批。"
 }
 
 // httpJSON performs one platform API call and returns status and body; it

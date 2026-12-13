@@ -170,11 +170,22 @@ func (m Message) Inbound() (c.IMInbound, bool) {
 		return c.IMInbound{}, false
 	}
 	in := c.IMInbound{From: m.From, Chat: m.Chat}
+	// Scope routing, draft selection, approval and file staging to the same topic.
+	if m.Thread != "" {
+		in.Chat.ChatID += "\x1f" + m.Thread
+	}
 	switch m.Kind {
 	case MessageCallback:
 		return m.callbackInbound(in)
 	case MessageSystem:
 		return c.IMInbound{}, false
+	}
+	if len(m.Attachments) == 1 {
+		a := m.Attachments[0]
+		if a.Kind == "document" && a.FileID != "" {
+			in.Document = &c.IMDocument{FileID: a.FileID, FileName: a.FileName, Size: a.Size}
+			return in, true
+		}
 	}
 	if cmd, args, ok := parseSlashCommand(m.Text); ok {
 		in.Command, in.Args = cmd, args

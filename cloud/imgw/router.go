@@ -55,8 +55,15 @@ func (g *Gateway) runProgressFlusher(ctx context.Context) {
 }
 
 func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
+	if in.From.Platform != in.Chat.Platform {
+		return
+	}
 	if in.Confirm != "" {
 		g.handleConfirmDecision(ctx, in)
+		return
+	}
+	if in.Document != nil {
+		g.handleDocument(ctx, in)
 		return
 	}
 
@@ -65,7 +72,7 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "":
 		return
 	case "start", "help":
-		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /chat <prompt>, /status <task_id>, /cancel <task_id>, /approve|/deny <confirm_id> (or send a plain message after binding to run a task). Text, photos, files, voice and stickers are accepted; only text is used for tasks.")
+		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /chat <prompt>, /status <task_id>, /cancel <task_id>, /key, /push <machine> <dst_path>, /approve|/deny <confirm_id> (or send a plain message after binding to run a task). Text, photos, files, voice and stickers are accepted; send a document before /push.")
 	case "bind":
 		g.handleBind(ctx, in)
 	case "task", "chat":
@@ -80,8 +87,12 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 		g.handleStatus(ctx, in)
 	case "cancel":
 		g.handleCancel(ctx, in)
+	case "key":
+		g.handleKey(ctx, in)
+	case "push":
+		g.handlePush(ctx, in)
 	default:
-		g.reply(ctx, in.Chat, "unknown command; available: /bind, /task, /chat, /status, /cancel, /approve, /deny")
+		g.reply(ctx, in.Chat, "unknown command; available: /bind, /task, /chat, /status, /cancel, /approve, /deny, /key, /push")
 	}
 }
 
@@ -101,7 +112,7 @@ func (g *Gateway) handleBind(ctx context.Context, in c.IMInbound) {
 		return
 	}
 
-	g.rememberChat(user.ID, in.Chat)
+	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
 	g.appendAudit(ctx, c.AuditEvent{
 		Kind:       c.AuditUserBind,
 		Actor:      string(user.ID),
@@ -110,6 +121,154 @@ func (g *Gateway) handleBind(ctx context.Context, in c.IMInbound) {
 		Detail:     fmt.Sprintf("%s:%s", in.From.Platform, in.From.UserID),
 	})
 	g.reply(ctx, in.Chat, fmt.Sprintf("bound %s (%s)", user.Name, user.ID))
+}
+
+func (g *Gateway) handleKey(ctx context.Context, in c.IMInbound) {
+	if !privateKeyChat(ctx, g.deps.IM, in.Chat) {
+		g.reply(ctx, in.Chat, "key access denied: use a verified private file channel")
+		return
+	}
+	if g.deps.Dir == nil || g.deps.BootKey == nil {
+		g.reply(ctx, in.Chat, "boot key service unavailable")
+		return
+	}
+	user, err := g.deps.Dir.ResolveIM(ctx, in.From)
+	if err != nil {
+		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
+		return
+	}
+	if user.Disabled {
+		g.reply(ctx, in.Chat, "user is disabled")
+		return
+	}
+	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
+	store, ok := g.deps.Dir.(c.IMChatStore)
+	if !ok {
+		g.reply(ctx, in.Chat, "boot key policy store unavailable")
+		return
+	}
+	allowed, err := store.CanReceiveBootKey(ctx, user.ID)
+	if err != nil {
+		g.reply(ctx, in.Chat, fmt.Sprintf("key check failed: %s", safeErrorText(err)))
+		return
+	}
+	if !allowed {
+		g.appendAudit(ctx, c.AuditEvent{
+			Kind:       c.AuditAuthDenied,
+			Actor:      string(user.ID),
+			OnBehalfOf: user.ID,
+			Allowed:    false,
+			Code:       c.CodeDenied,
+			Detail:     "im /key denied: user not eligible for boot key",
+		})
+		g.reply(ctx, in.Chat, "boot key access denied: connect a machine with a key file first or ask an admin to grant access")
+		return
+	}
+	if err := g.sendBootKeyToChat(ctx, in.Chat, g.deps.BootKey.KeyID(), g.deps.BootKey.PrivateKeyPEM()); err != nil {
+		g.reply(ctx, in.Chat, fmt.Sprintf("send key failed: %s", safeErrorText(err)))
+	}
+}
+
+func (g *Gateway) handleDocument(ctx context.Context, in c.IMInbound) {
+	if g.deps.Dir == nil || g.deps.OnDocumentStaged == nil {
+		g.reply(ctx, in.Chat, "file staging unavailable")
+		return
+	}
+	adapter := adapterForChat(g.deps.IM, in.Chat)
+	if _, ok := adapter.(c.IMDocumentDownloader); !ok {
+		g.reply(ctx, in.Chat, "IM document download unsupported")
+		return
+	}
+	user, err := g.deps.Dir.ResolveIM(ctx, in.From)
+	if err != nil {
+		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
+		return
+	}
+	if user.Disabled {
+		g.reply(ctx, in.Chat, "user is disabled")
+		return
+	}
+	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
+
+	doc := *in.Document
+	if doc.Size < 0 || doc.Size > c.MaxTelegramDocumentBytes {
+		g.reply(ctx, in.Chat, fmt.Sprintf("file too large (max %d bytes)", c.MaxTelegramDocumentBytes))
+		return
+	}
+	rc, err := openDocument(ctx, adapter, doc.FileID)
+	if err != nil {
+		g.reply(ctx, in.Chat, fmt.Sprintf("download failed: %s", safeErrorText(err)))
+		return
+	}
+	defer rc.Close()
+
+	staged, err := g.deps.OnDocumentStaged(ctx, user, doc, &documentReader{rc, c.MaxTelegramDocumentBytes})
+	if err != nil {
+		g.reply(ctx, in.Chat, fmt.Sprintf("stage failed: %s", safeErrorText(err)))
+		return
+	}
+	g.mu.Lock()
+	now := g.now()
+	for k, old := range g.stagedXfer {
+		if !old.expires.After(now) {
+			delete(g.stagedXfer, k)
+		}
+	}
+	g.stagedXfer[stageKey{user.ID, in.Chat, in.From}] = stagedXferEntry{
+		expires:  now.Add(c.DefaultXferGrantTTL),
+		xferID:   staged.Transfer.ID,
+		grant:    staged.DownloadGrant,
+		fileName: staged.Transfer.FileName,
+	}
+	g.mu.Unlock()
+	g.reply(ctx, in.Chat, fmt.Sprintf("Staged %s (%d B) as %s. Use /push <machine> <dst_path> to deliver.",
+		staged.Transfer.FileName, staged.Transfer.Size, staged.Transfer.ID))
+}
+
+func (g *Gateway) handlePush(ctx context.Context, in c.IMInbound) {
+	if g.deps.Dir == nil || g.deps.OnXferDeliver == nil {
+		g.reply(ctx, in.Chat, "file push unavailable")
+		return
+	}
+	user, err := g.deps.Dir.ResolveIM(ctx, in.From)
+	if err != nil {
+		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
+		return
+	}
+	if user.Disabled {
+		g.reply(ctx, in.Chat, "user is disabled")
+		return
+	}
+	parts := strings.Fields(strings.TrimSpace(in.Args))
+	if len(parts) < 2 {
+		g.reply(ctx, in.Chat, "usage: /push <machine_id_or_name> <dst_path>")
+		return
+	}
+	machineRef := parts[0]
+	dstPath := strings.Join(parts[1:], " ")
+
+	// Reserve before dispatch. A second command may arrive while the first is in flight.
+	k := stageKey{user.ID, in.Chat, in.From}
+	g.mu.Lock()
+	entry, ok := g.stagedXfer[k]
+	delete(g.stagedXfer, k)
+	g.mu.Unlock()
+	if !ok || (!entry.expires.IsZero() && !entry.expires.After(g.now())) {
+		g.reply(ctx, in.Chat, "no staged file yet; send a document to the bot first")
+		return
+	}
+	if err := g.deps.OnXferDeliver(ctx, user, entry.xferID, machineRef, dstPath, entry.grant); err != nil {
+		if c.IsCode(err, c.CodeMachineOffline) || c.IsCode(err, c.CodeUnavailable) {
+			g.mu.Lock()
+			if _, newer := g.stagedXfer[k]; !newer {
+				g.stagedXfer[k] = entry
+			}
+			g.mu.Unlock()
+		}
+		g.reply(ctx, in.Chat, fmt.Sprintf("push failed: %s", safeErrorText(err)))
+		return
+	}
+	g.reply(ctx, in.Chat, fmt.Sprintf("Delivered %s (%s) to %s:%s", entry.fileName, entry.xferID, machineRef, dstPath))
 }
 
 func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound, cmd string) {
@@ -122,7 +281,7 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound, cmd string) {
 		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
 		return
 	}
-	g.rememberChat(user.ID, in.Chat)
+	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
 
 	prompt := strings.TrimSpace(in.Args)
 	if prompt == "" {
@@ -131,10 +290,11 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound, cmd string) {
 	}
 
 	var replyFormat string
-	if cmd == "chat" && in.Chat.Platform == "telegram" {
+	caps := capabilities(adapterForChat(g.deps.IM, in.Chat))
+	if cmd == "chat" && caps.Cards {
 		replyFormat = c.ReplyTelegramCard
 	}
-	if picker, ok := g.deps.IM.(buttonPicker); ok {
+	if picker, ok := g.deps.IM.(buttonPicker); ok && caps.InlineButtons {
 		g.showTaskPicker(ctx, picker, in, user, prompt, replyFormat)
 		return
 	}
@@ -168,14 +328,14 @@ func (g *Gateway) submitTask(ctx context.Context, chat c.IMChat, user c.UserID, 
 		g.finishTaskPicker(ctx, chat, ref, fmt.Sprintf("task rejected: %s", safeErrorText(err)))
 		return
 	}
-	if g.deps.OnTaskSubmitted != nil {
-		g.deps.OnTaskSubmitted(ctx, task)
-	}
 
 	initialText := formatTaskSummary(task)
 	taskRef := g.finishTaskPicker(ctx, chat, ref, initialText)
 	if taskRef.MessageID != "" {
 		g.trackTaskProgress(task.ID, taskRef, initialText)
+	}
+	if g.deps.OnTaskSubmitted != nil {
+		g.deps.OnTaskSubmitted(ctx, task)
 	}
 }
 
@@ -207,7 +367,7 @@ func (g *Gateway) handleCancel(ctx context.Context, in c.IMInbound) {
 		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
 		return
 	}
-	g.rememberChat(user.ID, in.Chat)
+	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
 
 	id := c.TaskID(strings.TrimSpace(in.Args))
 	if id == "" {

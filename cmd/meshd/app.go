@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 	"github.com/Ackenieo/ssrconnecter/cloud/memory"
 	"github.com/Ackenieo/ssrconnecter/cloud/scheduler"
 	"github.com/Ackenieo/ssrconnecter/cloud/vcs"
+	"github.com/Ackenieo/ssrconnecter/cloud/xfer"
 	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,6 +26,7 @@ import (
 
 type appConfig struct {
 	ReposRoot           string
+	XferDir             string
 	MaxGitPacks         int
 	DSN                 string
 	AdminToken          string
@@ -36,6 +42,7 @@ type appConfig struct {
 	OneBotAPIURL        string
 	OneBotAccessToken   string
 	OneBotSecret        string
+	BootKeyOut          string
 	InMemory            bool
 	DisableOpenRegister bool
 	SweepInterval       time.Duration
@@ -49,8 +56,10 @@ type meshApp struct {
 	mem       c.Memory
 	audit     c.AuditSink
 	grants    c.GrantStore
+	bootKey   *bootKeyManager
 	brokerSrv *broker.Server
 	vcsSrv    *vcs.Server
+	xferSrv   *xfer.Server
 	gateway   *imgw.Gateway
 	imEnabled bool
 	sweepInt  time.Duration
@@ -104,6 +113,20 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		grants = fakes.NewGrantStore(clock)
 	}
 
+	bootKey, err := newBootKeyManager(clock, dir)
+	if err != nil {
+		if pool != nil {
+			pool.Close()
+		}
+		return nil, err
+	}
+	if err := bootKey.WritePrivateKeyFile(cfg.BootKeyOut); err != nil {
+		if pool != nil {
+			pool.Close()
+		}
+		return nil, err
+	}
+
 	vcsSrv := vcs.NewServer(vcs.Config{
 		ReposRoot:          cfg.ReposRoot,
 		MaxConcurrentPacks: cfg.MaxGitPacks,
@@ -111,6 +134,21 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Grants:             grants,
 		Clock:              clock,
 	})
+	xferDir := cfg.XferDir
+	if xferDir == "" {
+		xferDir = filepath.Join(cfg.ReposRoot, "_xfer")
+	}
+	xferSrv, err := xfer.NewServer(xfer.Config{
+		RootDir: xferDir,
+		Clock:   clock,
+		Audit:   audit,
+	}, pool)
+	if err != nil {
+		if pool != nil {
+			pool.Close()
+		}
+		return nil, err
+	}
 
 	var imAdapter c.IM = fakes.NewIM()
 	adapters := imAdapters(cfg)
@@ -123,18 +161,14 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 			webhooks = multi.WebhookHandler()
 		}
 	}
-	gw := imgw.NewGateway(imgw.Config{TelegramBotToken: cfg.TelegramBotToken}, imgw.Deps{
-		IM:  imAdapter,
-		Dir: dir,
-		Tasks: notifyingTaskService{
-			TaskService: tasks,
-			notify: func(ctx context.Context, task c.Task) {
-				brokerSrv.NotifyOffer(ctx, task)
-			},
-		},
-		Audit:  audit,
-		Clock:  clock,
-		Grants: grants,
+	gw := imgw.NewGateway(imgw.Config{RouteDir: filepath.Join(cfg.ReposRoot, "_im_routes"), TelegramBotToken: cfg.TelegramBotToken}, imgw.Deps{
+		IM:      imAdapter,
+		Dir:     dir,
+		Tasks:   tasks,
+		Audit:   audit,
+		Clock:   clock,
+		Grants:  grants,
+		BootKey: bootKey,
 		OnTaskSubmitted: func(ctx context.Context, task c.Task) {
 			if brokerSrv != nil {
 				brokerSrv.NotifyOffer(ctx, task)
@@ -144,6 +178,21 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 			if brokerSrv != nil && task.Assigned != "" {
 				_ = brokerSrv.CancelTask(ctx, task.Assigned, task.ID, "cancelled via IM")
 			}
+		},
+		OnDocumentStaged: func(ctx context.Context, user c.User, doc c.IMDocument, r io.Reader) (c.CreateTransferResponse, error) {
+			name := doc.FileName
+			if name == "" {
+				name = "attachment.bin"
+			}
+			return xferSrv.StageReader(ctx, c.CreateTransferRequest{
+				CreatedBy: user.ID,
+				FileName:  name,
+				Size:      doc.Size,
+				DstPath:   name,
+			}, r)
+		},
+		OnXferDeliver: func(ctx context.Context, user c.User, xferID c.TransferID, machineRef, dstPath, grant string) error {
+			return deliverIMTransfer(ctx, dir, xferSrv, brokerSrv, user, xferID, machineRef, dstPath, grant)
 		},
 	})
 
@@ -163,6 +212,8 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Grants:         grants,
 		Confirm:        gw,
 		VCS:            vcsSrv,
+		BootKey:        bootKey,
+		Xfer:           xferSrv,
 		OnTaskProgress: onProgress,
 	})
 	brokerSrv = broker.NewServer(broker.Deps{
@@ -174,6 +225,8 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Grants:         grants,
 		Confirm:        gw,
 		VCS:            vcsSrv,
+		BootKey:        bootKey,
+		Xfer:           xferSrv,
 		OnTaskProgress: onProgress,
 	}, router)
 
@@ -181,9 +234,10 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 	mux.HandleFunc("GET "+c.RouteHealthz, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":       true,
-			"protocol": c.ProtocolVersion,
-			"postgres": pool != nil,
+			"ok":          true,
+			"protocol":    c.ProtocolVersion,
+			"postgres":    pool != nil,
+			"boot_key_id": bootKey.KeyID(),
 		})
 	})
 	brokerSrv.RegisterRoutes(mux)
@@ -198,9 +252,12 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		tasks:             tasks,
 		broker:            brokerSrv,
 		vcs:               vcsSrv,
+		xfer:              xferSrv,
 		grants:            grants,
 		audit:             audit,
 		clock:             clock,
+		bootKey:           bootKey,
+		gateway:           gw,
 		adminToken:        cfg.AdminToken,
 		devNoAuth:         cfg.InMemory && cfg.AdminToken == "",
 		allowOpenRegister: !cfg.DisableOpenRegister,
@@ -219,8 +276,10 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		mem:       mem,
 		audit:     audit,
 		grants:    grants,
+		bootKey:   bootKey,
 		brokerSrv: brokerSrv,
 		vcsSrv:    vcsSrv,
+		xferSrv:   xferSrv,
 		gateway:   gw,
 		imEnabled: imEnabled,
 		sweepInt:  sweep,
@@ -246,6 +305,73 @@ func imAdapters(cfg appConfig) []imgw.PlatformAdapter {
 	return adapters
 }
 
+func resolveMachineByRef(ctx context.Context, dir c.Directory, ref string) (c.Machine, error) {
+	machines, err := dir.Machines(ctx)
+	if err != nil {
+		return c.Machine{}, err
+	}
+	var matches []c.Machine
+	for _, m := range machines {
+		if string(m.ID) == ref {
+			return m, nil
+		}
+		if strings.EqualFold(m.Name, ref) {
+			matches = append(matches, m)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return c.Machine{}, c.Errorf(c.CodeInvalidArgument, "ambiguous machine name %q; use machine id", ref)
+	}
+	return c.Machine{}, c.Errorf(c.CodeNotFound, "machine %q not found", ref)
+}
+
+func deliverIMTransfer(
+	ctx context.Context,
+	dir c.Directory,
+	xferSrv *xfer.Server,
+	brokerSrv *broker.Server,
+	user c.User,
+	xferID c.TransferID,
+	machineRef, dstPath, grant string,
+) error {
+	if brokerSrv == nil || xferSrv == nil {
+		return c.Errorf(c.CodeUnavailable, "file transfer delivery unavailable")
+	}
+	target, err := resolveMachineByRef(ctx, dir, machineRef)
+	if err != nil {
+		return err
+	}
+	if target.Revoked {
+		return c.Errorf(c.CodeDenied, "machine %s is revoked", target.ID)
+	}
+	if !c.CanDispatch(user, target) {
+		return c.Errorf(c.CodeDenied, "forbidden on machine %s", target.ID)
+	}
+	rec, err := xferSrv.VerifyGrant(ctx, xferID, "download", grant)
+	if err != nil {
+		return err
+	}
+	done, err := brokerSrv.DispatchXferOffer(ctx, target.ID, c.XferOffer{
+		Transfer:       xferID,
+		Direction:      "download",
+		Path:           dstPath,
+		Grant:          grant,
+		ExpectedSHA256: rec.SHA256,
+		ExpectedSize:   rec.Size,
+	})
+	if err != nil {
+		return err
+	}
+	if done.Error != nil {
+		return done.Error
+	}
+	_ = xferSrv.MarkDelivered(ctx, xferID)
+	return nil
+}
+
 func (a *meshApp) startBackground(ctx context.Context) {
 	bgCtx, cancel := context.WithCancel(ctx)
 	a.bgCancel = cancel
@@ -255,8 +381,23 @@ func (a *meshApp) startBackground(ctx context.Context) {
 		defer a.wg.Done()
 		scheduler.RunLeaseSweeper(bgCtx, a.tasks, a.sweepInt)
 	}()
+	if a.xferSrv != nil {
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			a.xferSrv.RunGC(bgCtx, 10*time.Minute)
+		}()
+	}
 
 	if a.imEnabled {
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			bCtx, bCancel := context.WithTimeout(bgCtx, 30*time.Second)
+			defer bCancel()
+			sent := a.gateway.BroadcastBootKey(bCtx)
+			log.Printf("boot key broadcast to IM complete (key_id=%s, chats=%d)", a.bootKey.KeyID(), sent)
+		}()
 		a.wg.Add(1)
 		go func() {
 			defer a.wg.Done()

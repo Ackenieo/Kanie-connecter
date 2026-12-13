@@ -11,10 +11,11 @@ import (
 
 func (t *telegramIM) sendTaskPicker(ctx context.Context, chat c.IMChat, text string, buttons [][]Button) (c.IMMessageRef, error) {
 	payload := struct {
+		Thread int64                  `json:"message_thread_id,omitempty"`
 		ChatID string                 `json:"chat_id"`
 		Text   string                 `json:"text"`
 		Markup tgInlineKeyboardMarkup `json:"reply_markup"`
-	}{ChatID: chat.ChatID, Text: text, Markup: tgKeyboard(buttons)}
+	}{ChatID: roomID(chat.ChatID), Thread: tgTopic(chat.ChatID), Text: text, Markup: tgKeyboard(buttons)}
 	var msg tgMessage
 	if err := t.call(ctx, "sendMessage", payload, &msg); err != nil {
 		return c.IMMessageRef{}, err
@@ -32,7 +33,7 @@ func (t *telegramIM) editTaskPicker(ctx context.Context, ref c.IMMessageRef, tex
 		MessageID int64                  `json:"message_id"`
 		Text      string                 `json:"text"`
 		Markup    tgInlineKeyboardMarkup `json:"reply_markup"`
-	}{ChatID: ref.Chat.ChatID, MessageID: id, Text: text, Markup: tgKeyboard(buttons)}
+	}{ChatID: roomID(ref.Chat.ChatID), MessageID: id, Text: text, Markup: tgKeyboard(buttons)}
 	err = t.call(ctx, "editMessageText", payload, nil)
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "message is not modified") {
 		return nil

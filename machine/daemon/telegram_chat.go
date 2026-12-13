@@ -38,7 +38,7 @@ func (d *Daemon) buildTaskBrief(task c.Task, brief *c.Brief) string {
 }
 
 // taskAttachments extracts the cloud-side manifest of media that accompanied a
-// prompt. The files never leave Telegram, so this only lets the agent name what
+// prompt. The prompt carries metadata only, so this only lets the agent name what
 // was sent instead of pretending it could read the content.
 func taskAttachments(prompt string) []string {
 	var manifest string
@@ -65,7 +65,7 @@ func attachmentBrief(prompt string) string {
 		return ""
 	}
 	return fmt.Sprintf(
-		"[Mesh Attachments] The cloud received %d attachment(s) with this task that exist only on the Telegram side: %s. "+
+		"[Mesh Attachments] The cloud received %d attachment(s) with this task from the messaging platform: %s. "+
 			"The workspace has no access to those files, so do not claim to have opened, viewed or parsed them; "+
 			"if the answer depends on their content, say what text you need instead.",
 		len(items), strings.Join(items, "；"),

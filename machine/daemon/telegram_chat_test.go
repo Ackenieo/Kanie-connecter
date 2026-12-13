@@ -12,9 +12,9 @@ import (
 )
 
 func TestTaskBriefAddsTelegramSkillOnlyForTelegramCard(t *testing.T) {
-	d := &Daemon{}
+	d := &Daemon{prov: provider.NewScript()}
 	brief := &c.Brief{Text: "project context"}
-	if got := d.buildTaskBrief(c.Task{}, brief); got != brief.Text {
+	if got := d.buildTaskBrief(c.Task{}, brief); got != d.buildAuthorityBrief(brief) || !strings.Contains(got, brief.Text) || strings.Contains(got, c.ReplyTelegramCard) {
 		t.Fatalf("ordinary task brief = %q", got)
 	}
 	task := c.Task{ReplyFormat: c.ReplyTelegramCard}
@@ -120,7 +120,7 @@ func TestTaskAttachmentsFromPrompt(t *testing.T) {
 }
 
 func TestTaskBriefExplainsCloudOnlyAttachments(t *testing.T) {
-	d := &Daemon{}
+	d := &Daemon{prov: provider.NewScript()}
 	brief := &c.Brief{Text: "project context"}
 	prompt := "看图\n\n[附件] 图片 1280×720 2KB\n（云端可见，机器端暂不可读取文件内容）"
 

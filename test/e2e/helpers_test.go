@@ -24,6 +24,7 @@ import (
 	"github.com/Ackenieo/ssrconnecter/cloud/memory"
 	"github.com/Ackenieo/ssrconnecter/cloud/scheduler"
 	"github.com/Ackenieo/ssrconnecter/cloud/vcs"
+	"github.com/Ackenieo/ssrconnecter/cloud/xfer"
 	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 	"github.com/Ackenieo/ssrconnecter/machine/provider"
@@ -42,6 +43,7 @@ type realStack struct {
 	im         *notifyIM
 	gw         *imgw.Gateway
 	vcsSrv     *vcs.Server
+	xferSrv    *xfer.Server
 	router     *broker.Router
 	brokerSrv  *broker.Server
 	httpSrv    *httptest.Server
@@ -117,6 +119,14 @@ func newRealStack(t *testing.T) *realStack {
 		Grants:             grants,
 		Clock:              clk,
 	})
+	xferSrv, err := xfer.NewServer(xfer.Config{
+		RootDir: filepath.Join(reposRoot, "_xfer"),
+		Clock:   clk,
+		Audit:   audit,
+	}, pool)
+	if err != nil {
+		t.Fatalf("xfer.NewServer: %v", err)
+	}
 	deps := broker.Deps{
 		Dir:     dir,
 		Tasks:   tasks,
@@ -126,6 +136,7 @@ func newRealStack(t *testing.T) *realStack {
 		Grants:  grants,
 		Confirm: gw,
 		VCS:     vcsSrv,
+		Xfer:    xferSrv,
 	}
 	router := broker.NewRouter(deps)
 	brokerSrv = broker.NewServer(deps, router)
@@ -137,8 +148,27 @@ func newRealStack(t *testing.T) *realStack {
 	})
 	brokerSrv.RegisterRoutes(mux)
 	vcsSrv.RegisterRoutes(mux)
+	mux.HandleFunc("GET "+c.RouteConsoleAttach, func(w http.ResponseWriter, r *http.Request) {
+		hdr := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(hdr, prefix) {
+			http.Error(w, "missing bearer token", http.StatusUnauthorized)
+			return
+		}
+		tok := strings.TrimSpace(strings.TrimPrefix(hdr, prefix))
+		if tok == adminTok {
+			brokerSrv.ServeConsoleAttach(w, r, c.User{ID: "usr_admin", Name: "admin", Role: c.RoleAdmin})
+			return
+		}
+		actor, uErr := dir.AuthenticateUser(r.Context(), tok)
+		if uErr != nil {
+			http.Error(w, uErr.Error(), http.StatusUnauthorized)
+			return
+		}
+		brokerSrv.ServeConsoleAttach(w, r, actor)
+	})
 	(&restAPI{
-		dir: dir, tasks: tasks, broker: brokerSrv, vcs: vcsSrv,
+		dir: dir, tasks: tasks, broker: brokerSrv, vcs: vcsSrv, xfer: xferSrv,
 		grants: grants, audit: audit, clock: clk, adminToken: adminTok,
 	}).register(mux)
 
@@ -164,7 +194,7 @@ func newRealStack(t *testing.T) *realStack {
 	return &realStack{
 		pool: pool, clk: clk, dir: dir, tasks: tasks, mem: mem,
 		audit: audit, fakesAudit: fakesAudit, grants: grants, im: im,
-		gw: gw, vcsSrv: vcsSrv, router: router, brokerSrv: brokerSrv,
+		gw: gw, vcsSrv: vcsSrv, xferSrv: xferSrv, router: router, brokerSrv: brokerSrv,
 		httpSrv: httpSrv, adminToken: adminTok, reposRoot: reposRoot,
 	}
 }

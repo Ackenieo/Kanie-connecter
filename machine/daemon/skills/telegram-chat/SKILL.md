@@ -1,6 +1,6 @@
 ---
 name: telegram-chat
-description: Format the final reply for a Mesh Telegram chat task.
+description: Format the final reply for a Mesh chat task with structured results.
 ---
 For a final reply that benefits from a card, emit one JSON object with this shape:
 {"title":"Short summary","fields":[{"label":"Status","value":"Passed"}],"checklist":[{"text":"Run tests","done":true}],"details":"Optional extra context"}

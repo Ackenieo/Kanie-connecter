@@ -168,7 +168,15 @@ func (f *feishuIM) ServeWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]int{"code": 0})
 		return
 	}
-	if !f.inbox.dispatch(context.WithoutCancel(r.Context()), inbound) {
+	ctx := context.WithoutCancel(r.Context())
+	// Only the authenticated event proves this specific conversation is private.
+	if inbound.Command == "key" && (f.verificationToken != "" || f.encryptKey != "") && envelope.Header.AppID == f.appID {
+		var event feishuMessageEvent
+		if json.Unmarshal(envelope.Event, &event) == nil && event.Message.ChatType == "p2p" {
+			ctx = context.WithValue(ctx, privateFeishuChat{}, inbound.Chat)
+		}
+	}
+	if !f.inbox.dispatch(ctx, inbound) {
 		http.Error(w, "gateway not running", http.StatusServiceUnavailable)
 		return
 	}
@@ -264,7 +272,22 @@ func feishuMessageToInbound(raw json.RawMessage) (c.IMInbound, bool) {
 		// Images/files/audio never reach the task pipeline; explain that the
 		// pipeline is text-only instead of dropping the update silently.
 		message.Kind = MessageMedia
-		message.Attachments = []Attachment{{Kind: feishuAttachmentKind(event.Message.MessageType)}}
+		a := Attachment{Kind: feishuAttachmentKind(event.Message.MessageType)}
+		var file struct {
+			Key   string `json:"file_key"`
+			Name  string `json:"file_name"`
+			Image string `json:"image_key"`
+		}
+		if json.Unmarshal([]byte(event.Message.Content), &file) == nil {
+			a.FileName = file.Name
+			if file.Key == "" {
+				file.Key = file.Image
+			}
+			if file.Key != "" && event.Message.MessageID != "" {
+				a.FileID = event.Message.MessageID + "/" + file.Key
+			}
+		}
+		message.Attachments = []Attachment{a}
 	}
 	return message.Inbound()
 }
@@ -392,12 +415,10 @@ func (f *feishuIM) sendTaskPicker(ctx context.Context, chat c.IMChat, text strin
 	return f.sendCard(ctx, chat, "选择执行机器", text, buttons)
 }
 
-// editTaskPicker updates the interactive card in place; once the picker is
-// resolved (no buttons) a card cannot become a text message, so the caller
-// falls back to sending a fresh text message.
+// Keep the same interactive message through selection, progress and completion.
 func (f *feishuIM) editTaskPicker(ctx context.Context, ref c.IMMessageRef, text string, buttons [][]Button) error {
 	if len(buttons) == 0 {
-		return c.Errorf(c.CodeInvalidArgument, "feishu card cannot be replaced by text")
+		return f.editStatus(ctx, ref, text)
 	}
 	return f.editCard(ctx, ref, "选择执行机器", text, buttons)
 }
@@ -524,7 +545,7 @@ func feishuCard(title, text string, buttons [][]Button) map[string]any {
 	elements := []any{
 		map[string]any{
 			"tag":  "div",
-			"text": map[string]any{"tag": "lark_md", "content": text},
+			"text": map[string]any{"tag": "plain_text", "content": text},
 		},
 	}
 	var actions []any

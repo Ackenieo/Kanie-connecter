@@ -2,7 +2,6 @@ package imgw
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"unicode/utf16"
 
@@ -17,24 +16,8 @@ type tgMessageEntity struct {
 	Length int    `json:"length"`
 }
 
-type telegramCardEditor interface {
-	editText(context.Context, c.IMMessageRef, string, []tgMessageEntity) error
-}
-
-func (g *Gateway) taskProgressMessage(task c.Task) progressMessage {
-	fallback := formatTaskSummary(task)
-	if _, ok := g.deps.IM.(telegramCardEditor); !ok {
-		return progressMessage{text: fallback}
-	}
-	if task.ReplyFormat != c.ReplyTelegramCard || task.State != c.TaskSucceeded || task.Result == nil {
-		return progressMessage{text: fallback}
-	}
+func (t *telegramIM) EditResult(ctx context.Context, ref c.IMMessageRef, card *ResultCard, fallback string) error {
 	fallback = truncateTelegramText(fallback)
-	card := task.Result.TelegramCard
-	if card == nil || !card.Valid() {
-		return progressMessage{text: fallback}
-	}
-
 	var text strings.Builder
 	title := singleCardLine(card.Title)
 	text.WriteString(title)
@@ -70,21 +53,13 @@ func (g *Gateway) taskProgressMessage(task c.Task) progressMessage {
 		size += 2 + length
 	}
 	if size > telegramTextLimit {
-		return progressMessage{text: fallback}
+		return t.Edit(ctx, ref, fallback)
 	}
-	return progressMessage{text: text.String(), entities: entities, fallback: fallback}
-}
-
-func (g *Gateway) editProgress(ctx context.Context, ref c.IMMessageRef, message progressMessage) error {
-	if editor, ok := g.deps.IM.(telegramCardEditor); ok && len(message.entities) > 0 {
-		err := editor.editText(ctx, ref, message.text, message.entities)
-		var apiErr *c.Error
-		if !errors.As(err, &apiErr) || apiErr.Code != c.CodeInvalidArgument {
-			return err
-		}
-		return g.deps.IM.Edit(ctx, ref, message.fallback)
+	err := t.editText(ctx, ref, text.String(), entities)
+	if c.IsCode(err, c.CodeInvalidArgument) {
+		return t.Edit(ctx, ref, fallback)
 	}
-	return g.deps.IM.Edit(ctx, ref, message.text)
+	return err
 }
 
 func singleCardLine(text string) string {
