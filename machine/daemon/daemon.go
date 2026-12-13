@@ -22,6 +22,7 @@ import (
 
 // Config configures a machine daemon instance.
 type Config struct {
+	MonitorOnly       bool // Exchange control heartbeats without exposing tools or accepting work.
 	CloudURL          string
 	XferURL           string
 	Token             string

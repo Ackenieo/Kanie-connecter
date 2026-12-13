@@ -68,6 +68,7 @@ func main() {
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
 	showTray := flag.Bool("tray", runtime.GOOS == "windows", "show cloud connection in the Windows notification area")
+	monitor := flag.Bool("monitor-only", false, "connect without accepting tasks or exposing tools")
 	theme := flag.String("tray-theme", "", "optional JSON file with Windows tray labels and colors")
 	flag.Parse()
 
@@ -113,6 +114,10 @@ func main() {
 		log.SetOutput(lf)
 	}
 
+	if *monitor {
+		cfg.InMemory = true
+	}
+
 	derivedVCS := cfg.VCSURL
 	if derivedVCS == "" && !cfg.InMemory {
 		derivedVCS = deriveVCSURL(cfg.CloudURL)
@@ -129,6 +134,9 @@ func main() {
 	availIDEs := provider.DetectAvailableIDEs()
 	clientCatalog := provider.BuildClientCatalog(ctx, availCLIs, availIDEs, cfg.ClientModels)
 	regCaps := appendRuntimeCaps(cfg.Caps, cfg.Provider, availCLIs, availIDEs)
+	if *monitor {
+		regCaps = []string{"monitor"}
+	}
 	id, err := resolveMachineIdentity(ctx, registerOpts{
 		CloudURL:       cfg.CloudURL,
 		RegisterURL:    cfg.RegisterURL,
@@ -138,6 +146,7 @@ func main() {
 		Token:          *token,
 		KeyFile:        cfg.KeyFile,
 		ExtraCaps:      regCaps,
+		MonitorOnly:    *monitor,
 		WaitForNetwork: true,
 	})
 	if err != nil {
@@ -165,6 +174,7 @@ func main() {
 		derivedXfer = deriveHTTPURL(cfg.CloudURL, "")
 	}
 	d := daemon.New(daemon.Config{
+		MonitorOnly:   *monitor,
 		CloudURL:      cfg.CloudURL,
 		XferURL:       derivedXfer,
 		Token:         id.Token,
