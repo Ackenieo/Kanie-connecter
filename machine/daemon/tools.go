@@ -349,6 +349,8 @@ func (d *Daemon) execMeshTool(ctx context.Context, at *activeTask, tool string, 
 			return &c.ToolResult{}, nil
 		}
 		return truncateToolResult(resp.Result), nil
+	case <-sess.closed:
+		return nil, c.Errorf(c.CodeUnavailable, "daemon disconnected")
 	case <-waitCtx.Done():
 		return nil, c.Errorf(c.CodeOutcomeUnknown, "%s timed out awaiting cloud response", tool)
 	}

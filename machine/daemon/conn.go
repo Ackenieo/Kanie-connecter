@@ -170,7 +170,6 @@ func (d *Daemon) dialCloud(ctx context.Context) (*websocket.Conn, bool, error) {
 func (d *Daemon) serveConn(runCtx context.Context, ws *websocket.Conn, needBootAuth bool) error {
 	ws.SetReadLimit(1 << 20)
 	sess := newWSSession(ws)
-	d.setConn(sess)
 	defer d.clearConn(sess)
 
 	connCtx, connCancel := context.WithCancel(runCtx)
@@ -221,6 +220,7 @@ func (d *Daemon) handleEnvelope(
 ) error {
 	switch env.Type {
 	case c.MsgWelcome:
+		d.setConn(sess)
 		var w c.Welcome
 		if err := env.Decode(&w); err == nil {
 			d.abandonTasks(w.Abandon)
