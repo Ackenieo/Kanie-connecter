@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -313,15 +314,20 @@ func TestCompanionSkillContentAndPrivacy(t *testing.T) {
 	for _, secret := range []string{
 		"BEGIN PRIVATE KEY",
 		"BEGIN RSA PRIVATE KEY",
-		"43.159.",
-		`C:\Users\`,
-		`D:\AAAWORK`,
 		"mch_01",
 		"usr_01",
-		"@163.com",
 	} {
 		if strings.Contains(companionSkillMarkdown, secret) {
 			t.Fatalf("companionSkillMarkdown leaked forbidden sensitive string %q", secret)
+		}
+	}
+	for _, pat := range []string{
+		`\b(?:\d{1,3}\.){3}\d{1,3}\b`,
+		`[A-Za-z]:\\`,
+		`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`,
+	} {
+		if m := regexp.MustCompile(pat).FindString(companionSkillMarkdown); m != "" {
+			t.Fatalf("companionSkillMarkdown matched forbidden sensitive pattern %q: %q", pat, m)
 		}
 	}
 }

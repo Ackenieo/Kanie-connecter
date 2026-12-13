@@ -38,7 +38,7 @@ func TestAgentConfigSaveLoadAndEnv(t *testing.T) {
 	}
 
 	cfg, err := normalizeAgentConfig(agentConfig{
-		CloudURL: "ws://43.159.133.11:8080/v1/machine/connect",
+		CloudURL: "ws://mesh.example.com:8080/v1/machine/connect",
 		WorkDir:  filepath.Join(dir, "rel-work"),
 		FSRoots:  []string{filepath.Join(dir, "extra-root")},
 		KeyFile:  filepath.Join(dir, "mesh.key"),
@@ -316,7 +316,7 @@ func TestRunServiceInstallStartStopStatusUninstall(t *testing.T) {
 
 			installArgs := append([]string{
 				"install",
-				"-cloud", "ws://43.159.133.11:8080/v1/machine/connect",
+				"-cloud", "ws://mesh.example.com:8080/v1/machine/connect",
 				"-workdir", work,
 				"-token", "tok-static-123",
 				"-provider", "agy",
