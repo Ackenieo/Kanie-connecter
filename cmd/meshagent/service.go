@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode/utf16"
 
 	c "github.com/machine-mesh/mesh/contracts"
 )
@@ -267,8 +268,59 @@ func installOSService(ctx context.Context, spec serviceSpec, homeDir string, sta
 	}
 }
 
+const windowsRunRegKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+
+func psSingleQuote(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
+func windowsHiddenStartScript(bin, cfg, wd string) string {
+	return fmt.Sprintf("Start-Process -WindowStyle Hidden -FilePath '%s' -ArgumentList '-config','%s' -WorkingDirectory '%s'",
+		psSingleQuote(bin), psSingleQuote(cfg), psSingleQuote(wd))
+}
+
+func windowsLogonRunValue(spec serviceSpec) string {
+	script := windowsHiddenStartScript(spec.BinaryPath, spec.ConfigPath, spec.WorkDir)
+	return fmt.Sprintf(`powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "%s"`,
+		strings.ReplaceAll(script, `"`, `\"`))
+}
+
+func extractRegSZValue(regOutput string) string {
+	for _, line := range strings.Split(regOutput, "\n") {
+		if idx := strings.Index(line, "REG_SZ"); idx >= 0 {
+			return strings.TrimSpace(line[idx+len("REG_SZ"):])
+		}
+	}
+	return ""
+}
+
+func extractWindowsStartScript(cmdLine string) string {
+	idx := strings.Index(cmdLine, "-Command ")
+	if idx < 0 {
+		return ""
+	}
+	script := strings.TrimSpace(cmdLine[idx+len("-Command "):])
+	if len(script) >= 2 && script[0] == '"' && script[len(script)-1] == '"' {
+		script = script[1 : len(script)-1]
+	}
+	return strings.ReplaceAll(script, `\"`, `"`)
+}
+
 func installWindowsTask(ctx context.Context, spec serviceSpec, startNow bool, runner cmdRunner) error {
-	body, err := renderWindowsTaskXML(spec)
+	if spec.Trigger == "logon" {
+		if out, err := runner(ctx, "reg", "add", windowsRunRegKey, "/v", spec.Name, "/t", "REG_SZ", "/d", windowsLogonRunValue(spec), "/f"); err != nil {
+			return c.Errorf(c.CodeInternal, "reg add Run key failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		if startNow {
+			script := windowsHiddenStartScript(spec.BinaryPath, spec.ConfigPath, spec.WorkDir)
+			if out, err := runner(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script); err != nil {
+				return c.Errorf(c.CodeInternal, "start meshagent failed: %v (%s)", err, strings.TrimSpace(string(out)))
+			}
+		}
+		return nil
+	}
+
+	xmlBytes, err := encodeWindowsTaskXML(spec)
 	if err != nil {
 		return err
 	}
@@ -278,7 +330,7 @@ func installWindowsTask(ctx context.Context, spec serviceSpec, startNow bool, ru
 	}
 	tmpPath := tmp.Name()
 	defer func() { _ = os.Remove(tmpPath) }()
-	if _, err := tmp.WriteString(body); err != nil {
+	if _, err := tmp.Write(xmlBytes); err != nil {
 		_ = tmp.Close()
 		return c.Errorf(c.CodeInternal, "write temp task xml: %v", err)
 	}
@@ -287,14 +339,15 @@ func installWindowsTask(ctx context.Context, spec serviceSpec, startNow bool, ru
 	}
 
 	args := []string{"/Create", "/TN", spec.Name, "/XML", tmpPath, "/F"}
-	if spec.RunAsUser != "" {
-		args = append(args, "/RU", spec.RunAsUser)
-		if spec.RunAsPassword != "" {
-			args = append(args, "/RP", spec.RunAsPassword)
-		}
+	if spec.RunAsUser != "" && spec.RunAsPassword != "" {
+		args = append(args, "/RU", spec.RunAsUser, "/RP", spec.RunAsPassword)
 	}
 	if out, err := runner(ctx, "schtasks", args...); err != nil {
-		return c.Errorf(c.CodeInternal, "schtasks create failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		msg := strings.TrimSpace(string(out))
+		if strings.Contains(strings.ToLower(msg), "access is denied") {
+			msg += " (hint: -trigger boot requires an Administrator terminal; use -trigger logon for current-user auto-start)"
+		}
+		return c.Errorf(c.CodeInternal, "schtasks create failed: %v (%s)", err, msg)
 	}
 	if startNow {
 		if out, err := runner(ctx, "schtasks", "/Run", "/TN", spec.Name); err != nil {
@@ -305,6 +358,13 @@ func installWindowsTask(ctx context.Context, spec serviceSpec, startNow bool, ru
 }
 
 func runWindowsLifecycle(ctx context.Context, action string, spec serviceSpec, out io.Writer, runner cmdRunner) error {
+	if _, qErr := runner(ctx, "schtasks", "/Query", "/TN", spec.Name); qErr == nil {
+		return runWindowsSchtasksLifecycle(ctx, action, spec, out, runner)
+	}
+	return runWindowsRunKeyLifecycle(ctx, action, spec, out, runner)
+}
+
+func runWindowsSchtasksLifecycle(ctx context.Context, action string, spec serviceSpec, out io.Writer, runner cmdRunner) error {
 	var args []string
 	switch action {
 	case "uninstall":
@@ -325,6 +385,60 @@ func runWindowsLifecycle(ctx context.Context, action string, spec serviceSpec, o
 		_, _ = out.Write(b)
 	}
 	return nil
+}
+
+func runWindowsRunKeyLifecycle(ctx context.Context, action string, spec serviceSpec, out io.Writer, runner cmdRunner) error {
+	switch action {
+	case "uninstall":
+		_, _ = runner(ctx, "powershell.exe", "-NoProfile", "-Command", "Get-Process -Name meshagent -ErrorAction SilentlyContinue | Stop-Process -Force") // best-effort
+		b, err := runner(ctx, "reg", "delete", windowsRunRegKey, "/v", spec.Name, "/f")
+		if err != nil {
+			return c.Errorf(c.CodeInternal, "reg delete Run key failed: %v (%s)", err, strings.TrimSpace(string(b)))
+		}
+		fmt.Fprintf(out, "uninstalled %s\n", spec.Name)
+		return nil
+	case "stop":
+		b, err := runner(ctx, "powershell.exe", "-NoProfile", "-Command", "Get-Process -Name meshagent -ErrorAction SilentlyContinue | Stop-Process -Force")
+		if err != nil {
+			return c.Errorf(c.CodeInternal, "stop meshagent failed: %v (%s)", err, strings.TrimSpace(string(b)))
+		}
+		fmt.Fprintf(out, "stopped %s\n", spec.Name)
+		return nil
+	case "start":
+		b, err := runner(ctx, "reg", "query", windowsRunRegKey, "/v", spec.Name)
+		if err != nil {
+			return c.Errorf(c.CodeNotFound, "service %q not installed in Run key: %v (%s)", spec.Name, err, strings.TrimSpace(string(b)))
+		}
+		cmdLine := extractRegSZValue(string(b))
+		if cmdLine == "" {
+			return c.Errorf(c.CodeInternal, "empty Run key command for %q", spec.Name)
+		}
+		var runOut []byte
+		if script := extractWindowsStartScript(cmdLine); script != "" {
+			runOut, err = runner(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+		} else {
+			runOut, err = runner(ctx, "cmd", "/C", cmdLine)
+		}
+		if err != nil {
+			return c.Errorf(c.CodeInternal, "start %s failed: %v (%s)", spec.Name, err, strings.TrimSpace(string(runOut)))
+		}
+		fmt.Fprintf(out, "started %s\n", spec.Name)
+		return nil
+	case "status":
+		b, err := runner(ctx, "reg", "query", windowsRunRegKey, "/v", spec.Name)
+		if err != nil {
+			return c.Errorf(c.CodeNotFound, "service %q not installed: %v (%s)", spec.Name, err, strings.TrimSpace(string(b)))
+		}
+		cntBytes, _ := runner(ctx, "powershell.exe", "-NoProfile", "-Command", "(Get-Process -Name meshagent -ErrorAction SilentlyContinue | Measure-Object).Count")
+		cnt := strings.TrimSpace(string(cntBytes))
+		if cnt == "" {
+			cnt = "unknown"
+		}
+		fmt.Fprintf(out, "RunKey: %s\\%s\nRunningProcesses: %s\n%s\n", windowsRunRegKey, spec.Name, cnt, strings.TrimSpace(string(b)))
+		return nil
+	default:
+		return c.Errorf(c.CodeInvalidArgument, "unknown action %q", action)
+	}
 }
 
 func systemdUnitPath(spec serviceSpec, homeDir string) string {
@@ -493,6 +607,26 @@ func renderWindowsTaskXML(spec serviceSpec) (string, error) {
   </Actions>
 </Task>
 `, triggerXML, userXML, logonType, cmd, cfgArg, workDir), nil
+}
+
+func encodeWindowsTaskXML(spec serviceSpec) ([]byte, error) {
+	body, err := renderWindowsTaskXML(spec)
+	if err != nil {
+		return nil, err
+	}
+	body = strings.Replace(body, `encoding="UTF-8"`, `encoding="UTF-16"`, 1)
+	return encodeUTF16LEBOM(body), nil
+}
+
+func encodeUTF16LEBOM(s string) []byte {
+	words := utf16.Encode([]rune(s))
+	out := make([]byte, 2+len(words)*2)
+	out[0], out[1] = 0xFF, 0xFE
+	for i, w := range words {
+		out[2+i*2] = byte(w)
+		out[2+i*2+1] = byte(w >> 8)
+	}
+	return out
 }
 
 func renderSystemdUnit(spec serviceSpec) string {

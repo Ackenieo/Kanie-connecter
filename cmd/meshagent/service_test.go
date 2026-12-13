@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	c "github.com/machine-mesh/mesh/contracts"
 )
@@ -236,6 +237,22 @@ func TestRenderServiceManifests(t *testing.T) {
 		t.Fatalf("unexpected logon XML: %s", logonXML)
 	}
 
+	rawUTF16, err := encodeWindowsTaskXML(spec)
+	if err != nil {
+		t.Fatalf("encodeWindowsTaskXML: %v", err)
+	}
+	if len(rawUTF16) < 4 || rawUTF16[0] != 0xFF || rawUTF16[1] != 0xFE {
+		t.Fatalf("expected UTF-16 LE BOM prefix")
+	}
+	words := make([]uint16, (len(rawUTF16)-2)/2)
+	for i := range words {
+		words[i] = uint16(rawUTF16[2+i*2]) | uint16(rawUTF16[2+i*2+1])<<8
+	}
+	decoded := string(utf16.Decode(words))
+	if !strings.Contains(decoded, `encoding="UTF-16"`) || !strings.Contains(decoded, "<LogonTrigger>") {
+		t.Fatalf("unexpected decoded UTF-16 task XML: %s", decoded)
+	}
+
 	sysUnit := renderSystemdUnit(serviceSpec{
 		Name:        "meshagent",
 		BinaryPath:  "/usr/local/bin/meshagent",
@@ -265,20 +282,35 @@ func TestRenderServiceManifests(t *testing.T) {
 
 func TestRunServiceInstallStartStopStatusUninstall(t *testing.T) {
 	for _, tc := range []struct {
+		name      string
 		goos      string
 		wantBin   string
 		extraFlag []string
+		noTask    bool
 	}{
-		{goos: "windows", wantBin: "schtasks", extraFlag: []string{"-trigger", "logon"}},
-		{goos: "linux", wantBin: "systemctl"},
-		{goos: "darwin", wantBin: "launchctl"},
+		{name: "windows-logon", goos: "windows", wantBin: "reg add " + windowsRunRegKey, extraFlag: []string{"-trigger", "logon"}, noTask: true},
+		{name: "windows-boot", goos: "windows", wantBin: "schtasks /Create", extraFlag: []string{"-trigger", "boot"}},
+		{name: "linux", goos: "linux", wantBin: "systemctl"},
+		{name: "darwin", goos: "darwin", wantBin: "launchctl"},
 	} {
-		t.Run(tc.goos, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			work := filepath.Join(home, "agent-work")
 			var cmds []string
 			runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
-				cmds = append(cmds, name+" "+strings.Join(args, " "))
+				line := name + " " + strings.Join(args, " ")
+				cmds = append(cmds, line)
+				if tc.noTask && name == "schtasks" && len(args) > 0 && args[0] == "/Query" {
+					return []byte("ERROR: The system cannot find the file specified."), c.Errorf(c.CodeNotFound, "no task")
+				}
+				if tc.noTask && name == "reg" && len(args) > 0 && args[0] == "query" {
+					val := windowsLogonRunValue(serviceSpec{
+						BinaryPath: `C:\mesh\meshagent.exe`,
+						ConfigPath: filepath.Join(work, agentConfigFileName),
+						WorkDir:    work,
+					})
+					return []byte("    MachineMeshAgent    REG_SZ    " + val + "\n"), nil
+				}
 				return []byte("ok\n"), nil
 			}
 
@@ -292,7 +324,7 @@ func TestRunServiceInstallStartStopStatusUninstall(t *testing.T) {
 
 			var out bytes.Buffer
 			if err := runServiceCmdWith(context.Background(), installArgs, &out, tc.goos, home, runner); err != nil {
-				t.Fatalf("service install(%s): %v", tc.goos, err)
+				t.Fatalf("service install(%s): %v", tc.name, err)
 			}
 			if !strings.Contains(out.String(), "installed service") {
 				t.Fatalf("unexpected install output: %q", out.String())
@@ -313,13 +345,26 @@ func TestRunServiceInstallStartStopStatusUninstall(t *testing.T) {
 			for _, act := range []string{"start", "stop", "status", "uninstall"} {
 				out.Reset()
 				if err := runServiceCmdWith(context.Background(), []string{act}, &out, tc.goos, home, runner); err != nil {
-					t.Fatalf("service %s(%s): %v", act, tc.goos, err)
+					t.Fatalf("service %s(%s): %v", act, tc.name, err)
 				}
 			}
 
 			joined := strings.Join(cmds, "\n")
 			if !strings.Contains(joined, tc.wantBin) {
-				t.Fatalf("expected %s calls, got:\n%s", tc.wantBin, joined)
+				t.Fatalf("expected %q calls, got:\n%s", tc.wantBin, joined)
+			}
+			if tc.name == "windows-logon" {
+				for _, want := range []string{"powershell.exe", "-Command Start-Process", "reg query " + windowsRunRegKey, "reg delete " + windowsRunRegKey} {
+					if !strings.Contains(joined, want) {
+						t.Fatalf("expected %q in logon flow, got:\n%s", want, joined)
+					}
+				}
+				if strings.Contains(joined, "cmd /C") {
+					t.Fatalf("windows-logon start should invoke powershell.exe directly instead of cmd /C:\n%s", joined)
+				}
+			}
+			if tc.name == "windows-boot" && strings.Contains(joined, "/RU") {
+				t.Fatalf("windows boot install without password must omit /RU to avoid stdin prompt:\n%s", joined)
 			}
 			if tc.goos == "linux" {
 				if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "meshagent.service")); !os.IsNotExist(err) {
