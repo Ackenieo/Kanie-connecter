@@ -57,6 +57,10 @@ const (
 	MsgConsoleAck    MsgType = "console.ack"
 	MsgConsoleClose  MsgType = "console.close"
 	MsgConsoleExit   MsgType = "console.exit"
+
+	// file transfer control notifications (binary bytes travel strictly via /v1/xfer HTTP)
+	MsgXferOffer MsgType = "xfer.offer"
+	MsgXferDone  MsgType = "xfer.done"
 )
 
 const (
@@ -155,7 +159,7 @@ func (o CallOrigin) IsLocal() bool { return o == OriginLocal }
 
 // LocalMeshTools are the mesh_* tools usable from OriginLocal. The rest need
 // a task (milestone, promote and memory scoping are task-bound).
-var LocalMeshTools = []string{ToolMachineList, ToolMachineCall, ToolDelegate, ToolTaskStatus}
+var LocalMeshTools = []string{ToolMachineList, ToolMachineCall, ToolDelegate, ToolTaskStatus, ToolFilePush, ToolFilePull}
 
 type CallRequest struct {
 	Call      ToolCallID      `json:"call"`
@@ -307,4 +311,23 @@ type ConsoleExit struct {
 	Session  ConsoleID `json:"session"`
 	ExitCode int       `json:"exit_code"`
 	Error    string    `json:"error,omitempty"`
+}
+
+// ---- file transfer control frames (data travels over HTTP /v1/xfer)
+
+type XferOffer struct {
+	Transfer       TransferID `json:"transfer"`
+	Direction      string     `json:"direction"` // "upload" | "download"
+	Path           string     `json:"path"`
+	Grant          string     `json:"grant"`
+	ExpectedSHA256 string     `json:"expected_sha256,omitempty"`
+	ExpectedSize   int64      `json:"expected_size,omitempty"`
+}
+
+type XferDone struct {
+	Transfer TransferID `json:"transfer"`
+	SHA256   string     `json:"sha256,omitempty"`
+	Size     int64      `json:"size,omitempty"`
+	Path     string     `json:"path,omitempty"`
+	Error    *Error     `json:"error,omitempty"`
 }

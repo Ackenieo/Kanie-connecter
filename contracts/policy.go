@@ -150,3 +150,23 @@ func CanConfirm(approver User, t Task, m Machine) bool {
 	}
 	return approver.ID == t.CreatedBy || approver.ID == m.Owner
 }
+
+// AuthorizeTransfer enforces cross-machine file transfer authorization:
+// neither machine may be revoked, peer reachability must hold for
+// "file_transfer" (self, same owner, or explicit PeerRule), and onBehalfOf
+// must be allowed to use target.
+func AuthorizeTransfer(caller, target Machine, onBehalfOf User, rules []PeerRule) error {
+	if caller.Revoked {
+		return Errorf(CodeDenied, "caller machine %s is revoked", caller.ID)
+	}
+	if target.Revoked {
+		return Errorf(CodeDenied, "target machine %s is revoked", target.ID)
+	}
+	if !PeerReachable(caller, target, rules, "file_transfer") {
+		return Errorf(CodeDenied, "no peer rule %s -> %s for file_transfer", caller.ID, target.ID)
+	}
+	if !CanDispatch(onBehalfOf, target) {
+		return Errorf(CodeDenied, "user %s may not transfer files to machine %s", onBehalfOf.ID, target.ID)
+	}
+	return nil
+}

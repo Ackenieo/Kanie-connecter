@@ -20,6 +20,8 @@ const (
 	AuditUserBind          AuditKind = "user.bind"
 	AuditConsoleOpen       AuditKind = "console_open"
 	AuditConsoleClose      AuditKind = "console_close"
+	AuditXferCreate        AuditKind = "xfer.create"
+	AuditXferComplete      AuditKind = "xfer.complete"
 )
 
 type AuditEvent struct {

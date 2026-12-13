@@ -117,4 +117,25 @@ func TestPolicy(t *testing.T) {
 			t.Error("admin must not approve on others' behalf")
 		}
 	})
+
+	t.Run("transfer", func(t *testing.T) {
+		ma2 := Machine{ID: NewMachineID(), Owner: alice.ID, Tools: LocalTools}
+		if err := AuthorizeTransfer(ma, ma2, alice, nil); err != nil {
+			t.Fatalf("same-owner transfer denied: %v", err)
+		}
+		if !IsCode(AuthorizeTransfer(ma, mb, alice, nil), CodeDenied) {
+			t.Fatal("expected CodeDenied for cross-owner transfer without peer rule")
+		}
+		mbShared := mb
+		mbShared.Dispatchers = []UserID{alice.ID}
+		rule := PeerRule{From: ma.ID, To: mbShared.ID, Tools: []string{"file_transfer"}}
+		if err := AuthorizeTransfer(ma, mbShared, alice, []PeerRule{rule}); err != nil {
+			t.Fatalf("explicit peer rule transfer denied: %v", err)
+		}
+		revoked := ma2
+		revoked.Revoked = true
+		if !IsCode(AuthorizeTransfer(ma, revoked, alice, nil), CodeDenied) {
+			t.Fatal("revoked target transfer must be denied")
+		}
+	})
 }
