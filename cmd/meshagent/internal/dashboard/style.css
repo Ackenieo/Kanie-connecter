@@ -1,0 +1,80 @@
+:root {
+  color-scheme:dark;
+  --background:#0a101b;
+  --card:#111c2c;
+  --border:#243349;
+  --text:#f0f5ff;
+  --muted:#98aac3;
+  --accent:#55dfc0;
+}
+* {box-sizing:border-box}
+body {margin:0;background:var(--background);color:var(--text);font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+[data-state] {--signal:#77b5ff}
+[data-state=online] {--signal:var(--accent)}
+[data-state=stale] {--signal:#ffc56d}
+[data-state=reconnecting],[data-state=unavailable] {--signal:#ff948d}
+header {border-bottom:1px solid var(--border);background:#0e1725}
+nav,main {width:min(100% - 48px,1024px);margin:auto}
+nav,.heading,h2,button,li {display:flex;align-items:center;gap:10px}
+nav {height:72px;color:var(--muted)}
+nav strong {font-size:20px;letter-spacing:-.6px;color:var(--text)}
+.divider {width:1px;height:18px;background:var(--border);margin:0 8px}
+svg {width:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.brand {width:32px;color:var(--accent)}
+button {font:inherit;font-size:14px;color:var(--text);cursor:pointer;background:var(--card);padding:7px 14px;border:1px solid #30435a;border-radius:8px;margin-left:auto}
+button:hover {color:var(--accent);border-color:currentColor}
+.heading,li {justify-content:space-between}
+main {padding:32px 0}
+h1,h2 {margin:0;font-size:26px;font-weight:600}
+h2 {font-size:17px}
+h2 svg {color:var(--accent)}
+small,footer,time,#protocol {color:var(--muted);font-size:14px}
+.panel,.history {margin-top:20px;background:var(--card);border:1px solid var(--border);border-radius:18px;overflow:hidden}
+.map {display:grid;grid-template-columns:27% 46% 27%;padding:56px 6% 38px;text-align:center;background:radial-gradient(ellipse at 50% 40%,#16626a26,transparent 68%),radial-gradient(#26374b 1px,transparent 1px) center/18px 18px}
+.node {min-width:0}
+.tile {margin:auto auto 22px;width:86px;height:86px;display:grid;place-items:center;border-radius:25px;color:#8dbaff;background:linear-gradient(150deg,#263d5d,#111e32);border:1px solid #41638a;box-shadow:0 0 0 9px #528ef20a,0 0 60px #578cdf17}
+.node:last-child .tile {color:var(--accent);border-color:#31726d;background:linear-gradient(150deg,#1a4949,#102c35)}
+.tile svg {width:54%;stroke-width:2.4}
+.node b,.node small {display:block;overflow-wrap:anywhere}
+.node b {font:600 18px/1.6 "Segoe UI",sans-serif}
+.node small {margin-top:4px;font-family:Consolas,"Microsoft YaHei",monospace}
+.link {padding-top:1px;color:var(--signal)}
+.link strong {font-size:18px}
+.wire {position:relative;border-top:2px dashed currentColor;margin:15px 0 14px}
+.wire:before,.wire:after,.wire i,li:before {content:"";width:8px;height:8px;background:var(--signal);border-radius:50%;box-shadow:0 0 12px currentColor}
+.wire:before,.wire:after,.wire i {position:absolute;top:-5px;left:0}
+.wire:after {left:auto;right:0}
+.wire i {display:none}
+body[data-state=online] .wire i {display:block;animation:beat 3s linear infinite}
+@keyframes beat {to {left:calc(100% - 8px)}}
+@media(prefers-reduced-motion:reduce){.wire i {animation:none!important}}
+#protocol,time,#updated {font-variant-numeric:tabular-nums}
+.metrics {display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--border);padding:24px 0}
+.metrics div {padding-left:16%;border-left:1px solid var(--border)}
+.metrics div:first-child {border:0}
+.metrics b {display:block;font-size:21px;font-weight:500;margin-top:6px;font-variant-numeric:tabular-nums}
+.history {padding:0 26px}
+.history .heading {height:66px}
+#clear {background:none;color:var(--muted);border:none;padding-right:0}
+#clear:hover {color:var(--text)}
+ol {margin:0;padding:0;max-height:260px;overflow:auto}
+ol:empty:after {content:"暂无记录";display:block;padding:16px 0;color:var(--muted)}
+li {border-top:1px solid var(--border);padding:15px 2px;gap:14px;font-size:14px}
+li:before {box-shadow:none}
+time {margin-left:auto;font-family:Consolas,monospace}
+footer {font-size:13px;margin:16px 2px}
+@media(max-width:650px) {
+  main,nav {width:calc(100% - 28px)}
+  main {padding:20px 0}
+  nav {height:60px}
+  nav span {display:none}
+  .map {padding:36px 4px 24px;grid-template-columns:32% 36% 32%}
+  .tile {width:60px;height:60px;border-radius:18px}
+  .link strong,.node b {font-size:14px}
+  .wire {margin:8px 0}
+  small,#protocol,.node small {font-size:12px}
+  .metrics {grid-template-columns:1fr 1fr;row-gap:20px}
+  .metrics b {font-size:18px}
+  .history {padding:0 16px}
+  h1 {font-size:22px}
+}

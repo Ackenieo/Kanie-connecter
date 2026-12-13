@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Machine Mesh · 连接监测</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body data-state="pending">
+<header><nav>
+<svg class="brand" viewBox="0 0 32 32" aria-hidden="true"><path d="m16 2 13 7v14l-13 7-13-7V9zm0 0v14m13 7-13-7-13 7M3 9l13 7 13-7M16 16v14"/></svg>
+<strong>Machine Mesh</strong><span class="divider"></span> <span>机器端</span>
+<button id="refresh"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6m2-12v6h-6"/></svg>刷新</button>
+</nav></header>
+<main>
+<div class="heading"><h1>连接监测</h1><small id="updated">正在读取状态</small></div>
+<section class="panel">
+<div class="map">
+<div class="node">
+<div class="tile"><svg viewBox="0 0 48 48"><rect x="6" y="7" width="36" height="26" rx="3"/><path d="M24 34v6m-9 1h18M7 26h34"/></svg></div>
+<b id="name">本机</b><small>本地机器</small>
+</div>
+<div class="link"><strong id="status" role="status">读取中</strong>
+<div class="wire"><i></i></div><span id="protocol">WebSocket</span></div>
+<div class="node">
+<div class="tile"><svg viewBox="0 0 48 48"><path d="M14 37a10 10 0 1 1 1-20 13 13 0 0 1 25 5 8 8 0 0 1-4 15Z"/><path d="m19 26 5-5 5 5m-5-5v11"/></svg></div>
+<b>meshd</b><small id="host">云端服务</small>
+</div>
+</div>
+<div class="metrics">
+<div><small>最近响应</small><b id="last">—</b></div>
+<div><small>距离上次响应</small><b id="age">—</b></div>
+<div><small>心跳间隔</small><b id="interval">—</b></div>
+<div><small>运行模式</small><b id="mode">—</b></div>
+</div>
+</section>
+<section class="history">
+<div class="heading"><h2><svg viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>连接记录</h2>
+<button id="clear">清空记录</button></div>
+<ol id="events"></ol>
+</section>
+<footer>记录仅保留在当前页面，最多显示最近 30 条。</footer>
+</main></body></html>

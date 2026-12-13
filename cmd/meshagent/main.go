@@ -14,8 +14,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
+	"github.com/machine-mesh/mesh/cmd/meshagent/internal/dashboard"
 	"github.com/machine-mesh/mesh/cmd/meshagent/internal/tray"
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/machine/daemon"
@@ -68,6 +70,9 @@ func main() {
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
 	showTray := flag.Bool("tray", runtime.GOOS == "windows", "show cloud connection in the Windows notification area")
+	gui := flag.Bool("gui", false, "serve local connection dashboard")
+	guiPort := flag.Int("gui-port", 18761, "loopback dashboard port (0 for automatic)")
+	guiDir := flag.String("gui-dir", "", "override dashboard HTML, CSS or JS from this directory")
 	monitor := flag.Bool("monitor-only", false, "connect without accepting tasks or exposing tools")
 	theme := flag.String("tray-theme", "", "optional JSON file with Windows tray labels and colors")
 	flag.Parse()
@@ -192,27 +197,27 @@ func main() {
 
 	log.Printf("meshagent starting (machine_id=%s, name=%s, cloud=%s, vcs=%s, inmemory=%v, provider=%s, clis=%v, ides=%v, tools=%d)",
 		id.MachineID, id.Name, cfg.CloudURL, derivedVCS, cfg.InMemory, cfg.Provider, availCLIs, availIDEs, len(d.ToolSpecs()))
-	if err := runAgent(ctx, d, *showTray, *theme); err != nil {
+	var views sync.WaitGroup
+	if *gui {
+		views.Go(func() {
+			if err := dashboard.Run(ctx, *guiPort, *guiDir, id.Name, cfg.CloudURL, *monitor, d.ConnectionStatus); err != nil {
+				log.Printf("GUI unavailable: %v", err)
+			}
+		})
+	}
+	if *showTray {
+		views.Go(func() {
+			if err := tray.Run(ctx, d.ConnectionStatus, *theme); err != nil {
+				log.Printf("tray unavailable: %v", err)
+			}
+		})
+	}
+	err = d.Run(ctx)
+	stop()
+	views.Wait()
+	if err != nil {
 		log.Fatal(err)
 	}
-}
-
-func runAgent(ctx context.Context, d *daemon.Daemon, enabled bool, theme string) error {
-	if !enabled {
-		return d.Run(ctx)
-	}
-	uiCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := tray.Run(uiCtx, d.ConnectionStatus, theme); err != nil {
-			log.Printf("tray unavailable: %v", err)
-		}
-	}()
-	err := d.Run(ctx)
-	cancel()
-	<-done
-	return err
 }
 
 func mergeAgentFlags(base, over agentConfig, setFlags map[string]bool) agentConfig {

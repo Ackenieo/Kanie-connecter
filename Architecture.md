@@ -30,7 +30,8 @@
 
 ### `cmd/` — 进程组装入口
 - `cmd/meshd/{main,app,bootkey,http_api,user_api,xfer_api,xfer_api_test,migrate,audit_pg,grants_pg,meshd_test,user_api_test,bootkey_test}.go`：云端单二进制组装、启动 RSA 密钥生成与下发、内嵌幂等 SQL 迁移、Postgres 审计/Grant、管理员、`/v1/user/*`、`/v1/console/attach` 与 `/v1/xfer/*` REST 接口与租约/暂存清扫
-- `cmd/meshagent/{main,config,service,register,register_test,service_test}.go`：机器端守护进程入口（支持 `mcp-stdio`/`mcp-config`/`service install|uninstall|start|stop|status` 子模式、`-config` 持久化 `agent.json` 与滚动日志、`-clis` 多 CLI 自动探测注册、`-key` 密钥文件 `Katieo` 解密自注册及开机无网退避重试、本地 `machine.json`/`mesh.key` 持久化及 `wsclient.NewGit` / `-inmemory` 切换）
+- `cmd/meshagent/{main,config,service,register,register_test,service_test}.go`：机器端守护进程入口（支持 `mcp-stdio`/`mcp-config`/`service install|uninstall|start|stop|status` 子模式、`-config` 持久化 `agent.json` 与滚动日志、`-clis` 多 CLI 自动探测注册、`-key` 密钥文件 `Katieo` 解密自注册及开机无网退避重试、本地 `machine.json`/`mesh.key` 持久化及 `wsclient.NewGit` / `-inmemory` 切换、`-monitor-only` 只握手心跳、`-tray`/`-tray-theme` 与 `-gui`/`-gui-port`/`-gui-dir` 并行的展示层）
+- `cmd/meshagent/internal/{tray,dashboard}/`：Windows 通知区 / macOS 菜单栏状态托盘（macOS 需 cgo+Xcode 构建，无 cgo 为桩）与回环只读 HTML 面板（内嵌 `index.html`/`style.css`/`app.js` 与本地 Bootstrap 5.3 深色预设 `vendor/bootstrap.min.css`，`-gui-dir` 逐请求覆盖，状态来自 `(*Daemon).ConnectionStatus()`，不含凭据）
 - `cmd/meshctl/main.go`：管理员与派单 CLI 入口，转调 `cli.Run`
 
 ### `cloud/` — 云端业务实现
@@ -44,7 +45,7 @@
 - `cloud/xfer/{xfer,store,handler,gc}.go`：云端内容寻址磁盘暂存池（`HEAD/PUT/GET Range` 断点续传、3 并发信号量、8MiB/s 限速、4GiB 配额与 24h TTL GC）
 
 ### `machine/` & `cli/` — 机器端与命令行实现
-- `machine/daemon/{daemon,keystore,conn,runner,subagent,mcp_http,mcp_stdio,tools,console,xfer,history,daemon_test,local_mcp_test,console_test,xfer_test,fallback_test,snippet_rbac_test}.go`：出站 WebSocket 重连续租、最新启动密钥文件持久化（`mesh.key`）与 `Katieo` 握手、`127.0.0.1:0` JSON-RPC MCP 宿主（含 `/mcp/local` + `/mcp/subagent/{id}` 小组长鉴权过滤）、交互式 console 与跨机文件流工具/Offer 处理、会话历史/片段工具及写后自动快照
+- `machine/daemon/{daemon,keystore,conn,status,runner,subagent,mcp_http,mcp_stdio,tools,console,xfer,history,daemon_test,local_mcp_test,console_test,xfer_test,fallback_test,snippet_rbac_test,monitor_test,status_test}.go`：出站 WebSocket 重连续租、最新启动密钥文件持久化（`mesh.key`）与 `Katieo` 握手、`127.0.0.1:0` JSON-RPC MCP 宿主（含 `/mcp/local` + `/mcp/subagent/{id}` 小组长鉴权过滤）、交互式 console 与跨机文件流工具/Offer 处理、会话历史/片段工具及写后自动快照、无凭据连接状态快照（`ConnectionStatus`，超过 3 倍心跳判 `stale`）
 - `machine/provider/{provider,console,mcp_config,catalog,agy,claude,codex,opencode,gemini,script,history,history_claude,history_codex,history_opencode,history_gemini,history_agy,job_windows,job_unix,provider_test,console_test,mcp_config_test,opencode_test,catalog_test,history_test}.go`：统一 MCP 多 CLI 翻译注入（AGY/Claude/Codex/OpenCode/Gemini/Script）、IDE/模型目录探测与 `--model`/`--effort` 映射、`OpenCode` 标志兼容、多客户端会话历史读取与安全 `fork` 注入、进程树托管交互式 `ConsoleSession` 与 Windows Job Object（`KILL_ON_JOB_CLOSE`）/ Unix 进程组清理
 - `machine/wsclient/{wsclient,git,repo,trailers,offline,xfer,xfer_test}.go`：Git `--filter=blob:none` 部分克隆、`--no-cone` 稀疏检出、`SnapshotMeta` Trailer、`pending.jsonl` 离线补推与路径沙箱断点续传文件客户端
 - `cli/{cli,client,commands,console,file,mcp_serve,ide_install,ide_store,ide_skill,cli_test,console_test,file_test,ide_test}.go` & `cli/skills/machine-mesh/SKILL.md`：`meshctl` 完整 REST 客户端、实时 `console attach`、文件传输 `file put|get|ls`、常驻 IDE MCP Server（`mcp-serve`）、`agyide`/`gptide`/`cursor`/`vscode` 一键配置、内嵌脱敏版注册机器使用 Skill 及全部子命令实现
