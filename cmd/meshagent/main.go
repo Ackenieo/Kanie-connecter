@@ -59,38 +59,62 @@ func main() {
 	keyFile := flag.String("key", os.Getenv("MESH_KEY_FILE"), "server startup private key file (auto-saved to <workdir>/mesh.key)")
 	name := flag.String("name", "", "machine name (defaults to hostname)")
 	owner := flag.String("owner", "", "optional owner user id")
+	shared := flag.Bool("shared", false, "allow all team members to dispatch (defaults to true when -owner is empty, false when -owner is set)")
 	workDir := flag.String("workdir", "./data/agent", "local workspaces directory")
 	fsRoots := flag.String("fs-roots", "", "comma-separated allowed filesystem roots for file transfers (defaults to -workdir)")
 	prov := flag.String("provider", "claude", "authority agent CLI provider (agy|claude|codex|opencode|gemini|script)")
 	clis := flag.String("clis", "", "comma-separated available CLIs to register (defaults to auto-detecting PATH + -provider)")
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
+	allowTools := flag.String("allow-tools", "", "comma-separated local tools to allow (defaults to all; 'none' disables all local tools)")
+	allowProjects := flag.String("allow-projects", "", "comma-separated project IDs this machine is restricted to")
+	denyRemoteCalls := flag.Bool("deny-remote-calls", false, "deny incoming remote mesh_machine_call invocations locally")
+	restrictCwd := flag.Bool("restrict-cwd", true, "restrict console_exec working directory to active task workspace or -allow-dirs")
+	allowDirs := flag.String("allow-dirs", "", "comma-separated extra directories allowed when -restrict-cwd is enabled")
 	flag.Parse()
 
+	setFlags := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+
+	var sharedPtr *bool
+	if setFlags["shared"] {
+		v := *shared
+		sharedPtr = &v
+	}
+	var restrictCwdPtr *bool
+	if setFlags["restrict-cwd"] {
+		v := *restrictCwd
+		restrictCwdPtr = &v
+	}
+
 	cfg := agentConfig{
-		CloudURL:    *cloudURL,
-		VCSURL:      *vcsURL,
-		XferURL:     *xferURL,
-		RegisterURL: *registerURL,
-		InMemory:    *inMemory,
-		WorkDir:     *workDir,
-		FSRoots:     splitCaps(*fsRoots),
-		Name:        *name,
-		Owner:       c.UserID(strings.TrimSpace(*owner)),
-		KeyFile:     *keyFile,
-		Provider:    *prov,
-		CLIs:        *clis,
-		MaxTasks:    *maxTasks,
-		Caps:        splitCaps(*caps),
-		LogFile:     *logFile,
+		CloudURL:        *cloudURL,
+		VCSURL:          *vcsURL,
+		XferURL:         *xferURL,
+		RegisterURL:     *registerURL,
+		InMemory:        *inMemory,
+		WorkDir:         *workDir,
+		FSRoots:         splitCaps(*fsRoots),
+		Name:            *name,
+		Owner:           c.UserID(strings.TrimSpace(*owner)),
+		Shared:          sharedPtr,
+		KeyFile:         *keyFile,
+		Provider:        *prov,
+		CLIs:            *clis,
+		MaxTasks:        *maxTasks,
+		Caps:            splitCaps(*caps),
+		LogFile:         *logFile,
+		AllowTools:      *allowTools,
+		AllowProjects:   toProjectIDs(splitCaps(*allowProjects)),
+		DenyRemoteCalls: *denyRemoteCalls,
+		RestrictCwd:     restrictCwdPtr,
+		AllowDirs:       splitCaps(*allowDirs),
 	}
 	if cp := strings.TrimSpace(*configPath); cp != "" {
 		loaded, err := loadAgentConfig(cp)
 		if err != nil {
 			log.Fatal(err)
 		}
-		setFlags := make(map[string]bool)
-		flag.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 		cfg = mergeAgentFlags(loaded, cfg, setFlags)
 	}
 	var err error
@@ -99,6 +123,15 @@ func main() {
 		log.Fatal(err)
 	}
 	applyConfigEnv(cfg.Env)
+
+	allowedTools, deniedTools, err := resolveLocalToolPolicy(cfg.AllowTools)
+	if err != nil {
+		log.Fatal(err)
+	}
+	restrictCwdVal := true
+	if cfg.RestrictCwd != nil {
+		restrictCwdVal = *cfg.RestrictCwd
+	}
 
 	if cfg.LogFile != "" {
 		lf, err := openRotatingLog(cfg.LogFile, defaultMaxLogBytes)
@@ -125,15 +158,18 @@ func main() {
 	availIDEs := provider.DetectAvailableIDEs()
 	regCaps := appendRuntimeCaps(cfg.Caps, cfg.Provider, availCLIs, availIDEs)
 	id, err := resolveMachineIdentity(ctx, registerOpts{
-		CloudURL:       cfg.CloudURL,
-		RegisterURL:    cfg.RegisterURL,
-		WorkDir:        cfg.WorkDir,
-		Name:           cfg.Name,
-		Owner:          cfg.Owner,
-		Token:          *token,
-		KeyFile:        cfg.KeyFile,
-		ExtraCaps:      regCaps,
-		WaitForNetwork: true,
+		CloudURL:        cfg.CloudURL,
+		RegisterURL:     cfg.RegisterURL,
+		WorkDir:         cfg.WorkDir,
+		Name:            cfg.Name,
+		Owner:           cfg.Owner,
+		Shared:          cfg.Shared,
+		Token:           *token,
+		KeyFile:         cfg.KeyFile,
+		ExtraCaps:       regCaps,
+		AllowedProjects: cfg.AllowProjects,
+		DeniedTools:     deniedTools,
+		WaitForNetwork:  true,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -160,18 +196,22 @@ func main() {
 		derivedXfer = deriveHTTPURL(cfg.CloudURL, "")
 	}
 	d := daemon.New(daemon.Config{
-		CloudURL:      cfg.CloudURL,
-		XferURL:       derivedXfer,
-		Token:         id.Token,
-		KeyFile:       cfg.KeyFile,
-		MachineID:     id.MachineID,
-		WorkDir:       cfg.WorkDir,
-		FSRoots:       cfg.FSRoots,
-		Provider:      cfg.Provider,
-		AvailableCLIs: availCLIs,
-		AvailableIDEs: availIDEs,
-		MaxTasks:      cfg.MaxTasks,
-		ExtraCaps:     cfg.Caps,
+		CloudURL:         cfg.CloudURL,
+		XferURL:          derivedXfer,
+		Token:            id.Token,
+		KeyFile:          cfg.KeyFile,
+		MachineID:        id.MachineID,
+		WorkDir:          cfg.WorkDir,
+		FSRoots:          cfg.FSRoots,
+		Provider:         cfg.Provider,
+		AvailableCLIs:    availCLIs,
+		AvailableIDEs:    availIDEs,
+		MaxTasks:         cfg.MaxTasks,
+		ExtraCaps:        cfg.Caps,
+		AllowedTools:     allowedTools,
+		DenyRemoteCalls:  cfg.DenyRemoteCalls,
+		RestrictCwd:      restrictCwdVal,
+		AllowedWorkRoots: cfg.AllowDirs,
 	}, ws)
 
 	log.Printf("meshagent starting (machine_id=%s, name=%s, cloud=%s, vcs=%s, inmemory=%v, provider=%s, clis=%v, ides=%v, tools=%d)",
@@ -226,6 +266,24 @@ func mergeAgentFlags(base, over agentConfig, setFlags map[string]bool) agentConf
 	}
 	if setFlags["log-file"] {
 		base.LogFile = over.LogFile
+	}
+	if setFlags["shared"] {
+		base.Shared = over.Shared
+	}
+	if setFlags["allow-tools"] {
+		base.AllowTools = over.AllowTools
+	}
+	if setFlags["allow-projects"] {
+		base.AllowProjects = over.AllowProjects
+	}
+	if setFlags["deny-remote-calls"] {
+		base.DenyRemoteCalls = over.DenyRemoteCalls
+	}
+	if setFlags["restrict-cwd"] {
+		base.RestrictCwd = over.RestrictCwd
+	}
+	if setFlags["allow-dirs"] {
+		base.AllowDirs = over.AllowDirs
 	}
 	return base
 }

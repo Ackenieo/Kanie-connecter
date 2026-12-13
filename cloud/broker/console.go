@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -203,6 +204,11 @@ func (s *Server) ServeConsoleAttach(w http.ResponseWriter, r *http.Request, acto
 	if target.Revoked || !c.CanDispatch(actor, target) {
 		s.auditConsoleAuthDenied(actor, target.ID, "machine access denied")
 		writeHTTPError(w, c.Errorf(c.CodeDenied, "user %s may not attach console on %s", actor.ID, target.ID))
+		return
+	}
+	if slices.Contains(target.DeniedTools, "*") || slices.Contains(target.DeniedTools, "console_attach") {
+		s.auditConsoleAuthDenied(actor, target.ID, "console_attach denied on target machine")
+		writeHTTPError(w, c.Errorf(c.CodeDenied, "console_attach is denied on machine %s", target.ID))
 		return
 	}
 	if actor.ID != target.Owner && actor.Role != c.RoleAdmin {

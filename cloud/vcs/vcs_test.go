@@ -325,3 +325,50 @@ func TestVCSPromoteAndTags(t *testing.T) {
 		t.Fatalf("ResolveTag got %s (%v), want %s", gotID, err, cs1)
 	}
 }
+
+func TestVCSProjectIsolation(t *testing.T) {
+	dir := fakes.NewDirectory()
+	u, err := dir.CreateUser(context.Background(), "alice", c.RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, tok, err := dir.RegisterMachine(context.Background(), "scoped-box", u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projAllowed := c.NewProjectID()
+	projDenied := c.NewProjectID()
+	m.AllowedProjects = []c.ProjectID{projAllowed}
+	if err := dir.UpdateMachine(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+
+	clock := fakes.NewClock()
+	srv := vcs.NewServer(vcs.Config{
+		ReposRoot:          t.TempDir(),
+		MaxConcurrentPacks: 2,
+		Dir:                dir,
+		Grants:             fakes.NewGrantStore(clock),
+		Clock:              clock,
+	})
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	check := func(pid c.ProjectID, want int) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/git/"+string(pid)+".git/info/refs?service=git-upload-pack", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("project %s status = %d, want %d", pid, resp.StatusCode, want)
+		}
+	}
+	check(projDenied, http.StatusForbidden)
+	check(projAllowed, http.StatusOK)
+}

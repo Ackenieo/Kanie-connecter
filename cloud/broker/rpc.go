@@ -46,10 +46,15 @@ func (r *Router) CallWithHop(ctx context.Context, callerID c.MachineID, req c.Ca
 		return nil, toContractError(err)
 	}
 
+	var project c.ProjectID
+	if cc.task != nil {
+		project = cc.task.Project
+	}
 	if err := c.AuthorizeCall(c.CallContext{
 		OnBehalfOf: user,
 		Caller:     caller,
 		Target:     target,
+		Project:    project,
 		Tool:       req.Tool,
 		Hop:        hop,
 		Peers:      rules,

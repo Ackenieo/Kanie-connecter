@@ -157,7 +157,7 @@ func (s *Server) execMachineList(ctx context.Context, caller c.Machine, user c.U
 func allowedToolsForPeer(caller c.Machine, target c.Machine, rules []c.PeerRule) []string {
 	var allowed []string
 	for _, tool := range target.Tools {
-		if c.PeerReachable(caller, target, rules, tool) {
+		if c.ToolAllowedOnMachine(target, tool) && c.PeerReachable(caller, target, rules, tool) {
 			allowed = append(allowed, tool)
 		}
 	}
