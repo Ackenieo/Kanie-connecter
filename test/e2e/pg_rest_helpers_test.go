@@ -21,6 +21,7 @@ import (
 	"github.com/machine-mesh/mesh/cloud/broker"
 	"github.com/machine-mesh/mesh/cloud/identity"
 	"github.com/machine-mesh/mesh/cloud/vcs"
+	"github.com/machine-mesh/mesh/cloud/xfer"
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/deploy/migrations"
 )
@@ -30,6 +31,7 @@ type restAPI struct {
 	tasks      c.TaskService
 	broker     *broker.Server
 	vcs        *vcs.Server
+	xfer       *xfer.Server
 	grants     c.GrantStore
 	audit      c.AuditSink
 	clock      c.Clock
@@ -48,6 +50,15 @@ func (a *restAPI) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+c.RouteTaskCancel, a.authAdmin(a.cancelTask))
 	mux.HandleFunc("POST "+c.RouteProjectMilestones, a.authAdmin(a.tagMilestone))
 	mux.HandleFunc("POST "+c.RouteProjectPromote, a.authAdmin(a.promote))
+	if a.xfer != nil {
+		mux.HandleFunc("POST "+c.RouteXferCreate, a.xferCreate)
+		mux.HandleFunc("GET "+c.RouteXferCreate, a.xferList)
+		mux.HandleFunc("HEAD "+c.RouteXferItem, a.xfer.HandleHead)
+		mux.HandleFunc("PUT "+c.RouteXferItem, a.xfer.HandlePut)
+		mux.HandleFunc("GET "+c.RouteXferItem, a.xfer.HandleGet)
+		mux.HandleFunc("POST "+c.RouteXferDeliver, a.xferDeliver)
+		mux.HandleFunc("POST "+c.RouteXferFetch, a.xferFetch)
+	}
 }
 
 func (a *restAPI) authAdmin(next http.HandlerFunc) http.HandlerFunc {
@@ -392,4 +403,244 @@ func truncateUTF8(s string, maxBytes int) string {
 		maxBytes--
 	}
 	return s[:maxBytes]
+}
+
+func (a *restAPI) authorizeXferActor(r *http.Request) (actor c.User, caller *c.Machine, isAdmin bool, err error) {
+	hdr := r.Header.Get("Authorization")
+	if !strings.HasPrefix(hdr, "Bearer ") {
+		return c.User{}, nil, false, c.Errorf(c.CodeUnauthenticated, "missing bearer token")
+	}
+	tok := strings.TrimSpace(strings.TrimPrefix(hdr, "Bearer "))
+	if subtle.ConstantTimeCompare([]byte(tok), []byte(a.adminToken)) == 1 {
+		return c.User{ID: "usr_admin", Name: "admin", Role: c.RoleAdmin}, nil, true, nil
+	}
+	if strings.HasPrefix(tok, "ut_") {
+		u, uErr := a.dir.AuthenticateUser(r.Context(), tok)
+		return u, nil, false, uErr
+	}
+	m, mErr := a.dir.AuthenticateMachine(r.Context(), tok)
+	if mErr != nil {
+		return c.User{}, nil, false, mErr
+	}
+	u, uErr := a.dir.User(r.Context(), m.Owner)
+	if uErr != nil {
+		return c.User{}, nil, false, uErr
+	}
+	if u.Disabled {
+		return c.User{}, nil, false, c.Errorf(c.CodeDenied, "machine owner is disabled")
+	}
+	return u, &m, false, nil
+}
+
+func (a *restAPI) checkXferAccess(ctx context.Context, actor c.User, caller *c.Machine, isAdmin bool, targetID c.MachineID) error {
+	target, err := a.dir.Machine(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	if target.Revoked {
+		return c.Errorf(c.CodeDenied, "machine %s is revoked", target.ID)
+	}
+	if caller != nil {
+		rules, err := a.dir.PeerRules(ctx)
+		if err != nil {
+			return err
+		}
+		return c.AuthorizeTransfer(*caller, target, actor, rules)
+	}
+	if !isAdmin && !c.CanDispatch(actor, target) {
+		return c.Errorf(c.CodeDenied, "user %s may not access machine %s", actor.ID, target.ID)
+	}
+	return nil
+}
+
+func (a *restAPI) xferCreate(w http.ResponseWriter, r *http.Request) {
+	actor, caller, isAdmin, err := a.authorizeXferActor(r)
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	var req c.CreateTransferRequest
+	if err := decodeRESTJSON(r, &req); err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	if !isAdmin {
+		req.CreatedBy = actor.ID
+	}
+	if caller != nil {
+		if req.FromMachine == "" && req.ToMachine != "" {
+			req.FromMachine = caller.ID
+		}
+		if req.ToMachine == "" && req.FromMachine != "" {
+			req.ToMachine = caller.ID
+		}
+		if req.FromMachine == "" && req.ToMachine == "" {
+			writeRESTErr(w, c.Errorf(c.CodeInvalidArgument, "from_machine or to_machine required"))
+			return
+		}
+		other := req.ToMachine
+		if other == "" || other == caller.ID {
+			other = req.FromMachine
+		}
+		if err := a.checkXferAccess(r.Context(), actor, caller, isAdmin, other); err != nil {
+			writeRESTErr(w, err)
+			return
+		}
+	} else if !isAdmin {
+		for _, mid := range []c.MachineID{req.FromMachine, req.ToMachine} {
+			if mid == "" {
+				continue
+			}
+			if err := a.checkXferAccess(r.Context(), actor, nil, false, mid); err != nil {
+				writeRESTErr(w, err)
+				return
+			}
+		}
+	}
+	resp, err := a.xfer.Create(r.Context(), req)
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	writeRESTJSON(w, http.StatusOK, resp)
+}
+
+func (a *restAPI) xferList(w http.ResponseWriter, r *http.Request) {
+	actor, _, isAdmin, err := a.authorizeXferActor(r)
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	q := r.URL.Query()
+	uid := c.UserID(strings.TrimSpace(q.Get("user")))
+	if !isAdmin {
+		uid = actor.ID
+	}
+	list, err := a.xfer.List(r.Context(), uid, c.MachineID(strings.TrimSpace(q.Get("machine"))))
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	writeRESTJSON(w, http.StatusOK, c.ListTransfersResponse{Transfers: list})
+}
+
+func (a *restAPI) xferDeliver(w http.ResponseWriter, r *http.Request) {
+	actor, caller, isAdmin, err := a.authorizeXferActor(r)
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	id := c.TransferID(r.PathValue("id"))
+	var req c.TransferDeliverRequest
+	if r.ContentLength != 0 {
+		if err := decodeRESTJSON(r, &req); err != nil {
+			writeRESTErr(w, err)
+			return
+		}
+	}
+	rec, err := a.xfer.Get(r.Context(), id)
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	targetID := req.Machine
+	if targetID == "" {
+		targetID = rec.ToMachine
+	}
+	if err := a.checkXferAccess(r.Context(), actor, caller, isAdmin, targetID); err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	grant := req.Grant
+	if grant == "" {
+		grant = strings.TrimSpace(r.Header.Get(c.HeaderXferGrant))
+	}
+	if rec, err = a.xfer.VerifyGrant(r.Context(), id, "download", grant); err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	dst := req.DstPath
+	if dst == "" {
+		dst = rec.DstPath
+	}
+	if dst == "" {
+		dst = rec.FileName
+	}
+	done, err := a.broker.DispatchXferOffer(r.Context(), targetID, c.XferOffer{
+		Transfer:       id,
+		Direction:      "download",
+		Path:           dst,
+		Grant:          grant,
+		ExpectedSHA256: rec.SHA256,
+		ExpectedSize:   rec.Size,
+	})
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	if done.Error != nil {
+		writeRESTErr(w, done.Error)
+		return
+	}
+	_ = a.xfer.MarkDelivered(r.Context(), id)
+	writeRESTJSON(w, http.StatusOK, done)
+}
+
+func (a *restAPI) xferFetch(w http.ResponseWriter, r *http.Request) {
+	actor, caller, isAdmin, err := a.authorizeXferActor(r)
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	id := c.TransferID(r.PathValue("id"))
+	var req c.TransferFetchRequest
+	if err := decodeRESTJSON(r, &req); err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	rec, err := a.xfer.Get(r.Context(), id)
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	srcID := req.Machine
+	if srcID == "" {
+		srcID = rec.FromMachine
+	}
+	if srcID == "" || strings.TrimSpace(req.SrcPath) == "" {
+		writeRESTErr(w, c.Errorf(c.CodeInvalidArgument, "source machine and src_path required"))
+		return
+	}
+	if err := a.checkXferAccess(r.Context(), actor, caller, isAdmin, srcID); err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	grant := req.Grant
+	if grant == "" {
+		grant = strings.TrimSpace(r.Header.Get(c.HeaderXferGrant))
+	}
+	if _, err := a.xfer.VerifyGrant(r.Context(), id, "upload", grant); err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	done, err := a.broker.DispatchXferOffer(r.Context(), srcID, c.XferOffer{
+		Transfer:  id,
+		Direction: "upload",
+		Path:      req.SrcPath,
+		Grant:     grant,
+	})
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	if done.Error != nil {
+		writeRESTErr(w, done.Error)
+		return
+	}
+	updated, err := a.xfer.Get(r.Context(), id)
+	if err != nil {
+		writeRESTErr(w, err)
+		return
+	}
+	writeRESTJSON(w, http.StatusOK, updated)
 }

@@ -29,8 +29,9 @@ type telegramIM struct {
 }
 
 var (
-	_ c.IM               = (*telegramIM)(nil)
-	_ c.IMDocumentSender = (*telegramIM)(nil)
+	_ c.IM                   = (*telegramIM)(nil)
+	_ c.IMDocumentSender     = (*telegramIM)(nil)
+	_ c.IMDocumentDownloader = (*telegramIM)(nil)
 )
 
 // NewTelegram constructs a stdlib net/http Telegram Bot API adapter.
@@ -62,11 +63,19 @@ type tgUpdate struct {
 	CallbackQuery *tgCallbackQuery `json:"callback_query,omitempty"`
 }
 
+type tgDocument struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name,omitempty"`
+	FileSize int64  `json:"file_size,omitempty"`
+}
+
 type tgMessage struct {
-	MessageID int64   `json:"message_id"`
-	From      *tgUser `json:"from,omitempty"`
-	Chat      tgChat  `json:"chat"`
-	Text      string  `json:"text,omitempty"`
+	MessageID int64       `json:"message_id"`
+	From      *tgUser     `json:"from,omitempty"`
+	Chat      tgChat      `json:"chat"`
+	Text      string      `json:"text,omitempty"`
+	Caption   string      `json:"caption,omitempty"`
+	Document  *tgDocument `json:"document,omitempty"`
 }
 
 type tgCallbackQuery struct {
@@ -142,10 +151,24 @@ func (t *telegramIM) dispatchUpdate(ctx context.Context, u tgUpdate, handle func
 }
 
 func parseMessageInbound(msg *tgMessage) (c.IMInbound, bool) {
+	from := c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(msg.From.ID, 10)}
+	chat := c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(msg.Chat.ID, 10)}
+	if msg.Document != nil && msg.Document.FileID != "" {
+		return c.IMInbound{
+			From: from,
+			Chat: chat,
+			Document: &c.IMDocument{
+				FileID:   msg.Document.FileID,
+				FileName: msg.Document.FileName,
+				Size:     msg.Document.FileSize,
+			},
+			Args: strings.TrimSpace(msg.Caption),
+		}, true
+	}
 	if cmd, args, ok := parseSlashCommand(msg.Text); ok {
 		return c.IMInbound{
-			From:    c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(msg.From.ID, 10)},
-			Chat:    c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(msg.Chat.ID, 10)},
+			From:    from,
+			Chat:    chat,
 			Command: cmd,
 			Args:    args,
 		}, true
@@ -155,8 +178,8 @@ func parseMessageInbound(msg *tgMessage) (c.IMInbound, bool) {
 		return c.IMInbound{}, false
 	}
 	return c.IMInbound{
-		From:    c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(msg.From.ID, 10)},
-		Chat:    c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(msg.Chat.ID, 10)},
+		From:    from,
+		Chat:    chat,
 		Command: "chat",
 		Args:    trimmed,
 	}, true
@@ -230,6 +253,39 @@ func (t *telegramIM) Send(ctx context.Context, chat c.IMChat, text string) (c.IM
 		Chat:      chat,
 		MessageID: strconv.FormatInt(msg.MessageID, 10),
 	}, nil
+}
+
+func (t *telegramIM) DownloadDocument(ctx context.Context, fileID string) (io.ReadCloser, error) {
+	if t.token == "" {
+		return nil, c.Errorf(c.CodeInvalidArgument, "telegram bot token required")
+	}
+	var tgFile struct {
+		FilePath string `json:"file_path"`
+		FileSize int64  `json:"file_size"`
+	}
+	if err := t.call(ctx, "getFile", map[string]string{"file_id": fileID}, &tgFile); err != nil {
+		return nil, err
+	}
+	if tgFile.FilePath == "" {
+		return nil, c.Errorf(c.CodeNotFound, "telegram file path unavailable")
+	}
+	if tgFile.FileSize > c.MaxTelegramDocumentBytes {
+		return nil, c.Errorf(c.CodeInvalidArgument, "telegram document exceeds %d bytes", c.MaxTelegramDocumentBytes)
+	}
+	dlURL := fmt.Sprintf("%s/file/bot%s/%s", t.baseURL, t.token, strings.TrimLeft(tgFile.FilePath, "/"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	if err != nil {
+		return nil, c.Errorf(c.CodeInvalidArgument, "build telegram file request")
+	}
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return nil, c.Errorf(c.CodeUnavailable, "telegram file download failed")
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		resp.Body.Close()
+		return nil, c.Errorf(c.CodeFromHTTP(resp.StatusCode), "telegram file HTTP %d", resp.StatusCode)
+	}
+	return resp.Body, nil
 }
 
 func (t *telegramIM) Edit(ctx context.Context, ref c.IMMessageRef, text string) error {

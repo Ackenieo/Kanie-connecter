@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -160,6 +162,21 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 				_ = brokerSrv.CancelTask(ctx, task.Assigned, task.ID, "cancelled via IM")
 			}
 		},
+		OnDocumentStaged: func(ctx context.Context, user c.User, doc c.IMDocument, r io.Reader) (c.CreateTransferResponse, error) {
+			name := doc.FileName
+			if name == "" {
+				name = "telegram.bin"
+			}
+			return xferSrv.StageReader(ctx, c.CreateTransferRequest{
+				CreatedBy: user.ID,
+				FileName:  name,
+				Size:      doc.Size,
+				DstPath:   name,
+			}, r)
+		},
+		OnXferDeliver: func(ctx context.Context, user c.User, xferID c.TransferID, machineRef, dstPath, grant string) error {
+			return deliverIMTransfer(ctx, dir, xferSrv, brokerSrv, user, xferID, machineRef, dstPath, grant)
+		},
 	})
 
 	onProgress := func(ctx context.Context, taskID c.TaskID, text string) {
@@ -247,6 +264,73 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		imEnabled: imEnabled,
 		sweepInt:  sweep,
 	}, nil
+}
+
+func resolveMachineByRef(ctx context.Context, dir c.Directory, ref string) (c.Machine, error) {
+	machines, err := dir.Machines(ctx)
+	if err != nil {
+		return c.Machine{}, err
+	}
+	var matches []c.Machine
+	for _, m := range machines {
+		if string(m.ID) == ref {
+			return m, nil
+		}
+		if strings.EqualFold(m.Name, ref) {
+			matches = append(matches, m)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return c.Machine{}, c.Errorf(c.CodeInvalidArgument, "ambiguous machine name %q; use machine id", ref)
+	}
+	return c.Machine{}, c.Errorf(c.CodeNotFound, "machine %q not found", ref)
+}
+
+func deliverIMTransfer(
+	ctx context.Context,
+	dir c.Directory,
+	xferSrv *xfer.Server,
+	brokerSrv *broker.Server,
+	user c.User,
+	xferID c.TransferID,
+	machineRef, dstPath, grant string,
+) error {
+	if brokerSrv == nil || xferSrv == nil {
+		return c.Errorf(c.CodeUnavailable, "file transfer delivery unavailable")
+	}
+	target, err := resolveMachineByRef(ctx, dir, machineRef)
+	if err != nil {
+		return err
+	}
+	if target.Revoked {
+		return c.Errorf(c.CodeDenied, "machine %s is revoked", target.ID)
+	}
+	if !c.CanDispatch(user, target) {
+		return c.Errorf(c.CodeDenied, "forbidden on machine %s", target.ID)
+	}
+	rec, err := xferSrv.VerifyGrant(ctx, xferID, "download", grant)
+	if err != nil {
+		return err
+	}
+	done, err := brokerSrv.DispatchXferOffer(ctx, target.ID, c.XferOffer{
+		Transfer:       xferID,
+		Direction:      "download",
+		Path:           dstPath,
+		Grant:          grant,
+		ExpectedSHA256: rec.SHA256,
+		ExpectedSize:   rec.Size,
+	})
+	if err != nil {
+		return err
+	}
+	if done.Error != nil {
+		return done.Error
+	}
+	_ = xferSrv.MarkDelivered(ctx, xferID)
+	return nil
 }
 
 func (a *meshApp) startBackground(ctx context.Context) {

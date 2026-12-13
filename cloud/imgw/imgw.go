@@ -8,6 +8,7 @@ package imgw
 
 import (
 	"context"
+	"io"
 	"sync"
 	"time"
 
@@ -34,13 +35,21 @@ type Deps struct {
 		c.Directory
 		c.DirectoryAdmin
 	}
-	Tasks           c.TaskService
-	Audit           c.AuditSink
-	Clock           c.Clock
-	Grants          c.GrantStore
-	BootKey         c.BootKeyService
-	OnTaskSubmitted func(context.Context, c.Task)
-	OnTaskCancelled func(context.Context, c.Task)
+	Tasks            c.TaskService
+	Audit            c.AuditSink
+	Clock            c.Clock
+	Grants           c.GrantStore
+	BootKey          c.BootKeyService
+	OnTaskSubmitted  func(context.Context, c.Task)
+	OnTaskCancelled  func(context.Context, c.Task)
+	OnDocumentStaged func(ctx context.Context, user c.User, doc c.IMDocument, r io.Reader) (c.CreateTransferResponse, error)
+	OnXferDeliver    func(ctx context.Context, user c.User, xferID c.TransferID, machineRef, dstPath, grant string) error
+}
+
+type stagedXferEntry struct {
+	xferID   c.TransferID
+	grant    string
+	fileName string
 }
 
 // Gateway coordinates inbound IM commands/callbacks and outbound task updates.
@@ -48,10 +57,11 @@ type Gateway struct {
 	cfg  Config
 	deps Deps
 
-	mu        sync.Mutex
-	userChats map[c.UserID]c.IMChat
-	progress  map[c.TaskID]*taskProgress
-	confirms  map[c.ConfirmID]*pendingConfirm
+	mu         sync.Mutex
+	userChats  map[c.UserID]c.IMChat
+	progress   map[c.TaskID]*taskProgress
+	confirms   map[c.ConfirmID]*pendingConfirm
+	stagedXfer map[c.UserID]stagedXferEntry
 }
 
 var _ c.ConfirmGate = (*Gateway)(nil)
@@ -61,11 +71,12 @@ func NewGateway(cfg Config, deps Deps) *Gateway {
 		deps.Clock = c.SystemClock{}
 	}
 	return &Gateway{
-		cfg:       cfg,
-		deps:      deps,
-		userChats: make(map[c.UserID]c.IMChat),
-		progress:  make(map[c.TaskID]*taskProgress),
-		confirms:  make(map[c.ConfirmID]*pendingConfirm),
+		cfg:        cfg,
+		deps:       deps,
+		userChats:  make(map[c.UserID]c.IMChat),
+		progress:   make(map[c.TaskID]*taskProgress),
+		confirms:   make(map[c.ConfirmID]*pendingConfirm),
+		stagedXfer: make(map[c.UserID]stagedXferEntry),
 	}
 }
 

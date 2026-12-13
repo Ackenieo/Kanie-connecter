@@ -25,6 +25,7 @@ import (
 	"github.com/machine-mesh/mesh/cloud/memory"
 	"github.com/machine-mesh/mesh/cloud/scheduler"
 	"github.com/machine-mesh/mesh/cloud/vcs"
+	"github.com/machine-mesh/mesh/cloud/xfer"
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/contracts/fakes"
 	"github.com/machine-mesh/mesh/machine/provider"
@@ -42,6 +43,7 @@ type realStack struct {
 	im         *notifyIM
 	gw         *imgw.Gateway
 	vcsSrv     *vcs.Server
+	xferSrv    *xfer.Server
 	router     *broker.Router
 	brokerSrv  *broker.Server
 	httpSrv    *httptest.Server
@@ -117,6 +119,14 @@ func newRealStack(t *testing.T) *realStack {
 		Grants:             grants,
 		Clock:              clk,
 	})
+	xferSrv, err := xfer.NewServer(xfer.Config{
+		RootDir: filepath.Join(reposRoot, "_xfer"),
+		Clock:   clk,
+		Audit:   audit,
+	}, pool)
+	if err != nil {
+		t.Fatalf("xfer.NewServer: %v", err)
+	}
 	deps := broker.Deps{
 		Dir:     dir,
 		Tasks:   tasks,
@@ -126,6 +136,7 @@ func newRealStack(t *testing.T) *realStack {
 		Grants:  grants,
 		Confirm: gw,
 		VCS:     vcsSrv,
+		Xfer:    xferSrv,
 	}
 	router := broker.NewRouter(deps)
 	brokerSrv = broker.NewServer(deps, router)
@@ -157,7 +168,7 @@ func newRealStack(t *testing.T) *realStack {
 		brokerSrv.ServeConsoleAttach(w, r, actor)
 	})
 	(&restAPI{
-		dir: dir, tasks: tasks, broker: brokerSrv, vcs: vcsSrv,
+		dir: dir, tasks: tasks, broker: brokerSrv, vcs: vcsSrv, xfer: xferSrv,
 		grants: grants, audit: audit, clock: clk, adminToken: adminTok,
 	}).register(mux)
 
@@ -183,7 +194,7 @@ func newRealStack(t *testing.T) *realStack {
 	return &realStack{
 		pool: pool, clk: clk, dir: dir, tasks: tasks, mem: mem,
 		audit: audit, fakesAudit: fakesAudit, grants: grants, im: im,
-		gw: gw, vcsSrv: vcsSrv, router: router, brokerSrv: brokerSrv,
+		gw: gw, vcsSrv: vcsSrv, xferSrv: xferSrv, router: router, brokerSrv: brokerSrv,
 		httpSrv: httpSrv, adminToken: adminTok, reposRoot: reposRoot,
 	}
 }

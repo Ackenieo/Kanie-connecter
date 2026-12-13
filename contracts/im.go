@@ -1,6 +1,9 @@
 package contracts
 
-import "context"
+import (
+	"context"
+	"io"
+)
 
 // IMIdentity is a platform-scoped user identity (e.g. Telegram user id).
 type IMIdentity struct {
@@ -22,13 +25,21 @@ type IMMessageRef struct {
 	MessageID string `json:"message_id"`
 }
 
-// IMInbound is either a command or a button press.
+// IMDocument describes an inbound file attachment received via IM.
+type IMDocument struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+}
+
+// IMInbound is either a command, a document upload, or a button press.
 type IMInbound struct {
 	From IMIdentity `json:"from"`
 	Chat IMChat     `json:"chat"`
 	// Command: name without slash ("task", "status", "cancel", "bind", ...)
-	Command string `json:"command,omitempty"`
-	Args    string `json:"args,omitempty"`
+	Command  string      `json:"command,omitempty"`
+	Args     string      `json:"args,omitempty"`
+	Document *IMDocument `json:"document,omitempty"`
 	// Button press on a confirmation prompt.
 	Confirm  ConfirmID `json:"confirm,omitempty"`
 	Approved bool      `json:"approved,omitempty"`
@@ -54,4 +65,10 @@ type IM interface {
 // attachments (such as the ephemeral server startup key file).
 type IMDocumentSender interface {
 	SendDocument(ctx context.Context, chat IMChat, filename string, data []byte, caption string) (IMMessageRef, error)
+}
+
+// IMDocumentDownloader is an optional IM extension for streaming inbound user
+// file attachments from the IM platform.
+type IMDocumentDownloader interface {
+	DownloadDocument(ctx context.Context, fileID string) (io.ReadCloser, error)
 }
