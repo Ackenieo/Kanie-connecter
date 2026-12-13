@@ -3,35 +3,55 @@ package fakes
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"sync"
+	"time"
 
 	c "github.com/Ackenieo/ssrconnecter/contracts"
 )
 
+type fakeUserToken struct {
+	info c.UserTokenInfo
+	hash [32]byte
+}
+
 // Directory is an in-memory contracts.Directory + contracts.DirectoryAdmin.
 type Directory struct {
-	mu       sync.Mutex
-	users    map[c.UserID]c.User
-	machines map[c.MachineID]c.Machine
-	tokens   map[string]c.MachineID
-	im       map[c.IMIdentity]c.UserID
-	codes    map[string]c.UserID
-	peers    []c.PeerRule
+	mu            sync.Mutex
+	users         map[c.UserID]c.User
+	bootKeyPolicy map[c.UserID]c.BootKeyPolicy
+	machines      map[c.MachineID]c.Machine
+	connected     map[c.MachineID]time.Time
+	tokens        map[string]c.MachineID
+	userTokens    map[string]fakeUserToken
+	userTokHashes map[[32]byte]string
+	im            map[c.IMIdentity]c.UserID
+	imChats       map[c.IMIdentity]c.IMChat
+	codes         map[string]c.UserID
+	peers         []c.PeerRule
 }
 
 var (
-	_ c.Directory      = (*Directory)(nil)
-	_ c.DirectoryAdmin = (*Directory)(nil)
+	_ c.Directory                = (*Directory)(nil)
+	_ c.DirectoryAdmin           = (*Directory)(nil)
+	_ c.MachineConnectionTracker = (*Directory)(nil)
+	_ c.IMChatStore              = (*Directory)(nil)
+	_ c.UserTokenStore           = (*Directory)(nil)
 )
 
 func NewDirectory() *Directory {
 	return &Directory{
-		users:    map[c.UserID]c.User{},
-		machines: map[c.MachineID]c.Machine{},
-		tokens:   map[string]c.MachineID{},
-		im:       map[c.IMIdentity]c.UserID{},
-		codes:    map[string]c.UserID{},
+		users:         map[c.UserID]c.User{},
+		bootKeyPolicy: map[c.UserID]c.BootKeyPolicy{},
+		machines:      map[c.MachineID]c.Machine{},
+		connected:     map[c.MachineID]time.Time{},
+		tokens:        map[string]c.MachineID{},
+		userTokens:    map[string]fakeUserToken{},
+		userTokHashes: map[[32]byte]string{},
+		im:            map[c.IMIdentity]c.UserID{},
+		imChats:       map[c.IMIdentity]c.IMChat{},
+		codes:         map[string]c.UserID{},
 	}
 }
 
@@ -181,5 +201,211 @@ func (d *Directory) RevokeMachine(_ context.Context, id c.MachineID) error {
 	}
 	m.Revoked = true
 	d.machines[id] = m
+	return nil
+}
+
+func (d *Directory) WasMachineConnected(_ context.Context, id c.MachineID) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	m, ok := d.machines[id]
+	if !ok || m.Revoked {
+		return false, nil
+	}
+	_, seen := d.connected[id]
+	return seen, nil
+}
+
+func (d *Directory) MarkMachineConnected(_ context.Context, id c.MachineID, at time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.machines[id]; !ok {
+		return c.Errorf(c.CodeNotFound, "machine %s", id)
+	}
+	d.connected[id] = at
+	return nil
+}
+
+func (d *Directory) RecordIMChat(_ context.Context, who c.IMIdentity, chat c.IMChat) error {
+	if who.Platform == "" || who.UserID == "" || chat.ChatID == "" {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.im[who]; ok {
+		d.imChats[who] = chat
+	}
+	return nil
+}
+
+func (d *Directory) userHasConnectedMachineLocked(uid c.UserID) bool {
+	for id, m := range d.machines {
+		if m.Owner == uid && !m.Revoked {
+			if _, seen := d.connected[id]; seen {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *Directory) userBootKeyPolicyLocked(uid c.UserID) c.BootKeyPolicy {
+	if p, ok := d.bootKeyPolicy[uid]; ok && c.ValidBootKeyPolicy(p) {
+		return p
+	}
+	return c.BootKeyPolicyAuto
+}
+
+func (d *Directory) userEligibleBootKeyLocked(u c.User) bool {
+	if u.Disabled {
+		return false
+	}
+	switch d.userBootKeyPolicyLocked(u.ID) {
+	case c.BootKeyPolicyAllow:
+		return true
+	case c.BootKeyPolicyDeny:
+		return false
+	default:
+		return d.userHasConnectedMachineLocked(u.ID)
+	}
+}
+
+func (d *Directory) CanReceiveBootKey(_ context.Context, uid c.UserID) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	u, ok := d.users[uid]
+	if !ok {
+		return false, c.Errorf(c.CodeNotFound, "user %s", uid)
+	}
+	return d.userEligibleBootKeyLocked(u), nil
+}
+
+func (d *Directory) SetUserBootKeyPolicy(_ context.Context, uid c.UserID, policy c.BootKeyPolicy) error {
+	if !c.ValidBootKeyPolicy(policy) {
+		return c.Errorf(c.CodeInvalidArgument, "invalid boot key policy %q", policy)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.users[uid]; !ok {
+		return c.Errorf(c.CodeNotFound, "user %s", uid)
+	}
+	d.bootKeyPolicy[uid] = policy
+	return nil
+}
+
+func (d *Directory) ListBootKeyRecipients(_ context.Context) ([]c.BootKeyRecipient, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	boundUsers := make(map[c.UserID]bool)
+	for _, uid := range d.im {
+		boundUsers[uid] = true
+	}
+	out := make([]c.BootKeyRecipient, 0, len(d.users))
+	for _, u := range d.users {
+		hasConn := d.userHasConnectedMachineLocked(u.ID)
+		policy := d.userBootKeyPolicyLocked(u.ID)
+		eligible := d.userEligibleBootKeyLocked(u) && boundUsers[u.ID]
+		out = append(out, c.BootKeyRecipient{
+			UserID:              u.ID,
+			Name:                u.Name,
+			Role:                u.Role,
+			Disabled:            u.Disabled,
+			IMBound:             boundUsers[u.ID],
+			HasConnectedMachine: hasConn,
+			Policy:              policy,
+			Eligible:            eligible,
+		})
+	}
+	return out, nil
+}
+
+func (d *Directory) EligibleBootKeyIMChats(_ context.Context) ([]c.IMChat, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	seen := make(map[c.IMChat]struct{})
+	var out []c.IMChat
+	for who, uid := range d.im {
+		u, ok := d.users[uid]
+		if !ok || !d.userEligibleBootKeyLocked(u) {
+			continue
+		}
+		chat, ok := d.imChats[who]
+		if !ok || chat.ChatID == "" {
+			chat = c.IMChat{Platform: who.Platform, ChatID: who.UserID}
+		}
+		if _, dup := seen[chat]; dup {
+			continue
+		}
+		seen[chat] = struct{}{}
+		out = append(out, chat)
+	}
+	return out, nil
+}
+
+func (d *Directory) CreateUserToken(_ context.Context, user c.UserID, name string) (c.UserTokenInfo, string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.users[user]; !ok {
+		return c.UserTokenInfo{}, "", c.Errorf(c.CodeNotFound, "user %s", user)
+	}
+	id := "utk_" + randHex(12)
+	raw := "ut_" + randHex(24)
+	sum := sha256.Sum256([]byte(raw))
+	info := c.UserTokenInfo{
+		ID:        id,
+		UserID:    user,
+		Name:      name,
+		CreatedAt: time.Now().UTC(),
+	}
+	d.userTokens[id] = fakeUserToken{info: info, hash: sum}
+	d.userTokHashes[sum] = id
+	return info, raw, nil
+}
+
+func (d *Directory) AuthenticateUser(_ context.Context, rawToken string) (c.User, error) {
+	sum := sha256.Sum256([]byte(rawToken))
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	id, ok := d.userTokHashes[sum]
+	if !ok {
+		return c.User{}, c.Errorf(c.CodeUnauthenticated, "invalid user token")
+	}
+	ft := d.userTokens[id]
+	if ft.info.Revoked {
+		return c.User{}, c.Errorf(c.CodeUnauthenticated, "invalid user token")
+	}
+	u, ok := d.users[ft.info.UserID]
+	if !ok {
+		return c.User{}, c.Errorf(c.CodeUnauthenticated, "invalid user token")
+	}
+	if u.Disabled {
+		return c.User{}, c.Errorf(c.CodeDenied, "user is disabled")
+	}
+	return u, nil
+}
+
+func (d *Directory) ListUserTokens(_ context.Context, user c.UserID) ([]c.UserTokenInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.users[user]; !ok {
+		return nil, c.Errorf(c.CodeNotFound, "user %s", user)
+	}
+	var out []c.UserTokenInfo
+	for _, ft := range d.userTokens {
+		if ft.info.UserID == user {
+			out = append(out, ft.info)
+		}
+	}
+	return out, nil
+}
+
+func (d *Directory) RevokeUserToken(_ context.Context, tokenID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ft, ok := d.userTokens[tokenID]
+	if !ok {
+		return c.Errorf(c.CodeNotFound, "user token %s", tokenID)
+	}
+	ft.info.Revoked = true
+	d.userTokens[tokenID] = ft
 	return nil
 }

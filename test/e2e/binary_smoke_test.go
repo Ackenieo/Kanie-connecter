@@ -49,7 +49,8 @@ func TestMVPRealBinarySmoke(t *testing.T) {
 	_ = ln.Close()
 	baseURL := "http://" + addr
 
-	meshdArgs := []string{"-addr", addr, "-repos", t.TempDir(), "-admin-token", "adm_smoke"}
+	bootKeyPath := filepath.Join(t.TempDir(), "boot.key")
+	meshdArgs := []string{"-addr", addr, "-repos", t.TempDir(), "-admin-token", "adm_smoke", "-boot-key-out", bootKeyPath}
 	if dsn := os.Getenv("TEST_DATABASE_URL"); dsn != "" {
 		pool, pErr := pgxpool.New(ctx, dsn)
 		if pErr != nil {
@@ -104,6 +105,7 @@ func TestMVPRealBinarySmoke(t *testing.T) {
 	agentCmd := exec.CommandContext(ctx, agentBin,
 		"-cloud", "ws://"+addr+"/v1/machine/connect",
 		"-token", reg.Token,
+		"-key", bootKeyPath,
 		"-workdir", t.TempDir(),
 		"-provider", "script",
 	)

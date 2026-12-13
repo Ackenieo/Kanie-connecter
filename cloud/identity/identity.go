@@ -26,6 +26,7 @@ type Service interface {
 	c.Directory
 	c.DirectoryAdmin
 	c.MachineMetadataAdmin
+	c.UserTokenStore
 }
 
 // NewInMemory returns the reference in-memory directory for local dev and P0

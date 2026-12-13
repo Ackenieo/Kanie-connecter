@@ -21,8 +21,10 @@ type postgresStore struct {
 }
 
 var (
-	_ c.Directory      = (*postgresStore)(nil)
-	_ c.DirectoryAdmin = (*postgresStore)(nil)
+	_ c.Directory                = (*postgresStore)(nil)
+	_ c.DirectoryAdmin           = (*postgresStore)(nil)
+	_ c.MachineConnectionTracker = (*postgresStore)(nil)
+	_ c.IMChatStore              = (*postgresStore)(nil)
 )
 
 // NewPostgres returns a Postgres-backed Directory and DirectoryAdmin service.

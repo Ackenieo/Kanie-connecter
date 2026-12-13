@@ -84,6 +84,11 @@ func runMCPServe(ctx context.Context, cl *Client, opts *globalOpts, args []strin
 	if err := fs.Parse(args); err != nil {
 		return c.Errorf(c.CodeInvalidArgument, "%v", err)
 	}
+	if strings.TrimSpace(opts.token) == "" {
+		if ut := strings.TrimSpace(os.Getenv("MESH_USER_TOKEN")); ut != "" {
+			cl = NewClient(opts.server, ut, cl.http)
+		}
+	}
 	srv := &ideMCPServer{
 		cl:          cl,
 		defaultUser: c.UserID(strings.TrimSpace(*defaultUser)),
@@ -214,7 +219,15 @@ func (s *ideMCPServer) dispatchTool(ctx context.Context, name string, rawArgs js
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return nil, c.Errorf(c.CodeInvalidArgument, "mesh_machine_list args: %v", err)
 		}
-		resp, err := s.cl.ListMachines(ctx)
+		var (
+			resp c.ListMachinesResponse
+			err  error
+		)
+		if s.cl.IsUserToken() {
+			resp, err = s.cl.UserMachines(ctx)
+		} else {
+			resp, err = s.cl.ListMachines(ctx)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -246,22 +259,26 @@ func (s *ideMCPServer) dispatchTool(ctx context.Context, name string, rawArgs js
 		if strings.TrimSpace(args.Prompt) == "" {
 			return nil, c.Errorf(c.CodeInvalidArgument, "prompt is required")
 		}
-		uid := s.resolveUser(args.User)
-		if uid == "" {
-			return nil, c.Errorf(c.CodeInvalidArgument, "user is required (pass user or set MESH_DEFAULT_USER)")
-		}
 		proj := c.ProjectID(strings.TrimSpace(args.Project))
 		if proj == "" {
 			proj = c.NewProjectID()
 		}
-		return s.cl.SubmitTask(ctx, c.SubmitRequest{
-			CreatedBy:     uid,
+		req := c.SubmitRequest{
 			Project:       proj,
 			Prompt:        args.Prompt,
 			TargetMachine: c.MachineID(strings.TrimSpace(args.Machine)),
 			RequiredCaps:  args.RequiredCaps,
 			BaseChangeset: c.ChangesetID(strings.TrimSpace(args.BaseChangeset)),
-		})
+		}
+		if s.cl.IsUserToken() {
+			return s.cl.UserSubmitTask(ctx, req)
+		}
+		uid := s.resolveUser(args.User)
+		if uid == "" {
+			return nil, c.Errorf(c.CodeInvalidArgument, "user is required (pass user or set MESH_DEFAULT_USER)")
+		}
+		req.CreatedBy = uid
+		return s.cl.SubmitTask(ctx, req)
 
 	case "mesh_task_status":
 		var args struct {
@@ -275,6 +292,9 @@ func (s *ideMCPServer) dispatchTool(ctx context.Context, name string, rawArgs js
 		if args.WaitS > 60 {
 			args.WaitS = 60
 		}
+		if s.cl.IsUserToken() {
+			return s.cl.UserTaskStatus(ctx, c.TaskID(strings.TrimSpace(args.Task)), args.Cursor, args.WaitS)
+		}
 		return s.cl.TaskStatus(ctx, c.TaskID(strings.TrimSpace(args.Task)), args.Cursor, args.WaitS)
 
 	case "mesh_task_cancel":
@@ -285,6 +305,9 @@ func (s *ideMCPServer) dispatchTool(ctx context.Context, name string, rawArgs js
 		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Task) == "" {
 			return nil, c.Errorf(c.CodeInvalidArgument, "task is required")
 		}
+		if s.cl.IsUserToken() {
+			return s.cl.UserCancelTask(ctx, c.TaskID(strings.TrimSpace(args.Task)))
+		}
 		uid := s.resolveUser(args.User)
 		if uid == "" {
 			return nil, c.Errorf(c.CodeInvalidArgument, "user is required (pass user or set MESH_DEFAULT_USER)")
@@ -292,6 +315,9 @@ func (s *ideMCPServer) dispatchTool(ctx context.Context, name string, rawArgs js
 		return s.cl.CancelTask(ctx, c.TaskID(strings.TrimSpace(args.Task)), uid)
 
 	case "mesh_milestone_tag":
+		if s.cl.IsUserToken() {
+			return nil, c.Errorf(c.CodeDenied, "%s requires a local machine session or admin/machine token", name)
+		}
 		var args struct {
 			Project   string `json:"project"`
 			Changeset string `json:"changeset"`
@@ -306,6 +332,9 @@ func (s *ideMCPServer) dispatchTool(ctx context.Context, name string, rawArgs js
 		})
 
 	case "mesh_milestone_promote":
+		if s.cl.IsUserToken() {
+			return nil, c.Errorf(c.CodeDenied, "%s requires a local machine session or admin/machine token", name)
+		}
 		var args struct {
 			Project   string `json:"project"`
 			Changeset string `json:"changeset"`

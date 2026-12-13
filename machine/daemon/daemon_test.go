@@ -98,8 +98,8 @@ func TestDaemonMCP15ToolsAndStdio(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != len(c.ToolSpecs) || len(listResp.Result.Tools) != 15 {
-		t.Fatalf("expected 15 MCP tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != len(c.ToolSpecs) || len(listResp.Result.Tools) < 19 {
+		t.Fatalf("expected %d (>=19) MCP tools, got %d", len(c.ToolSpecs), len(listResp.Result.Tools))
 	}
 }
 

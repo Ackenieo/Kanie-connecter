@@ -45,8 +45,10 @@ jobs:
 
       - name: Apply test DB migrations
         run: |
-          PGPASSWORD=mesh psql -h 127.0.0.1 -U mesh -d mesh -v ON_ERROR_STOP=1 -f deploy/migrations/0001_init.sql
-          PGPASSWORD=mesh psql -h 127.0.0.1 -U mesh -d mesh -v ON_ERROR_STOP=1 -f deploy/migrations/0002_mvp.sql
+          for f in $(ls deploy/migrations/*.sql | sort); do
+            echo "Applying $f"
+            PGPASSWORD=mesh psql -h 127.0.0.1 -U mesh -d mesh -v ON_ERROR_STOP=1 -f "$f"
+          done
 
       - name: Static analysis & race-enabled tests
         env:
@@ -172,6 +174,10 @@ jobs:
             else
               printf 'MESH_ADMIN_TOKEN=%s\n' "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> .env.incoming
             fi
+          fi
+          EXISTING_TG_TOK="$(grep '^TELEGRAM_BOT_TOKEN=' .env | head -n1 | cut -d= -f2- || true)"
+          if ! grep -q '^TELEGRAM_BOT_TOKEN=' .env.incoming 2>/dev/null && [ -n "$EXISTING_TG_TOK" ]; then
+            printf 'TELEGRAM_BOT_TOKEN=%s\n' "$EXISTING_TG_TOK" >> .env.incoming
           fi
           mv -f .env.incoming .env
           chmod 600 .env

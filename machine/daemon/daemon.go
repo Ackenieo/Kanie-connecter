@@ -23,8 +23,11 @@ import (
 // Config configures a machine daemon instance.
 type Config struct {
 	CloudURL          string
+	XferURL           string
 	Token             string
+	KeyFile           string
 	WorkDir           string
+	FSRoots           []string
 	Provider          string // default "claude"
 	AvailableCLIs     []string
 	MaxTasks          int
@@ -49,16 +52,19 @@ type Daemon struct {
 	clock       c.Clock
 	mcpBin      string
 	providerErr error
+	keys        *KeyStore
 
 	mu             sync.Mutex
 	tasks          map[c.TaskID]*activeTask
 	agents         map[string]*subAgent
+	consoles       map[c.ConsoleID]*daemonConsole
 	pendingCalls   map[c.ToolCallID]chan c.CallResponse
 	pendingMesh    map[c.MessageID]chan c.MeshResponse
 	pendingConfirm map[c.ConfirmID]chan c.ConfirmResult
 	cachedProjs    map[c.ProjectID]bool
 	conn           *wsSession
 	mcpBaseURL     string
+	localSecret    string
 	killed         bool
 
 	wg sync.WaitGroup
@@ -150,8 +156,10 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		prov:           prov,
 		clock:          clk,
 		mcpBin:         mcpBin,
+		keys:           NewKeyStore(cfg.WorkDir, cfg.KeyFile),
 		tasks:          make(map[c.TaskID]*activeTask),
 		agents:         make(map[string]*subAgent),
+		consoles:       make(map[c.ConsoleID]*daemonConsole),
 		pendingCalls:   make(map[c.ToolCallID]chan c.CallResponse),
 		pendingMesh:    make(map[c.MessageID]chan c.MeshResponse),
 		pendingConfirm: make(map[c.ConfirmID]chan c.ConfirmResult),

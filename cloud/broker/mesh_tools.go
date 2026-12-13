@@ -62,44 +62,35 @@ func (s *Server) handleMeshRequest(sess *session, env c.Envelope) {
 		return
 	}
 
-	task, err := s.deps.Tasks.Get(sess.ctx, req.Task)
+	cc, err := s.core.resolveCaller(sess.ctx, sess.machineID, req.Origin, req.Task, req.Epoch, true)
 	if err != nil {
 		s.sendMeshError(sess, env.ID, toContractError(err))
 		return
 	}
-	if !s.core.holdsValidLease(task, sess.machineID, req.Epoch) {
-		s.sendMeshError(sess, env.ID, c.Errorf(c.CodeLeaseLost, "caller %s epoch %d does not hold task %s", sess.machineID, req.Epoch, req.Task))
-		return
-	}
-	user, err := s.deps.Dir.User(sess.ctx, task.CreatedBy)
-	if err != nil {
-		s.sendMeshError(sess, env.ID, toContractError(err))
-		return
-	}
-	caller, err := s.deps.Dir.Machine(sess.ctx, sess.machineID)
-	if err != nil {
-		s.sendMeshError(sess, env.ID, toContractError(err))
-		return
-	}
+	user, caller := cc.user, cc.caller
 	if caller.Revoked {
 		s.sendMeshError(sess, env.ID, c.Errorf(c.CodeDenied, "machine %s is revoked", caller.ID))
+		return
+	}
+	if cc.task == nil && !slices.Contains(c.LocalMeshTools, req.Tool) {
+		s.sendMeshError(sess, env.ID, c.Errorf(c.CodeInvalidArgument, "%s requires a task context", req.Tool))
 		return
 	}
 
 	var res *c.ToolResult
 	switch req.Tool {
 	case c.ToolMachineList:
-		res, err = s.execMachineList(sess.ctx, sess.machineID, user, req.Arguments)
+		res, err = s.execMachineList(sess.ctx, caller, user, req.Arguments)
 	case c.ToolDelegate:
-		res, err = s.execDelegate(sess.ctx, task, req.Arguments)
+		res, err = s.execDelegate(sess.ctx, delegateParent(cc), req.Arguments)
 	case c.ToolTaskStatus:
 		res, err = s.execTaskStatus(sess.ctx, sess.machineID, user, req.Arguments)
 	case c.ToolMilestone:
-		res, err = s.execMilestone(sess.ctx, task, req.Arguments)
+		res, err = s.execMilestone(sess.ctx, *cc.task, req.Arguments)
 	case c.ToolPromote:
-		res, err = s.execPromote(sess.ctx, caller, task, req.Epoch, req.Arguments)
+		res, err = s.execPromote(sess.ctx, caller, *cc.task, req.Epoch, req.Arguments)
 	case c.ToolMemoryWrite:
-		res, err = s.execMemoryWrite(sess.ctx, sess.machineID, task, req.Arguments)
+		res, err = s.execMemoryWrite(sess.ctx, sess.machineID, *cc.task, req.Arguments)
 	default:
 		err = c.Errorf(c.CodeInvalidArgument, "unsupported mesh tool %q", req.Tool)
 	}
@@ -115,7 +106,7 @@ func (s *Server) sendMeshError(sess *session, replyTo c.MessageID, ce *c.Error) 
 	s.sendReply(sess, replyTo, c.MsgMeshResponse, c.MeshResponse{Error: ce})
 }
 
-func (s *Server) execMachineList(ctx context.Context, callerID c.MachineID, user c.User, raw json.RawMessage) (*c.ToolResult, error) {
+func (s *Server) execMachineList(ctx context.Context, caller c.Machine, user c.User, raw json.RawMessage) (*c.ToolResult, error) {
 	var args c.MachineListArgs
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -156,32 +147,31 @@ func (s *Server) execMachineList(ctx context.Context, callerID c.MachineID, user
 			Owner:        m.Owner,
 			Online:       online,
 			Capabilities: slices.Clone(m.Capabilities),
-			Tools:        allowedToolsForPeer(callerID, m, rules),
+			Tools:        allowedToolsForPeer(caller, m, rules),
 			RunningTasks: running,
 		})
 	}
 	return jsonToolResult(out)
 }
 
-func allowedToolsForPeer(caller c.MachineID, target c.Machine, rules []c.PeerRule) []string {
-	if caller == target.ID {
-		return slices.Clone(target.Tools)
-	}
+func allowedToolsForPeer(caller c.Machine, target c.Machine, rules []c.PeerRule) []string {
 	var allowed []string
-	for _, r := range rules {
-		if r.From != caller || r.To != target.ID {
-			continue
-		}
-		if slices.Contains(r.Tools, "*") {
-			return slices.Clone(target.Tools)
-		}
-		for _, tool := range target.Tools {
-			if slices.Contains(r.Tools, tool) && !slices.Contains(allowed, tool) {
-				allowed = append(allowed, tool)
-			}
+	for _, tool := range target.Tools {
+		if c.PeerReachable(caller, target, rules, tool) {
+			allowed = append(allowed, tool)
 		}
 	}
 	return allowed
+}
+
+// delegateParent is the task a delegated child hangs off. A local session
+// has no parent: the child is a fresh root task (new project, like IDE
+// submits) created by the owner.
+func delegateParent(cc callerCtx) c.Task {
+	if cc.task != nil {
+		return *cc.task
+	}
+	return c.Task{CreatedBy: cc.user.ID, Project: c.NewProjectID()}
 }
 
 func (s *Server) execDelegate(ctx context.Context, parent c.Task, raw json.RawMessage) (*c.ToolResult, error) {

@@ -14,7 +14,9 @@ import (
 
 	"github.com/Ackenieo/ssrconnecter/cloud/broker"
 	"github.com/Ackenieo/ssrconnecter/cloud/identity"
+	"github.com/Ackenieo/ssrconnecter/cloud/imgw"
 	"github.com/Ackenieo/ssrconnecter/cloud/vcs"
+	"github.com/Ackenieo/ssrconnecter/cloud/xfer"
 	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,9 +28,12 @@ type apiServer struct {
 	tasks             c.TaskService
 	broker            *broker.Server
 	vcs               *vcs.Server
+	xfer              *xfer.Server
 	grants            c.GrantStore
 	audit             c.AuditSink
 	clock             c.Clock
+	bootKey           *bootKeyManager
+	gateway           *imgw.Gateway
 	adminToken        string
 	devNoAuth         bool
 	allowOpenRegister bool
@@ -39,14 +44,38 @@ type apiServer struct {
 }
 
 func (a *apiServer) registerRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+c.RouteMachineChallenge, a.handleMachineChallenge)
+	mux.HandleFunc("POST "+c.RouteMachineChallenge, a.handleMachineChallenge)
 	mux.HandleFunc("POST "+c.RouteMachineSelfRegister, a.handleSelfRegisterMachine)
+	mux.HandleFunc("GET "+c.RouteAdminBootKey, a.requireAdmin(a.handleAdminBootKey))
+	mux.HandleFunc("GET "+c.RouteAdminBootKeyRecipients, a.requireAdmin(a.handleListBootKeyRecipients))
+	mux.HandleFunc("POST "+c.RouteAdminBootKeyBroadcast, a.requireAdmin(a.handleBroadcastBootKey))
 	mux.HandleFunc("POST "+c.RouteAdminUsers, a.requireAdmin(a.handleCreateUser))
 	mux.HandleFunc("POST "+c.RouteAdminUserBindCode, a.requireAdmin(a.handleCreateBindCode))
+	mux.HandleFunc("POST "+c.RouteAdminUserBootKey, a.requireAdmin(a.handleSetUserBootKeyPolicy))
+	mux.HandleFunc("POST "+c.RouteAdminUserTokens, a.requireAdmin(a.handleCreateUserToken))
+	mux.HandleFunc("GET "+c.RouteAdminUserTokens, a.requireAdmin(a.handleListUserTokens))
+	mux.HandleFunc("POST "+c.RouteAdminUserTokenRevoke, a.requireAdmin(a.handleRevokeUserToken))
 	mux.HandleFunc("POST "+c.RouteAdminMachines, a.requireAdmin(a.handleRegisterMachine))
 	mux.HandleFunc("GET "+c.RouteAdminMachines, a.requireAdmin(a.handleListMachines))
 	mux.HandleFunc("PATCH "+c.RouteAdminMachineByID, a.requireAdmin(a.handleRenameMachine))
 	mux.HandleFunc("POST "+c.RouteAdminPeerRules, a.requireAdmin(a.handleSetPeerRule))
 	mux.HandleFunc("POST "+c.RouteAdminMachineRev, a.requireAdmin(a.handleRevokeMachine))
+
+	mux.HandleFunc("GET "+c.RouteUserMe, a.requireUser(a.handleUserMe))
+	mux.HandleFunc("GET "+c.RouteUserMachines, a.requireUser(a.handleUserMachines))
+	mux.HandleFunc("POST "+c.RouteUserTasks, a.requireUser(a.handleUserSubmitTask))
+	mux.HandleFunc("GET "+c.RouteUserTaskByID, a.requireUser(a.handleUserTaskStatus))
+	mux.HandleFunc("POST "+c.RouteUserTaskCancel, a.requireUser(a.handleUserCancelTask))
+	mux.HandleFunc("GET "+c.RouteConsoleAttach, a.handleConsoleAttach)
+
+	mux.HandleFunc("POST "+c.RouteXferCreate, a.handleXferCreate)
+	mux.HandleFunc("GET "+c.RouteXferCreate, a.handleXferList)
+	mux.HandleFunc("HEAD "+c.RouteXferItem, a.handleXferHead)
+	mux.HandleFunc("PUT "+c.RouteXferItem, a.handleXferPut)
+	mux.HandleFunc("GET "+c.RouteXferItem, a.handleXferGet)
+	mux.HandleFunc("POST "+c.RouteXferDeliver, a.handleXferDeliver)
+	mux.HandleFunc("POST "+c.RouteXferFetch, a.handleXferFetch)
 
 	mux.HandleFunc("POST "+c.RouteTasks, a.requireAdmin(a.handleSubmitTask))
 	mux.HandleFunc("GET "+c.RouteTaskByID, a.requireAdmin(a.handleTaskStatus))
@@ -116,6 +145,27 @@ func (a *apiServer) handleCreateBindCode(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, c.BindCodeResponse{Code: code, ExpiresAt: exp})
 }
 
+func (a *apiServer) handleMachineChallenge(w http.ResponseWriter, _ *http.Request) {
+	if a.bootKey == nil {
+		writeContractErr(w, c.Errorf(c.CodeInternal, "boot key service unavailable"))
+		return
+	}
+	ch, err := a.bootKey.IssueChallenge()
+	if err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ch)
+}
+
+func (a *apiServer) handleAdminBootKey(w http.ResponseWriter, _ *http.Request) {
+	if a.bootKey == nil {
+		writeContractErr(w, c.Errorf(c.CodeInternal, "boot key service unavailable"))
+		return
+	}
+	writeJSON(w, http.StatusOK, a.bootKey.Bundle())
+}
+
 func (a *apiServer) handleSelfRegisterMachine(w http.ResponseWriter, r *http.Request) {
 	if !a.allowOpenRegister {
 		writeContractErr(w, c.Errorf(c.CodeDenied, "open machine registration disabled"))
@@ -125,6 +175,21 @@ func (a *apiServer) handleSelfRegisterMachine(w http.ResponseWriter, r *http.Req
 	if err := decodeJSON(r, &req); err != nil {
 		writeContractErr(w, err)
 		return
+	}
+	if a.bootKey != nil {
+		if err := a.bootKey.VerifyChallenge(req.ChallengeID, req.ChallengePlaintext); err != nil {
+			if a.audit != nil {
+				_ = a.audit.Append(r.Context(), c.AuditEvent{
+					Kind:    c.AuditAuthDenied,
+					Actor:   strings.TrimSpace(req.Name),
+					Allowed: false,
+					Code:    c.CodeUnauthenticated,
+					Detail:  "machine self-register boot key verification failed",
+				})
+			}
+			writeContractErr(w, err)
+			return
+		}
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
@@ -304,6 +369,16 @@ func (a *apiServer) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 
 func (a *apiServer) handleTaskStatus(w http.ResponseWriter, r *http.Request) {
 	tid := c.TaskID(r.PathValue("id"))
+	task, err := a.tasks.Get(r.Context(), tid)
+	if err != nil {
+		writeContractErr(w, err)
+		return
+	}
+	a.writeTaskStatus(w, r, task)
+}
+
+func (a *apiServer) writeTaskStatus(w http.ResponseWriter, r *http.Request, task c.Task) {
+	tid := task.ID
 	q := r.URL.Query()
 	cursor, _ := strconv.Atoi(q.Get("cursor"))
 	if cursor < 0 {
@@ -317,11 +392,6 @@ func (a *apiServer) handleTaskStatus(w http.ResponseWriter, r *http.Request) {
 		waitS = 300
 	}
 
-	task, err := a.tasks.Get(r.Context(), tid)
-	if err != nil {
-		writeContractErr(w, err)
-		return
-	}
 	if waitS > 0 && !task.State.Terminal() {
 		deadline := time.Now().Add(time.Duration(waitS) * time.Second)
 		ticker := time.NewTicker(25 * time.Millisecond)

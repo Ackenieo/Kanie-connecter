@@ -2,14 +2,25 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	c "github.com/Ackenieo/ssrconnecter/contracts"
+)
+
+const (
+	localEndpointFileName = "local.endpoint"
+	localSecretFileName   = "local.secret"
 )
 
 type rpcRequest struct {
@@ -32,6 +43,10 @@ type rpcResponse struct {
 }
 
 func (d *Daemon) startMCPServer() (func(), error) {
+	secret, err := newLocalSecret()
+	if err != nil {
+		return nil, c.Errorf(c.CodeInternal, "generate local mcp secret: %v", err)
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, c.Errorf(c.CodeInternal, "listen mcp http: %v", err)
@@ -39,9 +54,29 @@ func (d *Daemon) startMCPServer() (func(), error) {
 	baseURL := "http://" + ln.Addr().String()
 	d.mu.Lock()
 	d.mcpBaseURL = baseURL
+	d.localSecret = secret
 	d.mu.Unlock()
 
+	var epPath, secPath string
+	if wd := strings.TrimSpace(d.cfg.WorkDir); wd != "" {
+		if err := os.MkdirAll(wd, 0o700); err != nil {
+			_ = ln.Close()
+			return nil, c.Errorf(c.CodeInternal, "create workdir for local mcp: %v", err)
+		}
+		secPath = filepath.Join(wd, localSecretFileName)
+		if err := writeKeyFileAtomic(secPath, []byte(secret+"\n")); err != nil {
+			_ = ln.Close()
+			return nil, err
+		}
+		epPath = filepath.Join(wd, localEndpointFileName)
+		if err := writeKeyFileAtomic(epPath, []byte(baseURL+"/mcp/local\n")); err != nil {
+			_ = ln.Close()
+			return nil, err
+		}
+	}
+
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /mcp/local", d.handleMCPLocal)
 	mux.HandleFunc("POST /mcp/{taskID}", d.handleMCPHTTP)
 	srv := &http.Server{
 		Handler:           mux,
@@ -51,10 +86,29 @@ func (d *Daemon) startMCPServer() (func(), error) {
 		_ = srv.Serve(ln)
 	}()
 	return func() {
+		// Best-effort cleanup of local session files and HTTP server on shutdown.
+		if epPath != "" {
+			_ = os.Remove(epPath)
+		}
+		if secPath != "" {
+			_ = os.Remove(secPath)
+		}
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 	}, nil
+}
+
+// LocalMCPEndpoint returns the loopback /mcp/local URL and active secret.
+func (d *Daemon) LocalMCPEndpoint() (url, secret string) {
+	d.mu.Lock()
+	base := d.mcpBaseURL
+	sec := d.localSecret
+	d.mu.Unlock()
+	if base == "" {
+		return "", ""
+	}
+	return base + "/mcp/local", sec
 }
 
 func (d *Daemon) taskMCPURL(taskID c.TaskID) string {
@@ -67,6 +121,18 @@ func (d *Daemon) taskMCPURL(taskID c.TaskID) string {
 	return base + "/mcp/" + string(taskID)
 }
 
+func (d *Daemon) handleMCPLocal(w http.ResponseWriter, r *http.Request) {
+	got := extractLocalSecret(r)
+	d.mu.Lock()
+	want := d.localSecret
+	d.mu.Unlock()
+	if want == "" || len(got) == 0 || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		writeRPCErrorStatus(w, http.StatusUnauthorized, json.RawMessage("null"), -32001, "unauthorized local mcp session")
+		return
+	}
+	d.serveMCPJSONRPC(w, r, nil)
+}
+
 func (d *Daemon) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
 	taskID := c.TaskID(r.PathValue("taskID"))
 	d.mu.Lock()
@@ -76,7 +142,10 @@ func (d *Daemon) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, json.RawMessage("null"), -32001, "unknown or inactive task")
 		return
 	}
+	d.serveMCPJSONRPC(w, r, at)
+}
 
+func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *activeTask) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {
 		writeRPCError(w, json.RawMessage("null"), -32700, "read error")
@@ -105,8 +174,12 @@ func (d *Daemon) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		writeRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
+		tools := c.ToolSpecs
+		if at == nil {
+			tools = localSessionToolSpecs()
+		}
 		writeRPCResult(w, req.ID, map[string]any{
-			"tools": c.ToolSpecs,
+			"tools": tools,
 		})
 	case "tools/call":
 		var params struct {
@@ -130,6 +203,39 @@ func (d *Daemon) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func localSessionToolSpecs() []c.ToolSpec {
+	out := make([]c.ToolSpec, 0, len(c.ToolSpecs))
+	for _, spec := range c.ToolSpecs {
+		switch spec.Name {
+		case c.ToolConsoleExec, c.ToolConsoleOpen, c.ToolConsoleWrite, c.ToolConsoleRead, c.ToolConsoleClose,
+			c.ToolAgentSpawn, c.ToolAgentList, c.ToolAgentStatus, c.ToolAgentCancel:
+			out = append(out, spec)
+		default:
+			if slices.Contains(c.LocalMeshTools, spec.Name) {
+				out = append(out, spec)
+			}
+		}
+	}
+	return out
+}
+
+func extractLocalSecret(r *http.Request) string {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	const prefix = "Bearer "
+	if len(auth) >= len(prefix) && strings.EqualFold(auth[:len(prefix)], prefix) {
+		return strings.TrimSpace(auth[len(prefix):])
+	}
+	return strings.TrimSpace(r.Header.Get("X-Mesh-Local-Secret"))
+}
+
+func newLocalSecret() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
 func writeRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(rpcResponse{
@@ -140,7 +246,12 @@ func writeRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
 }
 
 func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg string) {
+	writeRPCErrorStatus(w, http.StatusOK, id, code, msg)
+}
+
+func writeRPCErrorStatus(w http.ResponseWriter, status int, id json.RawMessage, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(rpcResponse{
 		JSONRPC: "2.0",
 		ID:      id,

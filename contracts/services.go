@@ -128,3 +128,21 @@ type VCSAdmin interface {
 	Tag(ctx context.Context, project ProjectID, id ChangesetID, name string) error
 	ResolveTag(ctx context.Context, project ProjectID, name string) (ChangesetID, error)
 }
+
+// UserTokenInfo describes a revocable user-level API token (without its secret).
+type UserTokenInfo struct {
+	ID        string    `json:"id"`
+	UserID    UserID    `json:"user_id"`
+	Name      string    `json:"name"`
+	Revoked   bool      `json:"revoked"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// UserTokenStore manages SHA-256-hashed user bearer tokens (ut_...) for
+// non-machine IDE/CLI clients hitting /v1/user/* endpoints.
+type UserTokenStore interface {
+	CreateUserToken(ctx context.Context, user UserID, name string) (UserTokenInfo, string, error)
+	AuthenticateUser(ctx context.Context, rawToken string) (User, error)
+	ListUserTokens(ctx context.Context, user UserID) ([]UserTokenInfo, error)
+	RevokeUserToken(ctx context.Context, tokenID string) error
+}
