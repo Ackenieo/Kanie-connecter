@@ -27,7 +27,7 @@
 
 ### `cmd/` — 进程组装入口
 - `cmd/meshd/{main,app,bootkey,http_api,user_api,xfer_api,xfer_api_test,migrate,audit_pg,grants_pg,meshd_test,user_api_test,bootkey_test}.go`：云端单二进制组装、启动 RSA 密钥生成与下发、内嵌幂等 SQL 迁移、Postgres 审计/Grant、管理员、`/v1/user/*`、`/v1/console/attach` 与 `/v1/xfer/*` REST 接口与租约/暂存清扫
-- `cmd/meshagent/{main,register,register_test}.go`：机器端守护进程入口（支持 `mcp-stdio`/`mcp-config` 子模式、`-clis` 多 CLI 自动探测注册、`-key` 密钥文件 `Katieo` 解密自注册与本地 `machine.json`/`mesh.key` 持久化及 `wsclient.NewGit` / `-inmemory` 切换）
+- `cmd/meshagent/{main,config,service,register,register_test,service_test}.go`：机器端守护进程入口（支持 `mcp-stdio`/`mcp-config`/`service install|uninstall|start|stop|status` 子模式、`-config` 持久化 `agent.json` 与滚动日志、`-clis` 多 CLI 自动探测注册、`-key` 密钥文件 `Katieo` 解密自注册及开机无网退避重试、本地 `machine.json`/`mesh.key` 持久化及 `wsclient.NewGit` / `-inmemory` 切换）
 - `cmd/meshctl/main.go`：管理员与派单 CLI 入口，转调 `cli.Run`
 
 ### `cloud/` — 云端业务实现
