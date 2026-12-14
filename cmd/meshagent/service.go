@@ -16,7 +16,8 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/provider"
 )
 
 type cmdRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -216,7 +217,8 @@ func ensureServiceIdentity(ctx context.Context, cfg agentConfig, tok string, ski
 	if skipRegister {
 		return nil
 	}
-	availCLIs := resolveAvailableCLIs(cfg.CLIs, cfg.Provider)
+	effProv, availCLIs, _ := resolveProviderAndCLIs(cfg.CLIs, cfg.Provider, provider.DetectAvailableCLIs, provider.IsCLIAvailable)
+	availIDEs := provider.DetectAvailableIDEs()
 	_, err := resolveMachineIdentity(ctx, registerOpts{
 		CloudURL:    cfg.CloudURL,
 		RegisterURL: cfg.RegisterURL,
@@ -224,7 +226,7 @@ func ensureServiceIdentity(ctx context.Context, cfg agentConfig, tok string, ski
 		Name:        cfg.Name,
 		Owner:       cfg.Owner,
 		KeyFile:     cfg.KeyFile,
-		ExtraCaps:   appendCLICaps(cfg.Caps, cfg.Provider, availCLIs),
+		ExtraCaps:   appendRuntimeCaps(cfg.Caps, effProv, availCLIs, availIDEs),
 	})
 	return err
 }
@@ -306,12 +308,18 @@ func extractWindowsStartScript(cmdLine string) string {
 	return strings.ReplaceAll(script, `\"`, `"`)
 }
 
+func stopOtherWindowsAgentProcesses(ctx context.Context, runner cmdRunner) ([]byte, error) {
+	cmd := fmt.Sprintf("Get-Process -Name meshagent -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne %d } | Stop-Process -Force", os.Getpid())
+	return runner(ctx, "powershell.exe", "-NoProfile", "-Command", cmd)
+}
+
 func installWindowsTask(ctx context.Context, spec serviceSpec, startNow bool, runner cmdRunner) error {
 	if spec.Trigger == "logon" {
 		if out, err := runner(ctx, "reg", "add", windowsRunRegKey, "/v", spec.Name, "/t", "REG_SZ", "/d", windowsLogonRunValue(spec), "/f"); err != nil {
 			return c.Errorf(c.CodeInternal, "reg add Run key failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 		if startNow {
+			_, _ = stopOtherWindowsAgentProcesses(ctx, runner) // best-effort cleanup of stale daemons
 			script := windowsHiddenStartScript(spec.BinaryPath, spec.ConfigPath, spec.WorkDir)
 			if out, err := runner(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script); err != nil {
 				return c.Errorf(c.CodeInternal, "start meshagent failed: %v (%s)", err, strings.TrimSpace(string(out)))
@@ -390,7 +398,7 @@ func runWindowsSchtasksLifecycle(ctx context.Context, action string, spec servic
 func runWindowsRunKeyLifecycle(ctx context.Context, action string, spec serviceSpec, out io.Writer, runner cmdRunner) error {
 	switch action {
 	case "uninstall":
-		_, _ = runner(ctx, "powershell.exe", "-NoProfile", "-Command", "Get-Process -Name meshagent -ErrorAction SilentlyContinue | Stop-Process -Force") // best-effort
+		_, _ = stopOtherWindowsAgentProcesses(ctx, runner) // best-effort stop before removing Run key
 		b, err := runner(ctx, "reg", "delete", windowsRunRegKey, "/v", spec.Name, "/f")
 		if err != nil {
 			return c.Errorf(c.CodeInternal, "reg delete Run key failed: %v (%s)", err, strings.TrimSpace(string(b)))
@@ -398,7 +406,7 @@ func runWindowsRunKeyLifecycle(ctx context.Context, action string, spec serviceS
 		fmt.Fprintf(out, "uninstalled %s\n", spec.Name)
 		return nil
 	case "stop":
-		b, err := runner(ctx, "powershell.exe", "-NoProfile", "-Command", "Get-Process -Name meshagent -ErrorAction SilentlyContinue | Stop-Process -Force")
+		b, err := stopOtherWindowsAgentProcesses(ctx, runner)
 		if err != nil {
 			return c.Errorf(c.CodeInternal, "stop meshagent failed: %v (%s)", err, strings.TrimSpace(string(b)))
 		}
@@ -413,6 +421,7 @@ func runWindowsRunKeyLifecycle(ctx context.Context, action string, spec serviceS
 		if cmdLine == "" {
 			return c.Errorf(c.CodeInternal, "empty Run key command for %q", spec.Name)
 		}
+		_, _ = stopOtherWindowsAgentProcesses(ctx, runner) // best-effort cleanup of stale daemons
 		var runOut []byte
 		if script := extractWindowsStartScript(cmdLine); script != "" {
 			runOut, err = runner(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
@@ -429,7 +438,8 @@ func runWindowsRunKeyLifecycle(ctx context.Context, action string, spec serviceS
 		if err != nil {
 			return c.Errorf(c.CodeNotFound, "service %q not installed: %v (%s)", spec.Name, err, strings.TrimSpace(string(b)))
 		}
-		cntBytes, _ := runner(ctx, "powershell.exe", "-NoProfile", "-Command", "(Get-Process -Name meshagent -ErrorAction SilentlyContinue | Measure-Object).Count")
+		cntCmd := fmt.Sprintf("(Get-Process -Name meshagent -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne %d } | Measure-Object).Count", os.Getpid())
+		cntBytes, _ := runner(ctx, "powershell.exe", "-NoProfile", "-Command", cntCmd)
 		cnt := strings.TrimSpace(string(cntBytes))
 		if cnt == "" {
 			cnt = "unknown"

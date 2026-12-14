@@ -13,9 +13,9 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/Ackenieo/ssrconnecter/cloud/xfer"
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
+	"github.com/machine-mesh/mesh/cloud/xfer"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/contracts/fakes"
 )
 
 func TestDaemonHandleXferOfferDownloadAndUpload(t *testing.T) {

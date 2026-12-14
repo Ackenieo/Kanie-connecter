@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func adapterForChat(im c.IM, chat c.IMChat) c.IM {

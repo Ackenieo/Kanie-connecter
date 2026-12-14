@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // AgyProvider spawns Google Antigravity CLI (`agy`) in headless stream-json

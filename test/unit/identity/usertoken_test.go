@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Ackenieo/ssrconnecter/cloud/identity"
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
+	"github.com/machine-mesh/mesh/cloud/identity"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/contracts/fakes"
 )
 
 func TestUserTokensInMemory(t *testing.T) {

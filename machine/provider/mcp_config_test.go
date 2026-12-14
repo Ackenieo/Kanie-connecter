@@ -254,3 +254,36 @@ func TestAgyMCPConfigStagingAndParseStreamJSON(t *testing.T) {
 		t.Fatal("expected agy provider name")
 	}
 }
+
+func TestDetectAvailableIDEs(t *testing.T) {
+	noBin := func(string) (string, error) { return "", os.ErrNotExist }
+
+	emptyHome := t.TempDir()
+	if got := detectAvailableIDEs("linux", emptyHome, "", noBin); len(got) != 0 {
+		t.Fatalf("expected no IDEs in empty home, got %v", got)
+	}
+
+	home := t.TempDir()
+	localApp := filepath.Join(home, "AppData", "Local")
+	agyExe := filepath.Join(localApp, "Programs", "antigravity", "Antigravity.exe")
+	codexCfg := filepath.Join(home, ".codex", "config.toml")
+	for _, f := range []string{agyExe, codexCfg} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := detectAvailableIDEs("windows", home, localApp, func(bin string) (string, error) {
+		if bin == "code" {
+			return "C:\\VSCode\\code.cmd", nil
+		}
+		return "", os.ErrNotExist
+	})
+	want := []string{"agyide", "gptide", "vscode"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("detectAvailableIDEs = %v, want %v", got, want)
+	}
+}

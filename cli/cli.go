@@ -20,7 +20,7 @@ import (
 	"net/http"
 	"os"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 type globalOpts struct {

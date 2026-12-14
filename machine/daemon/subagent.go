@@ -3,8 +3,8 @@ package daemon
 import (
 	"context"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/machine/provider"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/provider"
 )
 
 func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, args c.AgentSpawnArgs) (c.AgentSession, error) {
@@ -14,7 +14,7 @@ func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, args c.Agent
 	}
 	prov := d.prov
 	if name != d.cfg.Provider || prov == nil {
-		prov = resolveProviderOrDefault(name, "", d.prov)
+		prov = d.providerByName(name)
 	}
 	var wsHandle c.WorkspaceHandle
 	if args.Project != "" || at != nil {

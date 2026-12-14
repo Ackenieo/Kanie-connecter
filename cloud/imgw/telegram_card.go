@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 const telegramTextLimit = 4096

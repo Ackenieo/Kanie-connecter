@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/machine/provider"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/provider"
 )
 
 func (d *Daemon) launchTask(runCtx context.Context, task c.Task, lease c.Lease, brief *c.Brief) {
@@ -84,7 +84,7 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	mcpServers := d.buildTaskMCPServers(mcpURL)
 
 	briefText := d.buildTaskBrief(at.task, brief)
-	sess, err := d.prov.Spawn(ctx, provider.SpawnSpec{
+	sess, err := d.spawnTaskProvider(ctx, at, provider.SpawnSpec{
 		Task:          at.task.ID,
 		Prompt:        at.task.Prompt,
 		Brief:         briefText,
@@ -175,6 +175,38 @@ func finalRichMessage(msg c.RichMessage, state c.TaskState) *c.RichMessage {
 		return nil
 	}
 	return &msg
+}
+
+// spawnTaskProvider starts the primary provider and falls back to any other
+// registered local CLI when the primary binary is missing or broken.
+func (d *Daemon) spawnTaskProvider(ctx context.Context, at *activeTask, spec provider.SpawnSpec) (provider.Session, error) {
+	sess, primaryErr := d.prov.Spawn(ctx, spec)
+	if primaryErr == nil {
+		return sess, nil
+	}
+	primaryName := strings.ToLower(strings.TrimSpace(d.prov.Name()))
+	seen := map[string]bool{primaryName: true}
+	var tried []string
+	var lastErr error
+	for _, rawCLI := range d.cfg.AvailableCLIs {
+		cliName := strings.ToLower(strings.TrimSpace(rawCLI))
+		if cliName == "" || seen[cliName] {
+			continue
+		}
+		seen[cliName] = true
+		cand := d.providerByName(cliName)
+		candSess, err := cand.Spawn(ctx, spec)
+		if err == nil {
+			d.emitTaskEvent(ctx, at, c.EventProgress, fmt.Sprintf("provider %s spawn failed; fell back to %s", d.prov.Name(), cand.Name()), nil)
+			return candSess, nil
+		}
+		tried = append(tried, cliName)
+		lastErr = err
+	}
+	if len(tried) > 0 && lastErr != nil {
+		return nil, fmt.Errorf("%w (fallback %s also failed: %s)", primaryErr, strings.Join(tried, ","), lastErr.Error())
+	}
+	return nil, primaryErr
 }
 
 func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess provider.Session) (lastSummary string, card *c.TelegramCard, rich *c.RichMessage, exitCode int, sawExit bool) {

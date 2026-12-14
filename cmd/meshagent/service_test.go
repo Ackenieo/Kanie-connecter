@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func TestAgentConfigSaveLoadAndEnv(t *testing.T) {
@@ -38,7 +38,7 @@ func TestAgentConfigSaveLoadAndEnv(t *testing.T) {
 	}
 
 	cfg, err := normalizeAgentConfig(agentConfig{
-		CloudURL: "ws://43.159.133.11:8080/v1/machine/connect",
+		CloudURL: "ws://mesh.example.com:8080/v1/machine/connect",
 		WorkDir:  filepath.Join(dir, "rel-work"),
 		FSRoots:  []string{filepath.Join(dir, "extra-root")},
 		KeyFile:  filepath.Join(dir, "mesh.key"),
@@ -316,7 +316,7 @@ func TestRunServiceInstallStartStopStatusUninstall(t *testing.T) {
 
 			installArgs := append([]string{
 				"install",
-				"-cloud", "ws://43.159.133.11:8080/v1/machine/connect",
+				"-cloud", "ws://mesh.example.com:8080/v1/machine/connect",
 				"-workdir", work,
 				"-token", "tok-static-123",
 				"-provider", "agy",
@@ -354,7 +354,7 @@ func TestRunServiceInstallStartStopStatusUninstall(t *testing.T) {
 				t.Fatalf("expected %q calls, got:\n%s", tc.wantBin, joined)
 			}
 			if tc.name == "windows-logon" {
-				for _, want := range []string{"powershell.exe", "-Command Start-Process", "reg query " + windowsRunRegKey, "reg delete " + windowsRunRegKey} {
+				for _, want := range []string{"powershell.exe", "Stop-Process -Force", "-Command Start-Process", "reg query " + windowsRunRegKey, "reg delete " + windowsRunRegKey} {
 					if !strings.Contains(joined, want) {
 						t.Fatalf("expected %q in logon flow, got:\n%s", want, joined)
 					}
@@ -377,5 +377,33 @@ func TestRunServiceInstallStartStopStatusUninstall(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResolveProviderAndCLIsFallback(t *testing.T) {
+	detect := func() []string { return []string{"opencode"} }
+	onlyOpenCode := func(name string) bool { return name == "opencode" || name == "script" }
+
+	eff, clis, fellBack := resolveProviderAndCLIs("", "agy", detect, onlyOpenCode)
+	if !fellBack || eff != "opencode" || !slices.Equal(clis, []string{"opencode"}) {
+		t.Fatalf("unexpected fallback result: eff=%q clis=%v fellBack=%v", eff, clis, fellBack)
+	}
+
+	caps := appendRuntimeCaps([]string{"os:windows"}, eff, clis, []string{"agyide"})
+	for _, want := range []string{"provider:opencode", "cli:opencode", "ide:agyide", "os:windows"} {
+		if !slices.Contains(caps, want) {
+			t.Fatalf("missing cap %q in %v", want, caps)
+		}
+	}
+	for _, forbidden := range []string{"cli:agy", "provider:agy"} {
+		if slices.Contains(caps, forbidden) {
+			t.Fatalf("unexpected phantom cap %q in %v", forbidden, caps)
+		}
+	}
+
+	// Explicit script provider works even when no real CLI is requested.
+	eff2, _, fellBack2 := resolveProviderAndCLIs("", "script", detect, onlyOpenCode)
+	if fellBack2 || eff2 != "script" {
+		t.Fatalf("script provider should not fall back: eff=%q fellBack=%v", eff2, fellBack2)
 	}
 }

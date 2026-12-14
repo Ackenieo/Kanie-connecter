@@ -6,7 +6,7 @@ import (
 	"slices"
 	"sync"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // SentMessage records an outbound IM message, document, or confirmation card.

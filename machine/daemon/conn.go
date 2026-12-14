@@ -14,7 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 var errKilled = errors.New("machine killed")
@@ -79,9 +79,6 @@ func (s *wsSession) writeLoop(ctx context.Context) {
 // runs the local MCP server, and drives claimed tasks until ctx is cancelled or
 // MsgKill is received.
 func (d *Daemon) Run(ctx context.Context) error {
-	if d.providerErr != nil {
-		return d.providerErr
-	}
 	if d.cfg.CloudURL == "" {
 		return c.Errorf(c.CodeInvalidArgument, "cloud url is required")
 	}
@@ -512,6 +509,14 @@ func (d *Daemon) capabilities() []string {
 	for _, cliName := range d.cfg.AvailableCLIs {
 		if t := strings.ToLower(strings.TrimSpace(cliName)); t != "" {
 			capTag := "cli:" + t
+			if !slices.Contains(caps, capTag) {
+				caps = append(caps, capTag)
+			}
+		}
+	}
+	for _, ideName := range d.cfg.AvailableIDEs {
+		if t := strings.ToLower(strings.TrimSpace(ideName)); t != "" {
+			capTag := "ide:" + t
 			if !slices.Contains(caps, capTag) {
 				caps = append(caps, capTag)
 			}

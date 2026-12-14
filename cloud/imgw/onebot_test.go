@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ackenieo/ssrconnecter/cloud/imgw"
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/machine-mesh/mesh/cloud/imgw"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 type oneBotWebhook interface {

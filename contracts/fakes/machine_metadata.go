@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func (d *Directory) RenameMachine(_ context.Context, id c.MachineID, name string) error {

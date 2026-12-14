@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/machine/wsclient"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/wsclient"
 )
 
 func (d *Daemon) xferBaseURL() string {

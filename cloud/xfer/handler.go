@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // HandleHead returns current staged offset/state/hash for a valid upload or download grant.

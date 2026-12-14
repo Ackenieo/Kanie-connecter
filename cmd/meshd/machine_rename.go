@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func (a *apiServer) handleRenameMachine(w http.ResponseWriter, r *http.Request) {

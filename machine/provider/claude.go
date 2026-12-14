@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // ClaudeProvider spawns Claude Code CLI in headless stream-json mode.

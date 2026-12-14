@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // WebhookPath mounts HTTP-push platforms (Feishu/Lark, OneBot v11) under

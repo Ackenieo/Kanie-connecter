@@ -12,12 +12,13 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/machine/provider"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/provider"
 )
 
 // Config configures a machine daemon instance.
@@ -30,12 +31,14 @@ type Config struct {
 	FSRoots           []string
 	Provider          string // default "claude"
 	AvailableCLIs     []string
+	AvailableIDEs     []string
 	MaxTasks          int
 	ExtraCaps         []string
 	AgentVersion      string
 	MachineID         c.MachineID
 	Clock             c.Clock
 	ProviderImpl      provider.Provider
+	ProviderResolver  func(name, bin string) provider.Provider
 	ProviderBin       string
 	HTTPClient        *http.Client
 	ReconnectBase     time.Duration
@@ -184,6 +187,16 @@ func resolveProviderOrDefault(name, bin string, fallback provider.Provider) prov
 		return fallback
 	}
 	return provider.NewClaude(bin)
+}
+
+// providerByName builds a provider for another local CLI, honouring the
+// injected resolver so cmd/meshagent can wire its own CLI detection.
+func (d *Daemon) providerByName(name string) provider.Provider {
+	norm := strings.ToLower(strings.TrimSpace(name))
+	if d.cfg.ProviderResolver != nil {
+		return d.cfg.ProviderResolver(norm, d.cfg.ProviderBin)
+	}
+	return resolveProviderOrDefault(norm, d.cfg.ProviderBin, nil)
 }
 
 // ToolSpecs returns the normative MCP tool surface exposed to the local

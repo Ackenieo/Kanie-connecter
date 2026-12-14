@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func TestBuildConsoleWSURLAndAttachStream(t *testing.T) {

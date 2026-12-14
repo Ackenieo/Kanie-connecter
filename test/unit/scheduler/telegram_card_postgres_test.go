@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func TestPostgresTelegramCardResult(t *testing.T) {

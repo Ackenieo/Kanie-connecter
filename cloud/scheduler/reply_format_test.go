@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/contracts/fakes"
 )
 
 func TestSubmitRejectsUnsupportedReplyFormat(t *testing.T) {

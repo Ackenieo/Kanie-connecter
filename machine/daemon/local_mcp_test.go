@@ -16,8 +16,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/contracts/fakes"
 )
 
 func TestLocalMCPEndpointAuthToolsAndCwd(t *testing.T) {

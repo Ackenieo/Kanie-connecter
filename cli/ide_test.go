@@ -8,10 +8,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func TestIDEMCPServerLifecycleAndTools(t *testing.T) {
@@ -285,5 +286,48 @@ func TestIDEMCPServerUserTokenRoutes(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if len(lines) != 5 || !strings.Contains(lines[4], `"isError":true`) {
 		t.Fatalf("expected milestone_tag error with user token, got:\n%s", out.String())
+	}
+}
+
+func TestCompanionSkillContentAndPrivacy(t *testing.T) {
+	if !strings.HasPrefix(companionSkillMarkdown, "---\n") {
+		t.Fatalf("expected YAML frontmatter in companionSkillMarkdown")
+	}
+	for _, want := range []string{
+		"name: machine-mesh",
+		"description:",
+		"meshagent service",
+		"mesh_machine_list",
+		"mesh_machine_call",
+		"console_open",
+		"console_close",
+		"mesh_file_push",
+		"mesh_file_pull",
+		"meshctl file",
+		"meshctl console attach",
+		"outcome_unknown",
+	} {
+		if !strings.Contains(companionSkillMarkdown, want) {
+			t.Fatalf("companionSkillMarkdown missing required guidance %q", want)
+		}
+	}
+	for _, secret := range []string{
+		"BEGIN PRIVATE KEY",
+		"BEGIN RSA PRIVATE KEY",
+		"mch_01",
+		"usr_01",
+	} {
+		if strings.Contains(companionSkillMarkdown, secret) {
+			t.Fatalf("companionSkillMarkdown leaked forbidden sensitive string %q", secret)
+		}
+	}
+	for _, pat := range []string{
+		`\b(?:\d{1,3}\.){3}\d{1,3}\b`,
+		`[A-Za-z]:\\`,
+		`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`,
+	} {
+		if m := regexp.MustCompile(pat).FindString(companionSkillMarkdown); m != "" {
+			t.Fatalf("companionSkillMarkdown matched forbidden sensitive pattern %q: %q", pat, m)
+		}
 	}
 }

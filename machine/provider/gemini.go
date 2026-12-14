@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // GeminiProvider spawns Google Gemini CLI in headless streaming JSON mode.

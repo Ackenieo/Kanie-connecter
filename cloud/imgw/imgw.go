@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // ProgressDebounce is the minimum interval between Edit calls for a single task.

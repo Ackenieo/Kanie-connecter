@@ -8,7 +8,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func TestLocalOriginCallActsAsOwner(t *testing.T) {

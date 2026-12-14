@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/contracts/fakes"
 )
 
 func TestTelegramChatCardFinalEdit(t *testing.T) {

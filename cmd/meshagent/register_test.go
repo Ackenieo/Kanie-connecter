@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/machine/daemon"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/daemon"
 )
 
 func newMockChallengeRegisterServer(t *testing.T, pair *c.BootKeyPair, wantID c.MachineID, wantTok string, regHits *atomic.Int32, gotReq *c.SelfRegisterMachineRequest) *httptest.Server {

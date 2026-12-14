@@ -9,8 +9,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Ackenieo/ssrconnecter/cli"
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/machine-mesh/mesh/cli"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func TestMeshdXferAuthAndHTTP(t *testing.T) {

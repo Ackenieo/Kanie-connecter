@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/contracts/fakes"
 )
 
 // newTelegramRecorder spins a fake Bot API that records every method call so

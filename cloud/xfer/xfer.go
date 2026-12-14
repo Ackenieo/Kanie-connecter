@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/jackc/pgx/v5/pgxpool"
+	c "github.com/machine-mesh/mesh/contracts"
 	"time"
 )
 

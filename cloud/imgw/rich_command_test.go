@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/contracts/fakes"
 )
 
 // richStubIM is a fakes.IM that also implements richEditor, which is what opts

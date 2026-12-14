@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func (s *pgStore) Claim(ctx context.Context, m c.MachineID, id c.TaskID) (c.Task, error) {

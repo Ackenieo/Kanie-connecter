@@ -11,13 +11,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/machine/daemon"
-	"github.com/Ackenieo/ssrconnecter/machine/provider"
-	"github.com/Ackenieo/ssrconnecter/machine/wsclient"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/daemon"
+	"github.com/machine-mesh/mesh/machine/provider"
+	"github.com/machine-mesh/mesh/machine/wsclient"
 )
 
 func main() {
@@ -116,8 +117,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	availCLIs := resolveAvailableCLIs(cfg.CLIs, cfg.Provider)
-	regCaps := appendCLICaps(cfg.Caps, cfg.Provider, availCLIs)
+	effProv, availCLIs, fellBack := resolveProviderAndCLIs(cfg.CLIs, cfg.Provider, provider.DetectAvailableCLIs, provider.IsCLIAvailable)
+	if fellBack {
+		log.Printf("meshagent requested provider %q not found in PATH; falling back to %q (available CLIs=%v)", cfg.Provider, effProv, availCLIs)
+	}
+	cfg.Provider = effProv
+	availIDEs := provider.DetectAvailableIDEs()
+	regCaps := appendRuntimeCaps(cfg.Caps, cfg.Provider, availCLIs, availIDEs)
 	id, err := resolveMachineIdentity(ctx, registerOpts{
 		CloudURL:       cfg.CloudURL,
 		RegisterURL:    cfg.RegisterURL,
@@ -163,12 +169,13 @@ func main() {
 		FSRoots:       cfg.FSRoots,
 		Provider:      cfg.Provider,
 		AvailableCLIs: availCLIs,
+		AvailableIDEs: availIDEs,
 		MaxTasks:      cfg.MaxTasks,
 		ExtraCaps:     cfg.Caps,
 	}, ws)
 
-	log.Printf("meshagent starting (machine_id=%s, name=%s, cloud=%s, vcs=%s, inmemory=%v, provider=%s, clis=%v, tools=%d)",
-		id.MachineID, id.Name, cfg.CloudURL, derivedVCS, cfg.InMemory, cfg.Provider, availCLIs, len(d.ToolSpecs()))
+	log.Printf("meshagent starting (machine_id=%s, name=%s, cloud=%s, vcs=%s, inmemory=%v, provider=%s, clis=%v, ides=%v, tools=%d)",
+		id.MachineID, id.Name, cfg.CloudURL, derivedVCS, cfg.InMemory, cfg.Provider, availCLIs, availIDEs, len(d.ToolSpecs()))
 	if err := d.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
@@ -223,28 +230,61 @@ func mergeAgentFlags(base, over agentConfig, setFlags map[string]bool) agentConf
 	return base
 }
 
-func resolveAvailableCLIs(clisFlag, primary string) []string {
+func resolveProviderAndCLIs(
+	clisFlag, requestedProvider string,
+	detectFn func() []string,
+	isAvailFn func(string) bool,
+) (effectiveProvider string, availCLIs []string, fellBack bool) {
+	if detectFn == nil {
+		detectFn = provider.DetectAvailableCLIs
+	}
+	if isAvailFn == nil {
+		isAvailFn = provider.IsCLIAvailable
+	}
 	var list []string
 	if strings.TrimSpace(clisFlag) != "" {
 		list = splitCaps(clisFlag)
 	} else {
-		list = provider.DetectAvailableCLIs()
+		list = detectFn()
 	}
-	if p := strings.ToLower(strings.TrimSpace(primary)); p != "" && p != "script" {
-		list = append([]string{p}, list...)
+	avail := provider.NormalizeCLIList(list)
+	p := strings.ToLower(strings.TrimSpace(requestedProvider))
+	if p == "script" {
+		return "script", avail, false
 	}
-	return provider.NormalizeCLIList(list)
+	if p != "" && isAvailFn(p) {
+		avail = provider.NormalizeCLIList(append([]string{p}, avail...))
+		return p, avail, false
+	}
+	if len(avail) > 0 {
+		return avail[0], avail, p != ""
+	}
+	return p, nil, false
 }
 
-func appendCLICaps(extra []string, primary string, clis []string) []string {
-	out := make([]string, 0, len(extra)+len(clis)+1)
-	if p := strings.ToLower(strings.TrimSpace(primary)); p != "" {
+func appendRuntimeCaps(extra []string, primary string, clis, ides []string) []string {
+	var out []string
+	p := strings.ToLower(strings.TrimSpace(primary))
+	if p == "script" || (p != "" && slices.Contains(clis, p)) {
 		out = append(out, "provider:"+p)
 	}
 	for _, cliName := range clis {
-		out = append(out, "cli:"+cliName)
+		tag := "cli:" + cliName
+		if !slices.Contains(out, tag) {
+			out = append(out, tag)
+		}
 	}
-	out = append(out, extra...)
+	for _, ideName := range ides {
+		tag := "ide:" + ideName
+		if !slices.Contains(out, tag) {
+			out = append(out, tag)
+		}
+	}
+	for _, capName := range extra {
+		if t := strings.TrimSpace(capName); t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
 	return out
 }
 

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func (a *apiServer) requireUser(next func(http.ResponseWriter, *http.Request, c.User)) http.HandlerFunc {

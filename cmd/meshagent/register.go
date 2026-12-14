@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/machine/daemon"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/daemon"
 )
 
 const identityFileName = "machine.json"

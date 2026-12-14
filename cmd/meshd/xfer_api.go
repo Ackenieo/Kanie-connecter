@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func (a *apiServer) handleXferHead(w http.ResponseWriter, r *http.Request) {

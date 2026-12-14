@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -26,15 +27,87 @@ type MCPServerConfig struct {
 // inject MCP configurations into.
 var SupportedCLIs = []string{"agy", "claude", "codex", "opencode", "gemini"}
 
+// SupportedIDEs lists the desktop AI IDEs that meshagent can detect locally.
+var SupportedIDEs = []string{"agyide", "gptide", "cursor", "vscode"}
+
+// IsCLIAvailable reports whether cliName is runnable on this machine.
+func IsCLIAvailable(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "script" {
+		return true
+	}
+	if n == "" {
+		return false
+	}
+	_, err := exec.LookPath(n)
+	return err == nil
+}
+
 // DetectAvailableCLIs probes PATH for installed supported coding CLIs.
 func DetectAvailableCLIs() []string {
 	var found []string
 	for _, name := range SupportedCLIs {
-		if _, err := exec.LookPath(name); err == nil {
+		if IsCLIAvailable(name) {
 			found = append(found, name)
 		}
 	}
 	return found
+}
+
+// DetectAvailableIDEs probes local desktop IDE binaries and MCP config files.
+func DetectAvailableIDEs() []string {
+	home, _ := os.UserHomeDir()
+	return detectAvailableIDEs(runtime.GOOS, home, os.Getenv("LOCALAPPDATA"), exec.LookPath)
+}
+
+func detectAvailableIDEs(goos, homeDir, localAppData string, lookPath func(string) (string, error)) []string {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	hasBin := func(bin string) bool {
+		_, err := lookPath(bin)
+		return err == nil
+	}
+	var found []string
+	if hasBin("antigravity") ||
+		fileExistsJoin(homeDir, ".gemini", "antigravity", "mcp_config.json") ||
+		(goos == "windows" && localAppData != "" && fileExistsJoin(localAppData, "Programs", "antigravity", "Antigravity.exe")) ||
+		(goos == "darwin" && (fileExists("/Applications/Antigravity.app") || fileExistsJoin(homeDir, "Applications", "Antigravity.app"))) {
+		found = append(found, "agyide")
+	}
+	if fileExistsJoin(homeDir, ".codex", "config.toml") ||
+		(goos == "windows" && localAppData != "" && fileExistsJoin(localAppData, "Programs", "Codex", "Codex.exe")) ||
+		(goos == "darwin" && fileExists("/Applications/Codex.app")) {
+		found = append(found, "gptide")
+	}
+	if hasBin("cursor") ||
+		fileExistsJoin(homeDir, ".cursor", "mcp.json") ||
+		(goos == "windows" && localAppData != "" && fileExistsJoin(localAppData, "Programs", "cursor", "Cursor.exe")) ||
+		(goos == "darwin" && fileExists("/Applications/Cursor.app")) {
+		found = append(found, "cursor")
+	}
+	if hasBin("code") ||
+		(goos == "windows" && localAppData != "" && fileExistsJoin(localAppData, "Programs", "Microsoft VS Code", "Code.exe")) ||
+		(goos == "darwin" && fileExists("/Applications/Visual Studio Code.app")) {
+		found = append(found, "vscode")
+	}
+	return NormalizeCLIList(found)
+}
+
+func fileExists(p string) bool {
+	if p == "" {
+		return false
+	}
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func fileExistsJoin(base string, elem ...string) bool {
+	if base == "" {
+		return false
+	}
+	parts := append([]string{base}, elem...)
+	return fileExists(filepath.Join(parts...))
 }
 
 // NormalizeCLIList deduplicates and normalizes requested CLI names.

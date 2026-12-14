@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func (t *telegramIM) sendTaskPicker(ctx context.Context, chat c.IMChat, text string, buttons [][]Button) (c.IMMessageRef, error) {

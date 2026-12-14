@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // Audit is an append-only in-memory contracts.AuditSink.

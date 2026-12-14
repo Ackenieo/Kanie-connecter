@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/jackc/pgx/v5"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func (s *postgresStore) WasMachineConnected(ctx context.Context, id c.MachineID) (bool, error) {

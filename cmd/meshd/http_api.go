@@ -12,14 +12,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Ackenieo/ssrconnecter/cloud/broker"
-	"github.com/Ackenieo/ssrconnecter/cloud/identity"
-	"github.com/Ackenieo/ssrconnecter/cloud/imgw"
-	"github.com/Ackenieo/ssrconnecter/cloud/vcs"
-	"github.com/Ackenieo/ssrconnecter/cloud/xfer"
-	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/machine-mesh/mesh/cloud/broker"
+	"github.com/machine-mesh/mesh/cloud/identity"
+	"github.com/machine-mesh/mesh/cloud/imgw"
+	"github.com/machine-mesh/mesh/cloud/vcs"
+	"github.com/machine-mesh/mesh/cloud/xfer"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 type apiServer struct {

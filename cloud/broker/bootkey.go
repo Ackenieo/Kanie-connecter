@@ -3,9 +3,9 @@ package broker
 import (
 	"context"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // BroadcastBootKey pushes a refreshed startup private key bundle to every

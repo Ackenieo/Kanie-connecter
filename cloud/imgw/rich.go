@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // richRender is a machine-authored RichMessage lowered into the flat text +

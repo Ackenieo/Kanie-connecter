@@ -5,7 +5,7 @@ import (
 	"html"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // ResultCard reuses the existing task wire format across adapters.

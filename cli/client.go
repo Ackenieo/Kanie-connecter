@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // Client calls meshd's HTTP REST API (contracts/httpapi.go).

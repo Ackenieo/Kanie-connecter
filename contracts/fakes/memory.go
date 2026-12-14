@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // Memory is an in-memory contracts.Memory with substring/token matching

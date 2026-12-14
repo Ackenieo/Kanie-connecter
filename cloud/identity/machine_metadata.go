@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func (s *postgresStore) RenameMachine(ctx context.Context, id c.MachineID, name string) error {

@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/jackc/pgx/v5"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 var _ c.UserTokenStore = (*postgresStore)(nil)

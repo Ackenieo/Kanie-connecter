@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func TestCLIFilePutGetList(t *testing.T) {

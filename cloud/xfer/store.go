@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 type deletedTransfer struct {

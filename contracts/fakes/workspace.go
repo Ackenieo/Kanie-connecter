@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // Workspace is an in-memory contracts.Workspace with git-sparse semantics.

@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // stickerSender is the optional platform capability for native stickers.

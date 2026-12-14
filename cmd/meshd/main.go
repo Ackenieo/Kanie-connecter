@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Ackenieo/ssrconnecter/cloud/vcs"
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	"github.com/machine-mesh/mesh/cloud/vcs"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func main() {

@@ -3,7 +3,7 @@ package broker
 import (
 	"context"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // callerCtx is whom a control-channel request acts for (docs/rfc/0001).

@@ -12,9 +12,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/machine/daemon"
-	"github.com/Ackenieo/ssrconnecter/machine/wsclient"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/daemon"
+	"github.com/machine-mesh/mesh/machine/wsclient"
 )
 
 func TestInteractiveConsoleChannelE2E(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // Only the active reply address is durable. Never write message bodies or grants.

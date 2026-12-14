@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // oneBotAPIBase defaults to a local OneBot v11 implementation (go-cqhttp,

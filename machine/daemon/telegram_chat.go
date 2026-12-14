@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 //go:embed skills/telegram-chat/SKILL.md

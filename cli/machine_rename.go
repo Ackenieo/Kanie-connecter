@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 func runMachineRename(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {

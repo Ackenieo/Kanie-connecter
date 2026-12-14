@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
+	c "github.com/machine-mesh/mesh/contracts"
 )
 
 // DefaultKeyFileName is the local filename inside WorkDir that always holds

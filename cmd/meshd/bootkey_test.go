@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ackenieo/ssrconnecter/cli"
-	"github.com/Ackenieo/ssrconnecter/cloud/broker"
-	"github.com/Ackenieo/ssrconnecter/cloud/imgw"
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
-	"github.com/Ackenieo/ssrconnecter/machine/daemon"
+	"github.com/machine-mesh/mesh/cli"
+	"github.com/machine-mesh/mesh/cloud/broker"
+	"github.com/machine-mesh/mesh/cloud/imgw"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/contracts/fakes"
+	"github.com/machine-mesh/mesh/machine/daemon"
 )
 
 func TestBootKeyRestartDistributionAndAutoLatestKey(t *testing.T) {

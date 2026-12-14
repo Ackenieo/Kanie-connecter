@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/Ackenieo/ssrconnecter/cli"
+	"github.com/machine-mesh/mesh/cli"
 )
 
 func main() {

@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/machine/wsclient"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/wsclient"
 )
 
 func runFile(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {

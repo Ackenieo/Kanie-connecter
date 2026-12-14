@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ackenieo/ssrconnecter/cli"
-	c "github.com/Ackenieo/ssrconnecter/contracts"
-	"github.com/Ackenieo/ssrconnecter/machine/daemon"
-	"github.com/Ackenieo/ssrconnecter/machine/wsclient"
+	"github.com/machine-mesh/mesh/cli"
+	c "github.com/machine-mesh/mesh/contracts"
+	"github.com/machine-mesh/mesh/machine/daemon"
+	"github.com/machine-mesh/mesh/machine/wsclient"
 )
 
 type rangeCaptureTransport struct {
