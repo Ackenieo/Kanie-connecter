@@ -34,8 +34,8 @@ func TestBootKeyRestartDistributionAndAutoLatestKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	aliceIM := c.IMIdentity{Platform: "telegram", UserID: "tg_alice"}
-	aliceChat := c.IMChat{Platform: "telegram", ChatID: "chat_alice"}
+	aliceIM := c.IMIdentity{Platform: "telegram", UserID: "101"}
+	aliceChat := c.IMChat{Platform: "telegram", ChatID: "101"}
 	if _, err := dir.BindIM(ctx, code, aliceIM); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestMeshdAdminBootKeyRecipientManagement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBindCode: %v", err)
 	}
-	if _, err := app.dir.BindIM(ctx, bc.Code, c.IMIdentity{Platform: "telegram", UserID: "tg_ops"}); err != nil {
+	if _, err := app.dir.BindIM(ctx, bc.Code, c.IMIdentity{Platform: "telegram", UserID: "103"}); err != nil {
 		t.Fatalf("BindIM: %v", err)
 	}
 

@@ -32,10 +32,14 @@ var (
 	_ c.IM                   = (*telegramIM)(nil)
 	_ c.IMDocumentSender     = (*telegramIM)(nil)
 	_ c.IMDocumentDownloader = (*telegramIM)(nil)
+	_ PlatformAdapter        = (*telegramIM)(nil)
 )
 
+// Platform names the adapter for MultiIM routing.
+func (t *telegramIM) Platform() string { return "telegram" }
+
 // NewTelegram constructs a stdlib net/http Telegram Bot API adapter.
-func NewTelegram(token, baseURL string, client *http.Client) c.IM {
+func NewTelegram(token, baseURL string, client *http.Client) PlatformAdapter {
 	if baseURL == "" {
 		baseURL = defaultTelegramBaseURL
 	}
@@ -60,22 +64,89 @@ type tgEnvelope struct {
 type tgUpdate struct {
 	UpdateID      int64            `json:"update_id"`
 	Message       *tgMessage       `json:"message,omitempty"`
+	EditedMessage *tgMessage       `json:"edited_message,omitempty"`
 	CallbackQuery *tgCallbackQuery `json:"callback_query,omitempty"`
 }
 
-type tgDocument struct {
-	FileID   string `json:"file_id"`
-	FileName string `json:"file_name,omitempty"`
-	FileSize int64  `json:"file_size,omitempty"`
+type tgMessage struct {
+	MessageID       int64             `json:"message_id"`
+	From            *tgUser           `json:"from,omitempty"`
+	Chat            tgChat            `json:"chat"`
+	Text            string            `json:"text,omitempty"`
+	Caption         string            `json:"caption,omitempty"`
+	Entities        []tgMessageEntity `json:"entities,omitempty"`
+	CaptionEntities []tgMessageEntity `json:"caption_entities,omitempty"`
+	Date            int64             `json:"date,omitempty"`
+	MessageThreadID int64             `json:"message_thread_id,omitempty"`
+	ReplyToMessage  *tgMessage        `json:"reply_to_message,omitempty"`
+
+	Photo     []tgPhotoSize `json:"photo,omitempty"`
+	Document  *tgFileMedia  `json:"document,omitempty"`
+	Voice     *tgFileMedia  `json:"voice,omitempty"`
+	Audio     *tgFileMedia  `json:"audio,omitempty"`
+	Video     *tgFileMedia  `json:"video,omitempty"`
+	VideoNote *tgFileMedia  `json:"video_note,omitempty"`
+	Sticker   *tgFileMedia  `json:"sticker,omitempty"`
+	Animation *tgFileMedia  `json:"animation,omitempty"`
+
+	Location *tgLocation `json:"location,omitempty"`
+	Venue    *tgVenue    `json:"venue,omitempty"`
+	Contact  *tgContact  `json:"contact,omitempty"`
+	Poll     *tgPoll     `json:"poll,omitempty"`
+	Dice     *tgDice     `json:"dice,omitempty"`
+
+	NewChatMembers        []tgUser   `json:"new_chat_members,omitempty"`
+	LeftChatMember        *tgUser    `json:"left_chat_member,omitempty"`
+	PinnedMessage         *tgMessage `json:"pinned_message,omitempty"`
+	GroupChatCreated      bool       `json:"group_chat_created,omitempty"`
+	SupergroupChatCreated bool       `json:"supergroup_chat_created,omitempty"`
+	ChannelChatCreated    bool       `json:"channel_chat_created,omitempty"`
+	MigrateToChatID       int64      `json:"migrate_to_chat_id,omitempty"`
 }
 
-type tgMessage struct {
-	MessageID int64       `json:"message_id"`
-	From      *tgUser     `json:"from,omitempty"`
-	Chat      tgChat      `json:"chat"`
-	Text      string      `json:"text,omitempty"`
-	Caption   string      `json:"caption,omitempty"`
-	Document  *tgDocument `json:"document,omitempty"`
+// tgPhotoSize is one rendition of an uploaded photo.
+type tgPhotoSize struct {
+	FileID   string `json:"file_id"`
+	FileSize int64  `json:"file_size,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+}
+
+// tgFileMedia is the shared shape of document/voice/audio/video/sticker/animation.
+type tgFileMedia struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+	FileSize int64  `json:"file_size,omitempty"`
+	Duration int    `json:"duration,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+	Emoji    string `json:"emoji,omitempty"`
+}
+
+type tgLocation struct {
+	Longitude float64 `json:"longitude"`
+	Latitude  float64 `json:"latitude"`
+}
+
+type tgVenue struct {
+	Title   string `json:"title,omitempty"`
+	Address string `json:"address,omitempty"`
+}
+
+type tgContact struct {
+	PhoneNumber string `json:"phone_number,omitempty"`
+	FirstName   string `json:"first_name,omitempty"`
+	LastName    string `json:"last_name,omitempty"`
+}
+
+type tgPoll struct {
+	Question string `json:"question,omitempty"`
+}
+
+type tgDice struct {
+	Emoji string `json:"emoji,omitempty"`
+	Value int    `json:"value,omitempty"`
 }
 
 type tgCallbackQuery struct {
@@ -148,41 +219,15 @@ func (t *telegramIM) dispatchUpdate(ctx context.Context, u tgUpdate, handle func
 			handle(ctx, inbound)
 		}
 	}
+	// edited_message is intentionally not re-dispatched: re-running a task
+	// because its prompt was edited would execute work twice.
 }
 
 func parseMessageInbound(msg *tgMessage) (c.IMInbound, bool) {
-	from := c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(msg.From.ID, 10)}
-	chat := c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(msg.Chat.ID, 10)}
-	if msg.Document != nil && msg.Document.FileID != "" {
-		return c.IMInbound{
-			From: from,
-			Chat: chat,
-			Document: &c.IMDocument{
-				FileID:   msg.Document.FileID,
-				FileName: msg.Document.FileName,
-				Size:     msg.Document.FileSize,
-			},
-			Args: strings.TrimSpace(msg.Caption),
-		}, true
-	}
-	if cmd, args, ok := parseSlashCommand(msg.Text); ok {
-		return c.IMInbound{
-			From:    from,
-			Chat:    chat,
-			Command: cmd,
-			Args:    args,
-		}, true
-	}
-	trimmed := strings.TrimSpace(msg.Text)
-	if trimmed == "" {
+	if msg == nil || msg.From == nil {
 		return c.IMInbound{}, false
 	}
-	return c.IMInbound{
-		From:    from,
-		Chat:    chat,
-		Command: "chat",
-		Args:    trimmed,
-	}, true
+	return tgMessageToMessage(msg).Inbound()
 }
 
 func parseSlashCommand(text string) (cmd, args string, ok bool) {
@@ -210,40 +255,39 @@ func parseSlashCommand(text string) (cmd, args string, ok bool) {
 }
 
 func parseCallbackInbound(cb *tgCallbackQuery) (c.IMInbound, bool) {
-	var confirmID c.ConfirmID
-	var approved bool
-	switch {
-	case strings.HasPrefix(cb.Data, "approve:"):
-		confirmID = c.ConfirmID(strings.TrimPrefix(cb.Data, "approve:"))
-		approved = true
-	case strings.HasPrefix(cb.Data, "deny:"):
-		confirmID = c.ConfirmID(strings.TrimPrefix(cb.Data, "deny:"))
-		approved = false
-	default:
-		return c.IMInbound{}, false
-	}
-	if confirmID == "" {
-		return c.IMInbound{}, false
+	return tgCallbackToMessage(cb).Inbound()
+}
+
+// tgCallbackToMessage normalizes a button press into the same Message shape as
+// text so routing, storage and logging see one type of inbound event.
+func tgCallbackToMessage(cb *tgCallbackQuery) Message {
+	if cb == nil {
+		return Message{}
 	}
 	chatID := cb.From.ID
+	m := Message{Kind: MessageCallback, Callback: cb.Data}
 	if cb.Message != nil {
 		chatID = cb.Message.Chat.ID
+		if cb.Message.MessageThreadID != 0 {
+			m.Thread = strconv.FormatInt(cb.Message.MessageThreadID, 10)
+		}
+		m.ID = c.MessageID(strconv.FormatInt(cb.Message.MessageID, 10))
 	}
-	return c.IMInbound{
-		From:     c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(cb.From.ID, 10)},
-		Chat:     c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(chatID, 10)},
-		Confirm:  confirmID,
-		Approved: approved,
-	}, true
+	m.From = c.IMIdentity{Platform: "telegram", UserID: strconv.FormatInt(cb.From.ID, 10)}
+	m.Chat = c.IMChat{Platform: "telegram", ChatID: strconv.FormatInt(chatID, 10)}
+	return m
 }
+
+func tgTopic(address string) int64 { n, _ := strconv.ParseInt(topicID(address), 10, 64); return n }
 
 func (t *telegramIM) Send(ctx context.Context, chat c.IMChat, text string) (c.IMMessageRef, error) {
 	payload := struct {
+		Thread int64  `json:"message_thread_id,omitempty"`
 		ChatID string `json:"chat_id"`
 		Text   string `json:"text"`
 	}{
-		ChatID: chat.ChatID,
-		Text:   text,
+		ChatID: roomID(chat.ChatID), Thread: tgTopic(chat.ChatID),
+		Text: text,
 	}
 	var msg tgMessage
 	if err := t.call(ctx, "sendMessage", payload, &msg); err != nil {
@@ -289,18 +333,24 @@ func (t *telegramIM) DownloadDocument(ctx context.Context, fileID string) (io.Re
 }
 
 func (t *telegramIM) Edit(ctx context.Context, ref c.IMMessageRef, text string) error {
+	return t.editText(ctx, ref, text, nil)
+}
+
+func (t *telegramIM) editText(ctx context.Context, ref c.IMMessageRef, text string, entities []tgMessageEntity) error {
 	msgID, err := strconv.ParseInt(ref.MessageID, 10, 64)
 	if err != nil {
 		return c.Errorf(c.CodeInvalidArgument, "invalid telegram message id")
 	}
 	payload := struct {
-		ChatID    string `json:"chat_id"`
-		MessageID int64  `json:"message_id"`
-		Text      string `json:"text"`
+		ChatID    string            `json:"chat_id"`
+		MessageID int64             `json:"message_id"`
+		Text      string            `json:"text"`
+		Entities  []tgMessageEntity `json:"entities,omitempty"`
 	}{
-		ChatID:    ref.Chat.ChatID,
+		ChatID:    roomID(ref.Chat.ChatID),
 		MessageID: msgID,
 		Text:      text,
+		Entities:  entities,
 	}
 	err = t.call(ctx, "editMessageText", payload, nil)
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "message is not modified") {
@@ -311,12 +361,13 @@ func (t *telegramIM) Edit(ctx context.Context, ref c.IMMessageRef, text string) 
 
 func (t *telegramIM) AskConfirm(ctx context.Context, p c.ConfirmPrompt) (c.IMMessageRef, error) {
 	payload := struct {
+		Thread      int64                  `json:"message_thread_id,omitempty"`
 		ChatID      string                 `json:"chat_id"`
 		Text        string                 `json:"text"`
 		ReplyMarkup tgInlineKeyboardMarkup `json:"reply_markup"`
 	}{
-		ChatID: p.Chat.ChatID,
-		Text:   p.Text,
+		ChatID: roomID(p.Chat.ChatID), Thread: tgTopic(p.Chat.ChatID),
+		Text: p.Text,
 		ReplyMarkup: tgInlineKeyboardMarkup{
 			InlineKeyboard: [][]tgInlineKeyboardButton{{
 				{Text: "Approve", CallbackData: "approve:" + string(p.Confirm)},
@@ -343,8 +394,13 @@ func (t *telegramIM) SendDocument(ctx context.Context, chat c.IMChat, filename s
 	}
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
-	if err := mw.WriteField("chat_id", chat.ChatID); err != nil {
+	if err := mw.WriteField("chat_id", roomID(chat.ChatID)); err != nil {
 		return c.IMMessageRef{}, c.Errorf(c.CodeInternal, "encode telegram chat_id")
+	}
+	if thread := topicID(chat.ChatID); thread != "" {
+		if err := mw.WriteField("message_thread_id", thread); err != nil {
+			return c.IMMessageRef{}, err
+		}
 	}
 	if caption != "" {
 		if err := mw.WriteField("caption", caption); err != nil {
@@ -404,6 +460,19 @@ func (t *telegramIM) SendDocument(ctx context.Context, chat c.IMChat, filename s
 	}, nil
 }
 
+// sendSticker posts one sticker by file_id. Telegram needs a real file_id
+// (uploaded or from a pack); the gateway supplies those via config.
+func (t *telegramIM) sendSticker(ctx context.Context, chat c.IMChat, fileID string) error {
+	payload := struct {
+		ChatID  string `json:"chat_id"`
+		Sticker string `json:"sticker"`
+	}{
+		ChatID:  roomID(chat.ChatID),
+		Sticker: fileID,
+	}
+	return t.call(ctx, "sendSticker", payload, nil)
+}
+
 func (t *telegramIM) getUpdates(ctx context.Context, offset int64, timeoutSec int) ([]tgUpdate, error) {
 	payload := struct {
 		Offset         int64    `json:"offset,omitempty"`
@@ -412,7 +481,7 @@ func (t *telegramIM) getUpdates(ctx context.Context, offset int64, timeoutSec in
 	}{
 		Offset:         offset,
 		Timeout:        timeoutSec,
-		AllowedUpdates: []string{"message", "callback_query"},
+		AllowedUpdates: []string{"message", "edited_message", "callback_query"},
 	}
 	var updates []tgUpdate
 	if err := t.call(ctx, "getUpdates", payload, &updates); err != nil {

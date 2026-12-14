@@ -458,3 +458,64 @@ func TestGatewayConfirmDenyTimeoutAndNoBoundChat(t *testing.T) {
 		t.Fatalf("expected AuditConfirm(allowed=false) on timeout, got %+v", ev)
 	}
 }
+
+func TestGatewayRefreshesSubmittedTaskMessage(t *testing.T) {
+	env := newTestEnv(c.NewProjectID())
+	ctx := startGateway(t, env.gw)
+	alice, err := env.dir.CreateUser(ctx, "alice", c.RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceID := c.IMIdentity{Platform: "telegram", UserID: "101"}
+	chat := c.IMChat{Platform: "telegram", ChatID: "101"}
+	bindThroughGateway(t, ctx, env, alice, aliceID, chat)
+	env.im.SimulateInbound(ctx, c.IMInbound{From: aliceID, Chat: chat, Command: "task", Args: "run tests"})
+	initial := awaitSent(t, env.im.sent)
+	tasks, err := env.tasks.ListByUser(ctx, alice.ID, true)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("list submitted task: %v, %v", tasks, err)
+	}
+	if err := env.tasks.Cancel(ctx, tasks[0].ID, alice); err != nil {
+		t.Fatal(err)
+	}
+	env.clk.Advance(imgw.ProgressDebounce)
+
+	deadline := time.After(7 * time.Second)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		for _, msg := range env.im.Messages() {
+			if msg.Ref == initial.Ref && strings.Contains(msg.Text, "[cancelled]") {
+				return
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("original task message was not updated to cancelled")
+		case <-ticker.C:
+		}
+	}
+}
+
+func TestGatewayAcknowledgesAttachmentOnlyMessages(t *testing.T) {
+	env := newTestEnv(c.NewProjectID())
+	ctx := startGateway(t, env.gw)
+	alice, err := env.dir.CreateUser(ctx, "alice", c.RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceID := c.IMIdentity{Platform: "telegram", UserID: "101"}
+	chat := c.IMChat{Platform: "telegram", ChatID: "101"}
+	bindThroughGateway(t, ctx, env, alice, aliceID, chat)
+
+	env.im.SimulateInbound(ctx, c.IMInbound{
+		From: aliceID, Chat: chat, Command: "media message", Args: "[附件] 图片 1280×720 2KB",
+	})
+	got := awaitSent(t, env.im.sent)
+	if !strings.Contains(got.Text, "[附件] 图片 1280×720") || !strings.Contains(got.Text, "只接受文字输入") {
+		t.Fatalf("unexpected media reply: %q", got.Text)
+	}
+	if tasks, err := env.tasks.ListByUser(ctx, alice.ID, true); err != nil || len(tasks) != 0 {
+		t.Fatalf("attachment-only message must not submit a task: %v, %v", tasks, err)
+	}
+}

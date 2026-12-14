@@ -8,9 +8,13 @@ import (
 )
 
 func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, args c.AgentSpawnArgs) (c.AgentSession, error) {
-	prov := resolveProvider(args.Provider, d.cfg.ProviderBin)
-	if d.cfg.ProviderImpl != nil && d.cfg.Provider == args.Provider {
-		prov = d.cfg.ProviderImpl
+	name := args.Provider
+	if name == "" {
+		name = "claude"
+	}
+	prov := d.prov
+	if name != d.cfg.Provider || prov == nil {
+		prov = d.providerByName(name)
 	}
 	var wsHandle c.WorkspaceHandle
 	if args.Project != "" || at != nil {

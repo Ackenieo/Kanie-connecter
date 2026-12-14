@@ -25,6 +25,7 @@ type Config struct {
 type Service interface {
 	c.Directory
 	c.DirectoryAdmin
+	c.MachineMetadataAdmin
 	c.UserTokenStore
 }
 

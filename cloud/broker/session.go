@@ -274,23 +274,12 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) syncMachineMeta(ctx context.Context, m c.Machine, hello c.Hello) {
-	admin, ok := s.deps.Dir.(c.DirectoryAdmin)
-	if !ok {
+	admin, ok := s.deps.Dir.(c.MachineMetadataAdmin)
+	if !ok || (hello.Capabilities == nil && hello.Tools == nil) {
 		return
 	}
-	updated := m
-	changed := false
-	if hello.Capabilities != nil {
-		updated.Capabilities = slices.Clone(hello.Capabilities)
-		changed = true
-	}
-	if hello.Tools != nil {
-		updated.Tools = slices.Clone(hello.Tools)
-		changed = true
-	}
-	if changed {
-		_ = admin.UpdateMachine(ctx, updated)
-	}
+	// Best effort: a metadata failure must not prevent the control handshake.
+	_ = admin.UpdateMachineMetadata(ctx, m.ID, hello.Capabilities, hello.Tools)
 }
 
 func (s *Server) loadHandshakeState(ctx context.Context, mid c.MachineID, running []c.RunningTask) ([]c.TaskID, []c.TaskOffer) {
@@ -470,9 +459,33 @@ func (s *Server) handleTaskEvent(sess *session, env c.Envelope) {
 		s.sendReplyError(sess, env.ID, toContractError(err))
 		return
 	}
+	if ev.Kind == c.EventRich {
+		s.emitRichProgress(sess, ev)
+		return
+	}
 	if ev.Text != "" && (ev.Kind == c.EventProgress || ev.Kind == c.EventToolCall || ev.Kind == c.EventSnapshot) {
 		s.emitProgress(sess, ev.Task, fmt.Sprintf("Task %s [running] %s: %s", ev.Task, ev.Kind, truncateString(ev.Text, 512)))
 	}
+}
+
+// emitRichProgress forwards presentation intent verbatim. Invalid payloads are
+// already rejected by RecordEvent, so a decode failure here is a programming
+// error, not user input.
+func (s *Server) emitRichProgress(sess *session, ev c.TaskEvent) {
+	var msg c.RichMessage
+	if err := json.Unmarshal(ev.Data, &msg); err != nil || !msg.Valid() {
+		s.sendReplyError(sess, "", c.Errorf(c.CodeInvalidArgument, "invalid rich message payload"))
+		return
+	}
+	cb := s.core.richProgressSink()
+	if cb == nil {
+		return
+	}
+	s.spawnSessionWork(sess, func() {
+		rCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cb(rCtx, ev.Task, msg)
+	})
 }
 
 func (s *Server) handleTaskResult(sess *session, env c.Envelope) {

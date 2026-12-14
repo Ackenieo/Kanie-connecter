@@ -45,9 +45,8 @@ jobs:
 
       - name: Apply test DB migrations
         run: |
-          for f in $(ls deploy/migrations/*.sql | sort); do
-            echo "Applying $f"
-            PGPASSWORD=mesh psql -h 127.0.0.1 -U mesh -d mesh -v ON_ERROR_STOP=1 -f "$f"
+          for migration in deploy/migrations/*.sql; do
+            PGPASSWORD=mesh psql -h 127.0.0.1 -U mesh -d mesh -v ON_ERROR_STOP=1 -f "$migration"
           done
 
       - name: Static analysis & race-enabled tests

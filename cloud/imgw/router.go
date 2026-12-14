@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -37,17 +38,26 @@ func (g *Gateway) Run(ctx context.Context) error {
 func (g *Gateway) runProgressFlusher(ctx context.Context) {
 	ticker := time.NewTicker(progressFlushInterval)
 	defer ticker.Stop()
+	refresh := time.NewTicker(ProgressDebounce)
+	defer refresh.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-refresh.C:
+			g.refreshSubmittedTasks(ctx)
 		case <-ticker.C:
-			_ = g.FlushProgress(ctx)
+			if err := g.FlushProgress(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("imgw: flush task progress: %s", safeErrorText(err))
+			}
 		}
 	}
 }
 
 func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
+	if in.From.Platform != in.Chat.Platform {
+		return
+	}
 	if in.Confirm != "" {
 		g.handleConfirmDecision(ctx, in)
 		return
@@ -62,11 +72,17 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "":
 		return
 	case "start", "help":
-		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /status <task_id>, /cancel <task_id>, /key, /push <machine> <dst_path> (or send a plain message / file after binding).")
+		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /chat <prompt>, /rich <prompt>, /status <task_id>, /cancel <task_id>, /key, /push <machine> <dst_path>, /approve|/deny <confirm_id> (or send a plain message after binding to run a task). Text, photos, files, voice and stickers are accepted; send a document before /push.")
 	case "bind":
 		g.handleBind(ctx, in)
-	case "task", "chat":
-		g.handleTask(ctx, in)
+	case "task", "chat", "rich":
+		g.handleTask(ctx, in, cmd)
+	case "approve", "deny":
+		g.handleTextConfirm(ctx, in, cmd == "approve")
+	case mediaCommand:
+		g.handleMedia(ctx, in)
+	case taskPickerCommand:
+		g.handleTaskPicker(ctx, in)
 	case "status":
 		g.handleStatus(ctx, in)
 	case "cancel":
@@ -76,7 +92,7 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "push":
 		g.handlePush(ctx, in)
 	default:
-		g.reply(ctx, in.Chat, "unknown command; available: /bind, /task, /status, /cancel, /key, /push")
+		g.reply(ctx, in.Chat, "unknown command; available: /bind, /task, /chat, /rich, /status, /cancel, /approve, /deny, /key, /push")
 	}
 }
 
@@ -108,6 +124,10 @@ func (g *Gateway) handleBind(ctx context.Context, in c.IMInbound) {
 }
 
 func (g *Gateway) handleKey(ctx context.Context, in c.IMInbound) {
+	if !privateKeyChat(ctx, g.deps.IM, in.Chat) {
+		g.reply(ctx, in.Chat, "key access denied: use a verified private file channel")
+		return
+	}
 	if g.deps.Dir == nil || g.deps.BootKey == nil {
 		g.reply(ctx, in.Chat, "boot key service unavailable")
 		return
@@ -154,8 +174,8 @@ func (g *Gateway) handleDocument(ctx context.Context, in c.IMInbound) {
 		g.reply(ctx, in.Chat, "file staging unavailable")
 		return
 	}
-	downloader, ok := g.deps.IM.(c.IMDocumentDownloader)
-	if !ok {
+	adapter := adapterForChat(g.deps.IM, in.Chat)
+	if _, ok := adapter.(c.IMDocumentDownloader); !ok {
 		g.reply(ctx, in.Chat, "IM document download unsupported")
 		return
 	}
@@ -171,24 +191,31 @@ func (g *Gateway) handleDocument(ctx context.Context, in c.IMInbound) {
 	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
 
 	doc := *in.Document
-	if doc.Size > c.MaxTelegramDocumentBytes {
+	if doc.Size < 0 || doc.Size > c.MaxTelegramDocumentBytes {
 		g.reply(ctx, in.Chat, fmt.Sprintf("file too large (max %d bytes)", c.MaxTelegramDocumentBytes))
 		return
 	}
-	rc, err := downloader.DownloadDocument(ctx, doc.FileID)
+	rc, err := openDocument(ctx, adapter, doc.FileID)
 	if err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("download failed: %s", safeErrorText(err)))
 		return
 	}
 	defer rc.Close()
 
-	staged, err := g.deps.OnDocumentStaged(ctx, user, doc, rc)
+	staged, err := g.deps.OnDocumentStaged(ctx, user, doc, &documentReader{rc, c.MaxTelegramDocumentBytes})
 	if err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("stage failed: %s", safeErrorText(err)))
 		return
 	}
 	g.mu.Lock()
-	g.stagedXfer[user.ID] = stagedXferEntry{
+	now := g.now()
+	for k, old := range g.stagedXfer {
+		if !old.expires.After(now) {
+			delete(g.stagedXfer, k)
+		}
+	}
+	g.stagedXfer[stageKey{user.ID, in.Chat, in.From}] = stagedXferEntry{
+		expires:  now.Add(c.DefaultXferGrantTTL),
 		xferID:   staged.Transfer.ID,
 		grant:    staged.DownloadGrant,
 		fileName: staged.Transfer.FileName,
@@ -220,21 +247,31 @@ func (g *Gateway) handlePush(ctx context.Context, in c.IMInbound) {
 	machineRef := parts[0]
 	dstPath := strings.Join(parts[1:], " ")
 
+	// Reserve before dispatch. A second command may arrive while the first is in flight.
+	k := stageKey{user.ID, in.Chat, in.From}
 	g.mu.Lock()
-	entry, ok := g.stagedXfer[user.ID]
+	entry, ok := g.stagedXfer[k]
+	delete(g.stagedXfer, k)
 	g.mu.Unlock()
-	if !ok {
+	if !ok || (!entry.expires.IsZero() && !entry.expires.After(g.now())) {
 		g.reply(ctx, in.Chat, "no staged file yet; send a document to the bot first")
 		return
 	}
 	if err := g.deps.OnXferDeliver(ctx, user, entry.xferID, machineRef, dstPath, entry.grant); err != nil {
+		if c.IsCode(err, c.CodeMachineOffline) || c.IsCode(err, c.CodeUnavailable) {
+			g.mu.Lock()
+			if _, newer := g.stagedXfer[k]; !newer {
+				g.stagedXfer[k] = entry
+			}
+			g.mu.Unlock()
+		}
 		g.reply(ctx, in.Chat, fmt.Sprintf("push failed: %s", safeErrorText(err)))
 		return
 	}
 	g.reply(ctx, in.Chat, fmt.Sprintf("Delivered %s (%s) to %s:%s", entry.fileName, entry.xferID, machineRef, dstPath))
 }
 
-func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
+func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound, cmd string) {
 	if g.deps.Dir == nil || g.deps.Tasks == nil {
 		g.reply(ctx, in.Chat, "task service unavailable")
 		return
@@ -248,32 +285,62 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
 
 	prompt := strings.TrimSpace(in.Args)
 	if prompt == "" {
-		g.reply(ctx, in.Chat, "usage: /task <prompt>")
+		g.reply(ctx, in.Chat, "usage: /"+cmd+" <prompt>")
 		return
 	}
 
+	var replyFormat string
+	caps := capabilities(adapterForChat(g.deps.IM, in.Chat))
+	switch cmd {
+	case "chat":
+		if caps.Cards {
+			replyFormat = c.ReplyTelegramCard
+		}
+	case "rich":
+		replyFormat = c.ReplyRich
+	}
+	if picker, ok := g.deps.IM.(buttonPicker); ok && caps.InlineButtons {
+		g.showTaskPicker(ctx, picker, in, user, prompt, replyFormat)
+		return
+	}
+	g.submitTask(ctx, in.Chat, user.ID, prompt, replyFormat, "", c.IMMessageRef{})
+}
+
+// handleMedia answers an attachment-only message. The cloud keeps the manifest
+// but the task pipeline is text-only, so the bot explains the next step instead
+// of dropping the update silently.
+func (g *Gateway) handleMedia(ctx context.Context, in c.IMInbound) {
+	manifest := strings.TrimSpace(in.Args)
+	if manifest == "" {
+		manifest = "已收到附件。"
+	}
+	g.reply(ctx, in.Chat, manifest+"\n任务只接受文字输入：请用 /task <描述> 或 /chat <问题> 重新发送，附件暂不会传给执行机器。")
+}
+
+func (g *Gateway) submitTask(ctx context.Context, chat c.IMChat, user c.UserID, prompt, replyFormat string, target c.MachineID, ref c.IMMessageRef) {
 	proj := g.cfg.DefaultProject
 	if proj == "" {
 		proj = c.NewProjectID()
 	}
 	task, err := g.deps.Tasks.Submit(ctx, c.SubmitRequest{
-		CreatedBy: user.ID,
-		Project:   proj,
-		Prompt:    prompt,
+		CreatedBy:     user,
+		Project:       proj,
+		Prompt:        prompt,
+		ReplyFormat:   replyFormat,
+		TargetMachine: target,
 	})
 	if err != nil {
-		g.reply(ctx, in.Chat, fmt.Sprintf("task rejected: %s", safeErrorText(err)))
+		g.finishTaskPicker(ctx, chat, ref, fmt.Sprintf("task rejected: %s", safeErrorText(err)))
 		return
-	}
-	if g.deps.OnTaskSubmitted != nil {
-		g.deps.OnTaskSubmitted(ctx, task)
 	}
 
 	initialText := formatTaskSummary(task)
-	if g.deps.IM != nil {
-		if ref, err := g.deps.IM.Send(ctx, in.Chat, initialText); err == nil {
-			g.trackTaskProgress(task.ID, ref, initialText)
-		}
+	taskRef := g.finishTaskPicker(ctx, chat, ref, initialText)
+	if taskRef.MessageID != "" {
+		g.trackTaskProgress(task.ID, taskRef, initialText)
+	}
+	if g.deps.OnTaskSubmitted != nil {
+		g.deps.OnTaskSubmitted(ctx, task)
 	}
 }
 

@@ -26,6 +26,7 @@ const ConfirmTimeout = 5 * time.Minute
 type Config struct {
 	TelegramBotToken string
 	DefaultProject   c.ProjectID
+	RouteDir         string
 }
 
 // Deps bundles the cloud services consumed by the IM gateway.
@@ -44,12 +45,21 @@ type Deps struct {
 	OnTaskCancelled  func(context.Context, c.Task)
 	OnDocumentStaged func(ctx context.Context, user c.User, doc c.IMDocument, r io.Reader) (c.CreateTransferResponse, error)
 	OnXferDeliver    func(ctx context.Context, user c.User, xferID c.TransferID, machineRef, dstPath, grant string) error
+	// StickerFileIDs maps semantic aliases to platform sticker ids. Empty
+	// entries fall back to the alias emoji, so sticker support is optional.
+	StickerFileIDs map[c.StickerAlias]string
 }
 
+type stageKey struct {
+	user c.UserID
+	chat c.IMChat
+	from c.IMIdentity
+}
 type stagedXferEntry struct {
 	xferID   c.TransferID
 	grant    string
 	fileName string
+	expires  time.Time
 }
 
 // Gateway coordinates inbound IM commands/callbacks and outbound task updates.
@@ -61,7 +71,8 @@ type Gateway struct {
 	userChats  map[c.UserID]c.IMChat
 	progress   map[c.TaskID]*taskProgress
 	confirms   map[c.ConfirmID]*pendingConfirm
-	stagedXfer map[c.UserID]stagedXferEntry
+	taskDrafts map[string]*taskDraft
+	stagedXfer map[stageKey]stagedXferEntry
 }
 
 var _ c.ConfirmGate = (*Gateway)(nil)
@@ -70,14 +81,17 @@ func NewGateway(cfg Config, deps Deps) *Gateway {
 	if deps.Clock == nil {
 		deps.Clock = c.SystemClock{}
 	}
-	return &Gateway{
+	g := &Gateway{
 		cfg:        cfg,
 		deps:       deps,
 		userChats:  make(map[c.UserID]c.IMChat),
 		progress:   make(map[c.TaskID]*taskProgress),
 		confirms:   make(map[c.ConfirmID]*pendingConfirm),
-		stagedXfer: make(map[c.UserID]stagedXferEntry),
+		taskDrafts: make(map[string]*taskDraft),
+		stagedXfer: make(map[stageKey]stagedXferEntry),
 	}
+	g.restoreRoutes()
+	return g
 }
 
 func (g *Gateway) now() time.Time {
@@ -100,7 +114,7 @@ func (g *Gateway) rememberChat(uid c.UserID, chat c.IMChat) {
 
 func (g *Gateway) recordBoundChat(ctx context.Context, uid c.UserID, who c.IMIdentity, chat c.IMChat) {
 	g.rememberChat(uid, chat)
-	if store, ok := g.deps.Dir.(c.IMChatStore); ok {
+	if store, ok := g.deps.Dir.(c.IMChatStore); ok && privateKeyChat(ctx, g.deps.IM, chat) {
 		// Best-effort persistence of chat_id for future startup key broadcasts.
 		_ = store.RecordIMChat(ctx, who, chat)
 	}
@@ -145,14 +159,16 @@ func (g *Gateway) BroadcastBootKey(ctx context.Context) int {
 }
 
 func (g *Gateway) sendBootKeyToChat(ctx context.Context, chat c.IMChat, keyID, pemData string) error {
+	if !privateKeyChat(ctx, g.deps.IM, chat) || keyID == "" || pemData == "" {
+		return c.Errorf(c.CodeDenied, "key requires a verified private file channel")
+	}
 	filename := "mesh-" + keyID + ".key"
 	caption := "Machine Mesh startup key updated (key_id=" + keyID + "). Save this key file and pass -key " + filename + " when registering a new machine."
 	if ds, ok := g.deps.IM.(c.IMDocumentSender); ok {
 		_, err := ds.SendDocument(ctx, chat, filename, []byte(pemData), caption)
 		return err
 	}
-	_, err := g.deps.IM.Send(ctx, chat, caption+"\n\n"+pemData)
-	return err
+	return c.Errorf(c.CodeDenied, "private document delivery unavailable")
 }
 
 func (g *Gateway) lookupChat(uid c.UserID) (c.IMChat, bool) {

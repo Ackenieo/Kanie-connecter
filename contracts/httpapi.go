@@ -33,6 +33,7 @@ const (
 	RouteTaskCancel             = "/v1/tasks/{id}/cancel"
 	RouteProjectMilestones      = "/v1/projects/{id}/milestones"
 	RouteProjectPromote         = "/v1/projects/{id}/promote"
+	RouteAdminMachineByID       = "/v1/admin/machines/{id}"
 )
 
 // CreateUserRequest creates a new team member.
@@ -103,6 +104,11 @@ type SelfRegisterMachineRequest struct {
 type RegisterMachineResponse struct {
 	Machine Machine `json:"machine"`
 	Token   string  `json:"token"`
+}
+
+// RenameMachineRequest changes the display name for an existing machine.
+type RenameMachineRequest struct {
+	Name string `json:"name"`
 }
 
 // MachineStatus enriches Machine with live broker presence.

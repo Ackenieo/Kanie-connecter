@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -426,7 +428,6 @@ func TestDaemonWorkspaceRestoreSnapshotsFirstAndMeshTools(t *testing.T) {
 	mid := c.NewMachineID()
 	pid := c.NewProjectID()
 	tid := c.NewTaskID()
-	welcomed := make(chan struct{})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -445,11 +446,6 @@ func TestDaemonWorkspaceRestoreSnapshotsFirstAndMeshTools(t *testing.T) {
 			switch env.Type {
 			case c.MsgHello:
 				sendFrame(ctx, conn, c.MsgWelcome, c.Welcome{Session: "s", HeartbeatSeconds: 60})
-				select {
-				case <-welcomed:
-				default:
-					close(welcomed)
-				}
 			case c.MsgMeshRequest:
 				var mreq c.MeshRequest
 				_ = env.Decode(&mreq)
@@ -479,7 +475,20 @@ func TestDaemonWorkspaceRestoreSnapshotsFirstAndMeshTools(t *testing.T) {
 	defer cancel()
 	go func() { _ = d.Run(ctx) }()
 
-	<-welcomed
+	// The server writing Welcome does not imply the daemon has processed it.
+	for {
+		d.mu.Lock()
+		ready := d.conn != nil
+		d.mu.Unlock()
+		if ready {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("daemon did not process Welcome")
+		case <-time.After(time.Millisecond):
+		}
+	}
 
 	h, err := baseWS.Open(ctx, c.OpenRequest{Project: pid, Task: tid, Machine: mid, User: uid})
 	if err != nil {
@@ -519,4 +528,46 @@ func sendFrame(ctx context.Context, conn *websocket.Conn, typ c.MsgType, payload
 	env, _ := c.NewEnvelope(typ, payload)
 	b, _ := json.Marshal(env)
 	_ = conn.Write(ctx, websocket.MessageText, b)
+}
+
+func TestResolveProvider(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"":            "claude",
+		"agy":         "agy",
+		"claude":      "claude",
+		"codex":       "codex",
+		"gemini":      "gemini",
+		"script":      "script",
+		"antigravity": "antigravity",
+		"dsh":         "dsh",
+		"opencode":    "opencode",
+	} {
+		prov, err := resolveProvider(name, bin)
+		if err != nil {
+			t.Fatalf("resolveProvider(%q): %v", name, err)
+		}
+		if got := prov.Name(); got != want {
+			t.Errorf("resolveProvider(%q) = %q, want %q", name, got, want)
+		}
+	}
+
+	missing := filepath.Join(t.TempDir(), "missing-cli")
+	if _, err := resolveProvider("agy", missing); !c.IsCode(err, c.CodeInvalidArgument) {
+		t.Errorf("resolveProvider with missing CLI = %v, want invalid argument", err)
+	}
+	if _, err := resolveProvider("script", missing); err != nil {
+		t.Errorf("resolveProvider for built-in script: %v", err)
+	}
+
+	d := New(Config{Provider: "typo"}, nil)
+	if d.prov == nil || d.prov.Name() != "claude" {
+		t.Errorf("New with unknown provider = %v, want fallback to claude", d.prov)
+	}
+	if got := resolveProviderOrDefault("agy", missing, nil); got == nil || got.Name() != "claude" {
+		t.Errorf("resolveProviderOrDefault with missing CLI = %v, want fallback to claude", got)
+	}
 }

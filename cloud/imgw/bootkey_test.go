@@ -56,10 +56,10 @@ func TestGatewayBootKeyEligibilityAndAdminPolicy(t *testing.T) {
 	codeAlice, _ := dir.CreateBindCode(ctx, alice.ID)
 	codeBob, _ := dir.CreateBindCode(ctx, bob.ID)
 
-	aliceWho := c.IMIdentity{Platform: "telegram", UserID: "tg_alice"}
-	aliceChat := c.IMChat{Platform: "telegram", ChatID: "chat_alice"}
-	bobWho := c.IMIdentity{Platform: "telegram", UserID: "tg_bob"}
-	bobChat := c.IMChat{Platform: "telegram", ChatID: "chat_bob"}
+	aliceWho := c.IMIdentity{Platform: "telegram", UserID: "101"}
+	aliceChat := c.IMChat{Platform: "telegram", ChatID: "101"}
+	bobWho := c.IMIdentity{Platform: "telegram", UserID: "102"}
+	bobChat := c.IMChat{Platform: "telegram", ChatID: "102"}
 
 	// 1. /bind alone MUST NOT deliver the boot key file.
 	im.SimulateInbound(ctx, c.IMInbound{From: aliceWho, Chat: aliceChat, Command: "bind", Args: codeAlice})
