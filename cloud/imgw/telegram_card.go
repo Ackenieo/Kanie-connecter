@@ -62,6 +62,19 @@ func (t *telegramIM) EditResult(ctx context.Context, ref c.IMMessageRef, card *R
 	return err
 }
 
+// editRich renders the machine-authored message as Telegram entities, falling
+// back to the plain body whenever Telegram rejects the entity payload.
+func (t *telegramIM) editRich(ctx context.Context, ref c.IMMessageRef, msg *c.RichMessage) error {
+	rendered := renderRichMessage(*msg)
+	if len(rendered.entities) > 0 {
+		err := t.editText(ctx, ref, rendered.text, rendered.entities)
+		if err == nil || !c.IsCode(err, c.CodeInvalidArgument) {
+			return err
+		}
+	}
+	return t.Edit(ctx, ref, rendered.plain)
+}
+
 func singleCardLine(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }

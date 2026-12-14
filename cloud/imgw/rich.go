@@ -133,6 +133,12 @@ func renderRichMessage(msg c.RichMessage) richRender {
 	return rendered
 }
 
+// richText is the platform-neutral rendering: every adapter can display it, so
+// it doubles as the fallback when native rendering is unsupported or rejected.
+func richText(msg c.RichMessage) string {
+	return renderRichMessage(msg).plain
+}
+
 // progressBar draws an ASCII meter so every client renders it identically.
 func progressBar(value int) string {
 	const width = 10

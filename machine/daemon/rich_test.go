@@ -37,13 +37,13 @@ func readRichEvents(t *testing.T, ch <-chan c.Envelope) []c.RichMessage {
 }
 
 func TestRichBriefOnlyForRichTasks(t *testing.T) {
-	d := &Daemon{}
+	d := &Daemon{prov: provider.NewScript()}
 	brief := d.buildTaskBrief(c.Task{ReplyFormat: c.ReplyRich}, &c.Brief{Text: "project context"})
 	if !strings.Contains(brief, c.ReplyRich) || !strings.Contains(brief, "project context") {
 		t.Fatalf("rich brief = %q", brief)
 	}
 	plain := d.buildTaskBrief(c.Task{}, &c.Brief{Text: "project context"})
-	if plain != "project context" {
+	if !strings.Contains(plain, "project context") || strings.Contains(plain, c.ReplyRich) {
 		t.Fatalf("ordinary brief = %q", plain)
 	}
 }

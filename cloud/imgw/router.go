@@ -312,9 +312,9 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound, cmd string) {
 func (g *Gateway) handleMedia(ctx context.Context, in c.IMInbound) {
 	manifest := strings.TrimSpace(in.Args)
 	if manifest == "" {
-		manifest = "宸叉敹鍒伴檮浠躲€?
+		manifest = "已收到附件。"
 	}
-	g.reply(ctx, in.Chat, manifest+"\n浠诲姟鍙帴鍙楁枃瀛楄緭鍏ワ細璇风敤 /task <鎻忚堪> 鎴?/chat <闂> 閲嶆柊鍙戦€侊紝闄勪欢鏆備笉浼氫紶缁欐墽琛屾満鍣ㄣ€?)
+	g.reply(ctx, in.Chat, manifest+"\n任务只接受文字输入：请用 /task <描述> 或 /chat <问题> 重新发送，附件暂不会传给执行机器。")
 }
 
 func (g *Gateway) submitTask(ctx context.Context, chat c.IMChat, user c.UserID, prompt, replyFormat string, target c.MachineID, ref c.IMMessageRef) {

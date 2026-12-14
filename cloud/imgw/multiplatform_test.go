@@ -133,7 +133,7 @@ func TestResultAdapters(t *testing.T) {
 		if !m.Capabilities(p).Cards {
 			t.Error("missing card capability", p)
 		}
-		if err := g.editProgress(ctx, c.IMMessageRef{Chat: chat, MessageID: "m"}, msg); err != nil {
+		if err := g.editProgress(ctx, c.NewTaskID(), c.IMMessageRef{Chat: chat, MessageID: "m"}, msg); err != nil {
 			t.Fatal(err)
 		}
 		body := <-edited
@@ -143,6 +143,47 @@ func TestResultAdapters(t *testing.T) {
 	}
 	if m.Capabilities("onebot").EditMessage || m.Capabilities("unknown").FileDownload {
 		t.Fatal("incorrect capabilities")
+	}
+}
+
+func TestRichRendersOnAllPlatforms(t *testing.T) {
+	ctx := context.Background()
+	edited := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "tenant_access_token") {
+			io.WriteString(w, `{"code":0,"tenant_access_token":"test","expire":3600}`)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		edited <- string(raw)
+		io.WriteString(w, `{"code":0,"event_id":"evt"}`)
+	}))
+	defer srv.Close()
+	m := NewMultiIM(NewMatrix(srv.URL, "t", "u", srv.Client()), NewFeishu("id", "s", "", "", srv.URL, srv.Client()))
+	g := NewGateway(Config{}, Deps{IM: m})
+	msg := g.taskProgressMessage(c.Task{
+		State: c.TaskSucceeded, ReplyFormat: c.ReplyRich,
+		Result: &c.TaskResult{Summary: "summary", Rich: &c.RichMessage{
+			Title:  "构建完成",
+			Tone:   c.ToneSuccess,
+			Blocks: []c.RichBlock{{Kind: c.RichBlockFields, Items: []c.RichListItem{{Label: "状态", Value: "通过"}}}},
+		}},
+	})
+	if msg.rich == nil {
+		t.Fatal("rich message missing from progress payload")
+	}
+	for _, platform := range []string{"feishu", "matrix"} {
+		chat := c.IMChat{Platform: platform, ChatID: "room"}
+		if !m.Capabilities(platform).Rich {
+			t.Error("missing rich capability", platform)
+		}
+		if err := g.editProgress(ctx, c.NewTaskID(), c.IMMessageRef{Chat: chat, MessageID: "m"}, msg); err != nil {
+			t.Fatal(err)
+		}
+		body := <-edited
+		if !strings.Contains(body, "构建完成") || !strings.Contains(body, "状态: 通过") {
+			t.Fatalf("%s rich body = %s", platform, body)
+		}
 	}
 }
 

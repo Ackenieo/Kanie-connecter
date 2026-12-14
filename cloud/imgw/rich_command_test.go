@@ -9,13 +9,20 @@ import (
 	"github.com/Ackenieo/ssrconnecter/contracts/fakes"
 )
 
-// richStubIM is a fakes.IM that also implements telegramCardEditor, which is
-// what opts a chat into entity rendering.
+// richStubIM is a fakes.IM that also implements richEditor, which is what opts
+// a platform into native rich rendering.
 type richStubIM struct {
 	*fakes.IM
+	last *c.RichMessage
 }
 
-func (richStubIM) editText(context.Context, c.IMMessageRef, string, []tgMessageEntity) error {
+func (r richStubIM) editRich(_ context.Context, _ c.IMMessageRef, msg *c.RichMessage) error {
+	copied := *msg
+	r.last = &copied
+	return nil
+}
+
+func (richStubIM) EditResult(context.Context, c.IMMessageRef, *ResultCard, string) error {
 	return nil
 }
 
@@ -45,7 +52,7 @@ func setupRichCommand(t *testing.T) (*Gateway, c.IMIdentity, c.IMChat, c.User, *
 		t.Fatal(err)
 	}
 	g := NewGateway(Config{DefaultProject: c.NewProjectID()}, Deps{
-		Dir: dir, Tasks: tasks, Clock: clock, IM: richStubIM{fakes.NewIM()},
+		Dir: dir, Tasks: tasks, Clock: clock, IM: richStubIM{IM: fakes.NewIM()},
 	})
 	return g, who, chat, user, tasks, machine.ID
 }
@@ -119,14 +126,11 @@ func TestTaskProgressMessageRendersStoredRichResult(t *testing.T) {
 		},
 	}
 	message := g.taskProgressMessage(task)
-	if len(message.entities) == 0 {
-		t.Fatal("rich result did not produce entities")
+	if message.rich == nil {
+		t.Fatal("rich result was not carried on the progress message")
 	}
 	if !containsAll(message.text, "构建完成", "状态: 通过") {
 		t.Fatalf("rendered rich text = %q", message.text)
-	}
-	if message.fallback == "" {
-		t.Fatal("fallback must stay populated for entity rejection")
 	}
 }
 
@@ -137,8 +141,27 @@ func TestTaskProgressMessageFallsBackWithoutRichResult(t *testing.T) {
 		Result: &c.TaskResult{Summary: "boom"},
 	}
 	message := g.taskProgressMessage(task)
-	if len(message.entities) != 0 || message.text == "" {
+	if message.rich != nil || message.text == "" {
 		t.Fatalf("rich task without a RichMessage must fall back to summary: %+v", message)
+	}
+}
+
+// Every adapter that can render natively must advertise it, so /rich never
+// depends on the platform name; append-only platforms keep the text fallback.
+func TestAllPlatformsAdvertiseRichRendering(t *testing.T) {
+	m := NewMultiIM(
+		NewTelegram("tok", "http://127.0.0.1", nil),
+		NewMatrix("http://127.0.0.1", "tok", "user", nil),
+		NewFeishu("id", "secret", "", "", "http://127.0.0.1", nil),
+		NewOneBot("http://127.0.0.1", "", "", nil),
+	)
+	for _, platform := range []string{"telegram", "matrix", "feishu"} {
+		if !m.Capabilities(platform).Rich {
+			t.Errorf("%s does not advertise rich rendering", platform)
+		}
+	}
+	if m.Capabilities("onebot").Rich {
+		t.Error("onebot is append-only and must use the plain fallback")
 	}
 }
 

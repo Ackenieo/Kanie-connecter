@@ -142,7 +142,7 @@ func TestTelegramCardFallsBackAfterEntityRejection(t *testing.T) {
 		State: c.TaskSucceeded, ReplyFormat: c.ReplyTelegramCard,
 		Result: &c.TaskResult{Summary: "complete", TelegramCard: &c.TelegramCard{Title: "Card"}},
 	})
-	if err := g.editProgress(context.Background(), ref, message); err != nil {
+	if err := g.editProgress(context.Background(), c.NewTaskID(), ref, message); err != nil {
 		t.Fatal(err)
 	}
 	if len(requests) != 2 {
