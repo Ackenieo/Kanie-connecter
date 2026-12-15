@@ -26,6 +26,12 @@ func (p *CodexProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, err
 	if len(spec.MCPServers) > 0 {
 		args = append(args, FormatCodexMCPConfigArgs(spec.MCPServers)...)
 	}
+	if m := strings.TrimSpace(spec.Model); m != "" {
+		args = append(args, "--model", m)
+	}
+	if e := strings.TrimSpace(spec.Effort); e != "" {
+		args = append(args, "-c", "model_reasoning_effort="+tomlString(e))
+	}
 	args = append(args, "exec", "--json", "--full-auto", "-")
 	if spec.MCPConfigPath != "" {
 		env := cloneEnv(spec.Env)

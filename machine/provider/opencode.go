@@ -67,10 +67,16 @@ func parseOpenCodeSupportedFlags(helpText string) openCodeFlags {
 	}
 }
 
-func buildOpenCodeArgs(flags openCodeFlags, hasMCP bool) []string {
+func buildOpenCodeArgs(flags openCodeFlags, hasMCP bool, model, effort string) []string {
 	args := []string{
 		"run",
 		"--format", "json",
+	}
+	if m := strings.TrimSpace(model); m != "" {
+		if e := strings.TrimSpace(effort); e != "" && !strings.Contains(m, "#") {
+			m += "#" + e
+		}
+		args = append(args, "--model", m)
 	}
 	if flags.auto {
 		args = append(args, "--auto")
@@ -89,7 +95,7 @@ func buildOpenCodeArgs(flags openCodeFlags, hasMCP bool) []string {
 func (p *OpenCodeProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, error) {
 	flags := p.detectFlags(ctx)
 	hasMCP := len(spec.MCPServers) > 0
-	args := buildOpenCodeArgs(flags, hasMCP)
+	args := buildOpenCodeArgs(flags, hasMCP, spec.Model, spec.Effort)
 	env := cloneEnv(spec.Env)
 	if hasMCP {
 		raw, err := FormatOpenCodeConfigJSON(spec.MCPServers)

@@ -38,6 +38,12 @@ func (p *AgyProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, error
 		"--output-format", "stream-json",
 		"--dangerously-skip-permissions",
 	}
+	if m := strings.TrimSpace(spec.Model); m != "" {
+		args = append(args, "--model", m)
+	}
+	if e := strings.TrimSpace(spec.Effort); e != "" {
+		args = append(args, "--effort", e)
+	}
 	if spec.MCPConfigPath != "" {
 		env := cloneEnv(spec.Env)
 		env["MESH_MCP_CONFIG"] = spec.MCPConfigPath
