@@ -79,5 +79,8 @@ func isEligible(t c.Task, creator c.User, m c.Machine) bool {
 			return false
 		}
 	}
+	if t.Client != "" && !c.MachineSupportsClient(m, t.Client) {
+		return false
+	}
 	return c.CanDispatch(creator, m)
 }

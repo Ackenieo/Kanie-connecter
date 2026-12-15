@@ -16,7 +16,7 @@ import (
 )
 
 const taskColumns = `id, parent_id, retry_of, depth, created_by, project_id, prompt,
-	target_machine, required_caps, assigned, base_changeset, head_changeset,
+	target_machine, required_caps, client, model, effort, assigned, base_changeset, head_changeset,
 	state, lease_holder, lease_epoch, lease_expires, result_json, created_at, updated_at`
 
 type pgStore struct {
@@ -115,9 +115,9 @@ func (s *pgStore) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, erro
 	t, err := scanTask(tx.QueryRow(ctx, `
 		INSERT INTO tasks (
 			id, parent_id, retry_of, depth, created_by, project_id, prompt,
-			target_machine, required_caps, base_changeset, head_changeset,
+			target_machine, required_caps, client, model, effort, base_changeset, head_changeset,
 			state, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		RETURNING `+taskColumns,
 		string(id),
 		nullableStr(string(req.ParentID)),
@@ -128,6 +128,9 @@ func (s *pgStore) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, erro
 		req.Prompt,
 		nullableStr(string(req.TargetMachine)),
 		nonNilStrings(req.RequiredCaps),
+		req.Client,
+		req.Model,
+		req.Effort,
 		string(req.BaseChangeset),
 		string(req.BaseChangeset),
 		string(c.TaskQueued),
@@ -227,6 +230,7 @@ func scanTask(row pgx.Row) (c.Task, error) {
 	var (
 		id, createdBy, project, prompt string
 		parentID, retryOf, targetMach  *string
+		client, model, effort          string
 		assigned, leaseHolder          *string
 		baseCS, headCS, state          string
 		depth                          int
@@ -238,7 +242,7 @@ func scanTask(row pgx.Row) (c.Task, error) {
 	)
 	err := row.Scan(
 		&id, &parentID, &retryOf, &depth, &createdBy, &project, &prompt,
-		&targetMach, &caps, &assigned, &baseCS, &headCS,
+		&targetMach, &caps, &client, &model, &effort, &assigned, &baseCS, &headCS,
 		&state, &leaseHolder, &leaseEpoch, &leaseExpires, &resultJSON, &createdAt, &updatedAt,
 	)
 	if err != nil {
@@ -250,6 +254,9 @@ func scanTask(row pgx.Row) (c.Task, error) {
 		CreatedBy:     c.UserID(createdBy),
 		Project:       c.ProjectID(project),
 		Prompt:        prompt,
+		Client:        client,
+		Model:         model,
+		Effort:        effort,
 		BaseChangeset: c.ChangesetID(baseCS),
 		HeadChangeset: c.ChangesetID(headCS),
 		State:         c.TaskState(state),

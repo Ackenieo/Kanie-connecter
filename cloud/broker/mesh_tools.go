@@ -142,13 +142,14 @@ func (s *Server) execMachineList(ctx context.Context, caller c.Machine, user c.U
 			continue
 		}
 		out = append(out, c.MachineInfo{
-			ID:           m.ID,
-			Name:         m.Name,
-			Owner:        m.Owner,
-			Online:       online,
-			Capabilities: slices.Clone(m.Capabilities),
-			Tools:        allowedToolsForPeer(caller, m, rules),
-			RunningTasks: running,
+			ID:            m.ID,
+			Name:          m.Name,
+			Owner:         m.Owner,
+			Online:        online,
+			Capabilities:  slices.Clone(m.Capabilities),
+			ClientCatalog: c.CloneClientCatalog(m.ClientCatalog),
+			Tools:         allowedToolsForPeer(caller, m, rules),
+			RunningTasks:  running,
 		})
 	}
 	return jsonToolResult(out)

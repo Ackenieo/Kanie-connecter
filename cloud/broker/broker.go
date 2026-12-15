@@ -170,6 +170,9 @@ func (r *Router) NotifyOffer(ctx context.Context, task c.Task) {
 		if !hasAllCaps(caps, task.RequiredCaps) {
 			continue
 		}
+		if task.Client != "" && !c.MachineSupportsClient(m, task.Client) {
+			continue
+		}
 		_ = sess.enqueue(ctx, env)
 	}
 }
