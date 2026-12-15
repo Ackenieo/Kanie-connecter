@@ -62,9 +62,19 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "":
 		return
 	case "start", "help":
-		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /status <task_id>, /cancel <task_id>, /key, /push <machine> <dst_path> (or send a plain message / file after binding).")
+		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /mesh <alias|auto>, /clt <client>, /md <model>, /eft <level>, /ctx, /task <prompt>, /status <task_id>, /cancel <task_id>, /key, /push <machine> <dst_path> (or send a plain message / file after binding).")
 	case "bind":
 		g.handleBind(ctx, in)
+	case "mesh":
+		g.handleMesh(ctx, in)
+	case "clt":
+		g.handleClient(ctx, in)
+	case "md":
+		g.handleModel(ctx, in)
+	case "eft":
+		g.handleEffort(ctx, in)
+	case "ctx":
+		g.handleCtx(ctx, in)
 	case "task", "chat":
 		g.handleTask(ctx, in)
 	case "status":
@@ -76,7 +86,7 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "push":
 		g.handlePush(ctx, in)
 	default:
-		g.reply(ctx, in.Chat, "unknown command; available: /bind, /task, /status, /cancel, /key, /push")
+		g.reply(ctx, in.Chat, "unknown command; available: /bind, /mesh, /clt, /md, /eft, /ctx, /task, /status, /cancel, /key, /push")
 	}
 }
 
@@ -256,10 +266,15 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
 	if proj == "" {
 		proj = c.NewProjectID()
 	}
+	routing, _ := g.loadUserRouting(ctx, user)
 	task, err := g.deps.Tasks.Submit(ctx, c.SubmitRequest{
-		CreatedBy: user.ID,
-		Project:   proj,
-		Prompt:    prompt,
+		CreatedBy:     user.ID,
+		Project:       proj,
+		Prompt:        prompt,
+		TargetMachine: routing.MachineID,
+		Client:        routing.Client,
+		Model:         routing.Model,
+		Effort:        routing.Effort,
 	})
 	if err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("task rejected: %s", safeErrorText(err)))
@@ -339,6 +354,15 @@ func formatTaskSummary(t c.Task) string {
 	}
 	if t.Assigned != "" {
 		parts = append(parts, "machine="+string(t.Assigned))
+	}
+	if t.Client != "" {
+		parts = append(parts, "client="+t.Client)
+	}
+	if t.Model != "" {
+		parts = append(parts, "model="+t.Model)
+	}
+	if t.Effort != "" {
+		parts = append(parts, "effort="+t.Effort)
 	}
 	if t.Result != nil {
 		if t.Result.Changeset != "" && t.Result.Changeset != t.HeadChangeset {

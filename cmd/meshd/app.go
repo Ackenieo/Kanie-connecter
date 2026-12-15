@@ -145,13 +145,15 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		imAdapter = imgw.NewTelegram(cfg.TelegramBotToken, "", nil)
 	}
 	gw := imgw.NewGateway(imgw.Config{TelegramBotToken: cfg.TelegramBotToken}, imgw.Deps{
-		IM:      imAdapter,
-		Dir:     dir,
-		Tasks:   tasks,
-		Audit:   audit,
-		Clock:   clock,
-		Grants:  grants,
-		BootKey: bootKey,
+		IM:       imAdapter,
+		Dir:      dir,
+		Tasks:    tasks,
+		Audit:    audit,
+		Clock:    clock,
+		Grants:   grants,
+		BootKey:  bootKey,
+		Routing:  dir,
+		OnlineFn: func(id c.MachineID) bool { return brokerSrv != nil && brokerSrv.Broker().Online(id) },
 		OnTaskSubmitted: func(ctx context.Context, task c.Task) {
 			if brokerSrv != nil {
 				brokerSrv.NotifyOffer(ctx, task)
