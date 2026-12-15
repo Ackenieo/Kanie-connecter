@@ -170,3 +170,46 @@ func AuthorizeTransfer(caller, target Machine, onBehalfOf User, rules []PeerRule
 	}
 	return nil
 }
+
+// CallerRole classifies the caller's session authority for team-lead-only memory and history tools.
+type CallerRole string
+
+const (
+	RoleTeamLead   CallerRole = "team_lead"
+	RoleSubagent   CallerRole = "subagent"
+	RoleHookWorker CallerRole = "hook_worker"
+)
+
+// ResolveCallerRole determines effective session role under Option B:
+//   - Callers may downgrade themselves (e.g. native subagent env markers), never escalate.
+//   - OriginLocal without downgrade is a local team lead.
+//   - OriginTask is team lead only when depth == 0 and source is user (or legacy empty).
+func ResolveCallerRole(origin CallOrigin, task *Task, declaredRole CallerRole) CallerRole {
+	if declaredRole == RoleHookWorker {
+		return RoleHookWorker
+	}
+	if task != nil {
+		if task.Source == SourceHookWorker {
+			return RoleHookWorker
+		}
+		if task.Depth > 0 || task.Source == SourceDelegate || declaredRole == RoleSubagent {
+			return RoleSubagent
+		}
+		if task.Depth == 0 && (task.Source == "" || task.Source == SourceUser) {
+			return RoleTeamLead
+		}
+		return RoleSubagent
+	}
+	if declaredRole == RoleSubagent {
+		return RoleSubagent
+	}
+	if origin == OriginLocal {
+		return RoleTeamLead
+	}
+	return RoleSubagent
+}
+
+// CanUseTeamLeadMemory reports whether role may access team-lead snippet and session history tools.
+func CanUseTeamLeadMemory(role CallerRole) bool {
+	return role == RoleTeamLead
+}

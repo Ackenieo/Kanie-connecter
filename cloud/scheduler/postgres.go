@@ -15,7 +15,7 @@ import (
 	c "github.com/machine-mesh/mesh/contracts"
 )
 
-const taskColumns = `id, parent_id, retry_of, depth, created_by, project_id, prompt,
+const taskColumns = `id, parent_id, retry_of, depth, source, created_by, project_id, prompt,
 	target_machine, required_caps, assigned, base_changeset, head_changeset,
 	state, lease_holder, lease_epoch, lease_expires, result_json, created_at, updated_at`
 
@@ -112,17 +112,26 @@ func (s *pgStore) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, erro
 
 	now := s.clock.Now().UTC()
 	id := c.NewTaskID()
+	src := req.Source
+	if src == "" {
+		if req.ParentID != "" {
+			src = c.SourceDelegate
+		} else {
+			src = c.SourceUser
+		}
+	}
 	t, err := scanTask(tx.QueryRow(ctx, `
 		INSERT INTO tasks (
-			id, parent_id, retry_of, depth, created_by, project_id, prompt,
+			id, parent_id, retry_of, depth, source, created_by, project_id, prompt,
 			target_machine, required_caps, base_changeset, head_changeset,
 			state, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		RETURNING `+taskColumns,
 		string(id),
 		nullableStr(string(req.ParentID)),
 		nullableStr(string(req.RetryOf)),
 		depth,
+		string(src),
 		string(req.CreatedBy),
 		string(req.Project),
 		req.Prompt,
@@ -225,19 +234,19 @@ func (s *pgStore) Cancel(ctx context.Context, id c.TaskID, by c.User) error {
 
 func scanTask(row pgx.Row) (c.Task, error) {
 	var (
-		id, createdBy, project, prompt string
-		parentID, retryOf, targetMach  *string
-		assigned, leaseHolder          *string
-		baseCS, headCS, state          string
-		depth                          int
-		caps                           []string
-		leaseEpoch                     int64
-		leaseExpires                   *time.Time
-		resultJSON                     []byte
-		createdAt, updatedAt           time.Time
+		id, src, createdBy, project, prompt string
+		parentID, retryOf, targetMach       *string
+		assigned, leaseHolder               *string
+		baseCS, headCS, state               string
+		depth                               int
+		caps                                []string
+		leaseEpoch                          int64
+		leaseExpires                        *time.Time
+		resultJSON                          []byte
+		createdAt, updatedAt                time.Time
 	)
 	err := row.Scan(
-		&id, &parentID, &retryOf, &depth, &createdBy, &project, &prompt,
+		&id, &parentID, &retryOf, &depth, &src, &createdBy, &project, &prompt,
 		&targetMach, &caps, &assigned, &baseCS, &headCS,
 		&state, &leaseHolder, &leaseEpoch, &leaseExpires, &resultJSON, &createdAt, &updatedAt,
 	)
@@ -247,6 +256,7 @@ func scanTask(row pgx.Row) (c.Task, error) {
 	t := c.Task{
 		ID:            c.TaskID(id),
 		Depth:         depth,
+		Source:        c.TaskSource(src),
 		CreatedBy:     c.UserID(createdBy),
 		Project:       c.ProjectID(project),
 		Prompt:        prompt,

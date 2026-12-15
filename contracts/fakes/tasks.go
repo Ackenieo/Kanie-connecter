@@ -103,8 +103,16 @@ func (s *Tasks) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, error)
 		}
 	}
 	now := s.clock.Now()
+	src := req.Source
+	if src == "" {
+		if req.ParentID != "" {
+			src = c.SourceDelegate
+		} else {
+			src = c.SourceUser
+		}
+	}
 	t := &c.Task{
-		ID: c.NewTaskID(), ParentID: req.ParentID, RetryOf: req.RetryOf, Depth: depth,
+		ID: c.NewTaskID(), ParentID: req.ParentID, RetryOf: req.RetryOf, Depth: depth, Source: src,
 		CreatedBy: req.CreatedBy, Project: req.Project, Prompt: req.Prompt,
 		TargetMachine: req.TargetMachine, RequiredCaps: slices.Clone(req.RequiredCaps),
 		BaseChangeset: req.BaseChangeset, HeadChangeset: req.BaseChangeset,

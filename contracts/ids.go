@@ -23,6 +23,7 @@ const (
 	PrefixConfirm   = "cfm_"
 	PrefixConsole   = "cns_"
 	PrefixTransfer  = "xfr_"
+	PrefixSnippet   = "snp_"
 	PrefixChangeset = "chg_"
 )
 
@@ -40,6 +41,7 @@ type (
 	ConfirmID   string
 	ConsoleID   string
 	TransferID  string
+	SnippetID   string
 	// ChangesetID is content-addressed and opaque: "chg_" + backend hash.
 	ChangesetID string
 )
@@ -57,6 +59,7 @@ func NewMessageID() MessageID     { return MessageID(newID(PrefixMessage)) }
 func NewConfirmID() ConfirmID     { return ConfirmID(newID(PrefixConfirm)) }
 func NewConsoleID() ConsoleID     { return ConsoleID(newID(PrefixConsole)) }
 func NewTransferID() TransferID   { return TransferID(newID(PrefixTransfer)) }
+func NewSnippetID() SnippetID     { return SnippetID(newID(PrefixSnippet)) }
 
 // ChangesetFromHash wraps a backend hash (e.g. git SHA) as a ChangesetID.
 func ChangesetFromHash(hash string) ChangesetID {
@@ -76,6 +79,7 @@ func (id WorkspaceID) Valid() bool { return validID(PrefixWorkspace, string(id))
 func (id ConfirmID) Valid() bool   { return validID(PrefixConfirm, string(id)) }
 func (id ConsoleID) Valid() bool   { return validID(PrefixConsole, string(id)) }
 func (id TransferID) Valid() bool  { return validID(PrefixTransfer, string(id)) }
+func (id SnippetID) Valid() bool   { return validID(PrefixSnippet, string(id)) }
 func (c ChangesetID) Valid() bool {
 	h := c.Hash()
 	if !strings.HasPrefix(string(c), PrefixChangeset) || len(h) == 0 || len(h) > 128 {

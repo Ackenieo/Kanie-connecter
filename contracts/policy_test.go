@@ -139,3 +139,43 @@ func TestPolicy(t *testing.T) {
 		}
 	})
 }
+
+func TestTeamLeadMemoryRBAC(t *testing.T) {
+	topUser := &Task{ID: NewTaskID(), Depth: 0, Source: SourceUser}
+	topLegacy := &Task{ID: NewTaskID(), Depth: 0}
+	delegated := &Task{ID: NewTaskID(), Depth: 1, Source: SourceDelegate}
+	delegatedByDepth := &Task{ID: NewTaskID(), Depth: 1}
+	hookWorker := &Task{ID: NewTaskID(), Depth: 0, Source: SourceHookWorker}
+
+	cases := []struct {
+		name     string
+		origin   CallOrigin
+		task     *Task
+		declared CallerRole
+		wantRole CallerRole
+		wantLead bool
+	}{
+		{"local_main", OriginLocal, nil, "", RoleTeamLead, true},
+		{"local_escalate_ignored_still_lead", OriginLocal, nil, RoleTeamLead, RoleTeamLead, true},
+		{"local_native_subagent_downgrades", OriginLocal, nil, RoleSubagent, RoleSubagent, false},
+		{"local_hook_downgrade", OriginLocal, nil, RoleHookWorker, RoleHookWorker, false},
+		{"task_top_user_is_lead", OriginTask, topUser, "", RoleTeamLead, true},
+		{"task_top_legacy_is_lead", OriginTask, topLegacy, "", RoleTeamLead, true},
+		{"task_top_subagent_header_downgrades", OriginTask, topUser, RoleSubagent, RoleSubagent, false},
+		{"task_delegated_cannot_escalate", OriginTask, delegated, RoleTeamLead, RoleSubagent, false},
+		{"task_depth1_cannot_escalate", OriginTask, delegatedByDepth, RoleTeamLead, RoleSubagent, false},
+		{"task_hook_worker_cannot_escalate", OriginTask, hookWorker, RoleTeamLead, RoleHookWorker, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveCallerRole(tc.origin, tc.task, tc.declared)
+			if got != tc.wantRole {
+				t.Fatalf("ResolveCallerRole() = %q, want %q", got, tc.wantRole)
+			}
+			if CanUseTeamLeadMemory(got) != tc.wantLead {
+				t.Fatalf("CanUseTeamLeadMemory(%q) = %v, want %v", got, CanUseTeamLeadMemory(got), tc.wantLead)
+			}
+		})
+	}
+}

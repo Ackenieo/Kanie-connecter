@@ -82,10 +82,11 @@ type Task struct {
 	ParentID TaskID `json:"parent_id,omitempty"`
 	RetryOf  TaskID `json:"retry_of,omitempty"`
 	// Depth is 0 for user-submitted tasks, parent.Depth+1 for delegated ones.
-	Depth     int       `json:"depth"`
-	CreatedBy UserID    `json:"created_by"` // always the human; inherited by children
-	Project   ProjectID `json:"project"`
-	Prompt    string    `json:"prompt"`
+	Depth     int        `json:"depth"`
+	Source    TaskSource `json:"source,omitempty"`
+	CreatedBy UserID     `json:"created_by"` // always the human; inherited by children
+	Project   ProjectID  `json:"project"`
+	Prompt    string     `json:"prompt"`
 
 	// Placement.
 	TargetMachine MachineID `json:"target_machine,omitempty"` // pinned; empty = scheduler chooses
@@ -110,10 +111,20 @@ type TaskResult struct {
 }
 
 // SubmitRequest creates a task. ParentID set => delegation.
+// TaskSource identifies who initiated a task for team-lead RBAC enforcement.
+type TaskSource string
+
+const (
+	SourceUser       TaskSource = "user"
+	SourceDelegate   TaskSource = "delegate"
+	SourceHookWorker TaskSource = "hook_worker"
+)
+
 type SubmitRequest struct {
 	CreatedBy     UserID      `json:"created_by"`
 	Project       ProjectID   `json:"project"`
 	Prompt        string      `json:"prompt"`
+	Source        TaskSource  `json:"source,omitempty"`
 	TargetMachine MachineID   `json:"target_machine,omitempty"`
 	RequiredCaps  []string    `json:"required_caps,omitempty"`
 	BaseChangeset ChangesetID `json:"base_changeset,omitempty"`

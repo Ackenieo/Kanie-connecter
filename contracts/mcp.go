@@ -35,33 +35,48 @@ const (
 	ToolMemoryWrite = "mesh_memory_write"
 	ToolFilePush    = "mesh_file_push"
 	ToolFilePull    = "mesh_file_pull"
+
+	ToolSnippetPut           = "mesh_snippet_put"
+	ToolSnippetList          = "mesh_snippet_list"
+	ToolSnippetGet           = "mesh_snippet_get"
+	ToolSnippetDelete        = "mesh_snippet_delete"
+	ToolSessionHistoryList   = "session_history_list"
+	ToolSessionHistoryRead   = "session_history_read"
+	ToolSessionHistoryInject = "session_history_inject"
 )
 
 // ToolTiers is normative. Note console_exec is tier 1: without a sandbox we
 // cannot classify shell commands, so tier 2 is enforced by withholding
 // credentials, not by inspecting commands (docs/adr/0004).
 var ToolTiers = map[string]Tier{
-	ToolConsoleExec:       Tier1WorkspaceWrite,
-	ToolConsoleOpen:       Tier1WorkspaceWrite,
-	ToolConsoleWrite:      Tier1WorkspaceWrite,
-	ToolConsoleRead:       Tier0ReadOnly,
-	ToolConsoleClose:      Tier1WorkspaceWrite,
-	ToolAgentSpawn:        Tier1WorkspaceWrite,
-	ToolAgentList:         Tier0ReadOnly,
-	ToolAgentStatus:       Tier0ReadOnly,
-	ToolAgentCancel:       Tier1WorkspaceWrite,
-	ToolWorkspaceSnapshot: Tier1WorkspaceWrite,
-	ToolWorkspaceRestore:  Tier1WorkspaceWrite,
-	ToolWorkspaceDiff:     Tier0ReadOnly,
-	ToolMachineList:       Tier0ReadOnly,
-	ToolMachineCall:       Tier1WorkspaceWrite, // effective tier = tier of the remote tool
-	ToolDelegate:          Tier1WorkspaceWrite,
-	ToolTaskStatus:        Tier0ReadOnly,
-	ToolMilestone:         Tier1WorkspaceWrite,
-	ToolPromote:           Tier2External,
-	ToolMemoryWrite:       Tier1WorkspaceWrite,
-	ToolFilePush:          Tier1WorkspaceWrite,
-	ToolFilePull:          Tier1WorkspaceWrite,
+	ToolConsoleExec:          Tier1WorkspaceWrite,
+	ToolConsoleOpen:          Tier1WorkspaceWrite,
+	ToolConsoleWrite:         Tier1WorkspaceWrite,
+	ToolConsoleRead:          Tier0ReadOnly,
+	ToolConsoleClose:         Tier1WorkspaceWrite,
+	ToolAgentSpawn:           Tier1WorkspaceWrite,
+	ToolAgentList:            Tier0ReadOnly,
+	ToolAgentStatus:          Tier0ReadOnly,
+	ToolAgentCancel:          Tier1WorkspaceWrite,
+	ToolWorkspaceSnapshot:    Tier1WorkspaceWrite,
+	ToolWorkspaceRestore:     Tier1WorkspaceWrite,
+	ToolWorkspaceDiff:        Tier0ReadOnly,
+	ToolMachineList:          Tier0ReadOnly,
+	ToolMachineCall:          Tier1WorkspaceWrite, // effective tier = tier of the remote tool
+	ToolDelegate:             Tier1WorkspaceWrite,
+	ToolTaskStatus:           Tier0ReadOnly,
+	ToolMilestone:            Tier1WorkspaceWrite,
+	ToolPromote:              Tier2External,
+	ToolMemoryWrite:          Tier1WorkspaceWrite,
+	ToolFilePush:             Tier1WorkspaceWrite,
+	ToolFilePull:             Tier1WorkspaceWrite,
+	ToolSnippetPut:           Tier0ReadOnly,
+	ToolSnippetList:          Tier0ReadOnly,
+	ToolSnippetGet:           Tier0ReadOnly,
+	ToolSnippetDelete:        Tier0ReadOnly,
+	ToolSessionHistoryList:   Tier0ReadOnly,
+	ToolSessionHistoryRead:   Tier0ReadOnly,
+	ToolSessionHistoryInject: Tier0ReadOnly,
 }
 
 // LocalTools are invocable remotely through mesh_machine_call.
@@ -69,6 +84,13 @@ var LocalTools = []string{
 	ToolConsoleExec, ToolConsoleOpen, ToolConsoleWrite, ToolConsoleRead, ToolConsoleClose,
 	ToolAgentSpawn, ToolAgentList, ToolAgentStatus, ToolAgentCancel,
 	ToolWorkspaceSnapshot, ToolWorkspaceRestore, ToolWorkspaceDiff,
+	ToolSessionHistoryList, ToolSessionHistoryRead, ToolSessionHistoryInject,
+}
+
+// TeamLeadOnlyTools require RoleTeamLead (local main session or top-level user task).
+var TeamLeadOnlyTools = []string{
+	ToolSnippetPut, ToolSnippetList, ToolSnippetGet, ToolSnippetDelete,
+	ToolSessionHistoryList, ToolSessionHistoryRead, ToolSessionHistoryInject,
 }
 
 // ---- Arguments and results. JSON tags must match ToolSpecs schemas (tested).
@@ -136,6 +158,7 @@ type AgentSpawnArgs struct {
 	Prompt        string      `json:"prompt"`
 	Project       ProjectID   `json:"project,omitempty"`
 	BaseChangeset ChangesetID `json:"base_changeset,omitempty"`
+	SnippetLabels []string    `json:"snippet_labels,omitempty"`
 }
 
 type AgentSession struct {
@@ -191,6 +214,7 @@ type DelegateArgs struct {
 	Machine       MachineID   `json:"machine,omitempty"`
 	RequiredCaps  []string    `json:"required_caps,omitempty"`
 	BaseChangeset ChangesetID `json:"base_changeset"`
+	SnippetLabels []string    `json:"snippet_labels,omitempty"`
 }
 
 type TaskStatusArgs struct {
@@ -235,6 +259,54 @@ type FileTransferResult struct {
 	State    TransferState `json:"state"`
 }
 
+type SnippetPutArgs struct {
+	Label         string   `json:"label"`
+	Title         string   `json:"title,omitempty"`
+	Summary       string   `json:"summary,omitempty"`
+	Content       string   `json:"content"`
+	Tags          []string `json:"tags,omitempty"`
+	TTLMinutes    int      `json:"ttl_minutes,omitempty"`
+	SourceClient  string   `json:"source_client,omitempty"`
+	SourceSession string   `json:"source_session,omitempty"`
+}
+
+type SnippetListArgs struct {
+	Tag   string `json:"tag,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+type SnippetGetArgs struct {
+	Label  string   `json:"label,omitempty"`
+	Labels []string `json:"labels,omitempty"`
+}
+
+type SnippetDeleteArgs struct {
+	Label string `json:"label"`
+}
+
+type SessionHistoryListArgs struct {
+	Client string `json:"client,omitempty"`
+	Cwd    string `json:"cwd,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+type SessionHistoryReadArgs struct {
+	Client    string `json:"client"`
+	SessionID string `json:"session_id"`
+	Cwd       string `json:"cwd,omitempty"`
+	MaxBytes  int    `json:"max_bytes,omitempty"`
+}
+
+type SessionHistoryInjectArgs struct {
+	Client        string   `json:"client"`
+	SessionID     string   `json:"session_id,omitempty"`
+	Cwd           string   `json:"cwd,omitempty"`
+	Mode          string   `json:"mode,omitempty"` // "fork" (default) | "append" | "brief_mount"
+	TargetClient  string   `json:"target_client,omitempty"`
+	SnippetLabels []string `json:"snippet_labels,omitempty"`
+	Text          string   `json:"text,omitempty"`
+}
+
 // ToolResult mirrors MCP CallToolResult (text content only in v1).
 type ToolResult struct {
 	Content []ToolContent `json:"content"`
@@ -273,7 +345,7 @@ var ToolSpecs = []ToolSpec{
 		raw(`{"type":"object","required":["session"],"properties":{"session":{"type":"string"}}}`),
 		ConsoleCloseArgs{}},
 	{ToolAgentSpawn, "Start a coding agent CLI session (agy/claude/codex/opencode/gemini) in a fresh workspace.",
-		raw(`{"type":"object","required":["provider","prompt"],"properties":{"provider":{"type":"string","enum":["agy","claude","codex","opencode","gemini"]},"prompt":{"type":"string"},"project":{"type":"string"},"base_changeset":{"type":"string"}}}`),
+		raw(`{"type":"object","required":["provider","prompt"],"properties":{"provider":{"type":"string","enum":["agy","claude","codex","opencode","gemini"]},"prompt":{"type":"string"},"project":{"type":"string"},"base_changeset":{"type":"string"},"snippet_labels":{"type":"array","items":{"type":"string"}}}}`),
 		AgentSpawnArgs{}},
 	{ToolAgentList, "List agent CLI sessions on this machine.",
 		raw(`{"type":"object","properties":{}}`), struct{}{}},
@@ -293,7 +365,7 @@ var ToolSpecs = []ToolSpec{
 		raw(`{"type":"object","required":["machine","tool","arguments"],"properties":{"machine":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"},"timeout_s":{"type":"integer","minimum":1,"maximum":600}}}`),
 		MachineCallArgs{}},
 	{ToolDelegate, "Hand a sub-task to another machine's authority agent, starting from a changeset. Returns a task id.",
-		raw(`{"type":"object","required":["prompt","base_changeset"],"properties":{"prompt":{"type":"string"},"machine":{"type":"string"},"required_caps":{"type":"array","items":{"type":"string"}},"base_changeset":{"type":"string"}}}`),
+		raw(`{"type":"object","required":["prompt","base_changeset"],"properties":{"prompt":{"type":"string"},"machine":{"type":"string"},"required_caps":{"type":"array","items":{"type":"string"}},"base_changeset":{"type":"string"},"snippet_labels":{"type":"array","items":{"type":"string"}}}}`),
 		DelegateArgs{}},
 	{ToolTaskStatus, "Get a task's state and result; optionally wait for it to finish.",
 		raw(`{"type":"object","required":["task"],"properties":{"task":{"type":"string"},"wait_s":{"type":"integer","minimum":0,"maximum":300}}}`), TaskStatusArgs{}},
@@ -310,6 +382,27 @@ var ToolSpecs = []ToolSpec{
 	{ToolFilePull, "Stream a file from another machine to this machine via cloud HTTP staging (/v1/xfer).",
 		raw(`{"type":"object","required":["target","src","dst"],"properties":{"target":{"type":"string"},"src":{"type":"string"},"dst":{"type":"string"}}}`),
 		FilePullArgs{}},
+	{ToolSnippetPut, "Store or update a user-scoped short-term reusable memory snippet (team-lead only, LRU capped, max 20m TTL).",
+		raw(`{"type":"object","required":["label","content"],"properties":{"label":{"type":"string"},"title":{"type":"string"},"summary":{"type":"string"},"content":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"ttl_minutes":{"type":"integer","minimum":1,"maximum":20},"source_client":{"type":"string"},"source_session":{"type":"string"}}}`),
+		SnippetPutArgs{}},
+	{ToolSnippetList, "List user-scoped short-term memory snippets without returning full content (team-lead only).",
+		raw(`{"type":"object","properties":{"tag":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":64}}}`),
+		SnippetListArgs{}},
+	{ToolSnippetGet, "Read full content for one or more labeled memory snippets and refresh LRU recency (team-lead only).",
+		raw(`{"type":"object","properties":{"label":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}}}}`),
+		SnippetGetArgs{}},
+	{ToolSnippetDelete, "Delete a labeled short-term memory snippet (team-lead only).",
+		raw(`{"type":"object","required":["label"],"properties":{"label":{"type":"string"}}}`),
+		SnippetDeleteArgs{}},
+	{ToolSessionHistoryList, "List local coding client session histories on this machine (team-lead only).",
+		raw(`{"type":"object","properties":{"client":{"type":"string"},"cwd":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}}}`),
+		SessionHistoryListArgs{}},
+	{ToolSessionHistoryRead, "Read sanitized user/assistant history messages from a coding client session (team-lead only).",
+		raw(`{"type":"object","required":["client","session_id"],"properties":{"client":{"type":"string"},"session_id":{"type":"string"},"cwd":{"type":"string"},"max_bytes":{"type":"integer","minimum":256,"maximum":65536}}}`),
+		SessionHistoryReadArgs{}},
+	{ToolSessionHistoryInject, "Inject text or cloud snippet_labels into a client session history, defaulting to safe fork mode (team-lead only).",
+		raw(`{"type":"object","required":["client"],"properties":{"client":{"type":"string"},"session_id":{"type":"string"},"cwd":{"type":"string"},"mode":{"type":"string","enum":["fork","append","brief_mount"]},"target_client":{"type":"string"},"snippet_labels":{"type":"array","items":{"type":"string"}},"text":{"type":"string"}}}`),
+		SessionHistoryInjectArgs{}},
 }
 
 func raw(s string) json.RawMessage { return json.RawMessage(s) }
