@@ -170,13 +170,14 @@ type MachineListArgs struct {
 }
 
 type MachineInfo struct {
-	ID           MachineID `json:"id"`
-	Name         string    `json:"name"`
-	Owner        UserID    `json:"owner"`
-	Online       bool      `json:"online"`
-	Capabilities []string  `json:"capabilities"`
-	Tools        []string  `json:"tools"` // only tools the caller may invoke
-	RunningTasks int       `json:"running_tasks"`
+	ID            MachineID          `json:"id"`
+	Name          string             `json:"name"`
+	Owner         UserID             `json:"owner"`
+	Online        bool               `json:"online"`
+	Capabilities  []string           `json:"capabilities"`
+	ClientCatalog []ClientCapability `json:"client_catalog,omitempty"`
+	Tools         []string           `json:"tools"` // only tools the caller may invoke
+	RunningTasks  int                `json:"running_tasks"`
 }
 
 type MachineCallArgs struct {

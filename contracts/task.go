@@ -90,6 +90,9 @@ type Task struct {
 	// Placement.
 	TargetMachine MachineID `json:"target_machine,omitempty"` // pinned; empty = scheduler chooses
 	RequiredCaps  []string  `json:"required_caps,omitempty"`
+	Client        string    `json:"client,omitempty"`
+	Model         string    `json:"model,omitempty"`
+	Effort        string    `json:"effort,omitempty"`
 	Assigned      MachineID `json:"assigned,omitempty"`
 
 	BaseChangeset ChangesetID `json:"base_changeset,omitempty"`
@@ -116,6 +119,9 @@ type SubmitRequest struct {
 	Prompt        string      `json:"prompt"`
 	TargetMachine MachineID   `json:"target_machine,omitempty"`
 	RequiredCaps  []string    `json:"required_caps,omitempty"`
+	Client        string      `json:"client,omitempty"`
+	Model         string      `json:"model,omitempty"`
+	Effort        string      `json:"effort,omitempty"`
 	BaseChangeset ChangesetID `json:"base_changeset,omitempty"`
 	ParentID      TaskID      `json:"parent_id,omitempty"`
 	RetryOf       TaskID      `json:"retry_of,omitempty"`

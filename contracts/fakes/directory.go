@@ -28,6 +28,7 @@ type Directory struct {
 	userTokHashes map[[32]byte]string
 	im            map[c.IMIdentity]c.UserID
 	imChats       map[c.IMIdentity]c.IMChat
+	imRouting     map[c.UserID]c.UserRouting
 	codes         map[string]c.UserID
 	peers         []c.PeerRule
 }
@@ -38,6 +39,7 @@ var (
 	_ c.MachineConnectionTracker = (*Directory)(nil)
 	_ c.IMChatStore              = (*Directory)(nil)
 	_ c.UserTokenStore           = (*Directory)(nil)
+	_ c.RoutingStore             = (*Directory)(nil)
 )
 
 func NewDirectory() *Directory {
@@ -51,6 +53,7 @@ func NewDirectory() *Directory {
 		userTokHashes: map[[32]byte]string{},
 		im:            map[c.IMIdentity]c.UserID{},
 		imChats:       map[c.IMIdentity]c.IMChat{},
+		imRouting:     map[c.UserID]c.UserRouting{},
 		codes:         map[string]c.UserID{},
 	}
 }
@@ -162,7 +165,13 @@ func (d *Directory) RegisterMachine(_ context.Context, name string, owner c.User
 	if _, ok := d.users[owner]; !ok {
 		return c.Machine{}, "", c.Errorf(c.CodeNotFound, "owner %s", owner)
 	}
-	m := c.Machine{ID: c.NewMachineID(), Name: name, Owner: owner, Tools: append([]string(nil), c.LocalTools...)}
+	m := c.Machine{
+		ID:        c.NewMachineID(),
+		Name:      name,
+		Owner:     owner,
+		Tools:     append([]string(nil), c.LocalTools...),
+		CreatedAt: time.Now().UTC(),
+	}
 	token := "mt_" + randHex(24)
 	d.machines[m.ID] = m
 	d.tokens[token] = m.ID
@@ -172,9 +181,14 @@ func (d *Directory) RegisterMachine(_ context.Context, name string, owner c.User
 func (d *Directory) UpdateMachine(_ context.Context, m c.Machine) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, ok := d.machines[m.ID]; !ok {
+	prev, ok := d.machines[m.ID]
+	if !ok {
 		return c.Errorf(c.CodeNotFound, "machine %s", m.ID)
 	}
+	if m.CreatedAt.IsZero() {
+		m.CreatedAt = prev.CreatedAt
+	}
+	m.ClientCatalog = c.BoundClientCatalog(m.ClientCatalog)
 	d.machines[m.ID] = m
 	return nil
 }
@@ -407,5 +421,34 @@ func (d *Directory) RevokeUserToken(_ context.Context, tokenID string) error {
 	}
 	ft.info.Revoked = true
 	d.userTokens[tokenID] = ft
+	return nil
+}
+
+func (d *Directory) GetUserRouting(_ context.Context, user c.UserID) (c.UserRouting, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.users[user]; !ok {
+		return c.UserRouting{}, c.Errorf(c.CodeNotFound, "user %s", user)
+	}
+	r, ok := d.imRouting[user]
+	if !ok {
+		return c.UserRouting{UserID: user}, nil
+	}
+	return r, nil
+}
+
+func (d *Directory) SetUserRouting(_ context.Context, r c.UserRouting) error {
+	if r.UserID == "" {
+		return c.Errorf(c.CodeInvalidArgument, "user_id required")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.users[r.UserID]; !ok {
+		return c.Errorf(c.CodeNotFound, "user %s", r.UserID)
+	}
+	if r.UpdatedAt.IsZero() {
+		r.UpdatedAt = time.Now().UTC()
+	}
+	d.imRouting[r.UserID] = r
 	return nil
 }

@@ -103,13 +103,14 @@ type AuthResponse struct {
 }
 
 type Hello struct {
-	Machine      MachineID `json:"machine"`
-	AgentVersion string    `json:"agent_version"`
-	OS           string    `json:"os"`
-	Capabilities []string  `json:"capabilities"`
-	Tools        []string  `json:"tools"`
-	Providers    []string  `json:"providers"` // installed agent CLIs
-	MaxTasks     int       `json:"max_tasks"`
+	Machine       MachineID          `json:"machine"`
+	AgentVersion  string             `json:"agent_version"`
+	OS            string             `json:"os"`
+	Capabilities  []string           `json:"capabilities"`
+	ClientCatalog []ClientCapability `json:"client_catalog,omitempty"`
+	Tools         []string           `json:"tools"`
+	Providers     []string           `json:"providers"` // installed agent CLIs
+	MaxTasks      int                `json:"max_tasks"`
 	// CachedProjects lets the scheduler prefer warm machines (affinity).
 	CachedProjects []ProjectID `json:"cached_projects,omitempty"`
 	// Running lists tasks still alive locally after a reconnect.
