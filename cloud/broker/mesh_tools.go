@@ -91,6 +91,8 @@ func (s *Server) handleMeshRequest(sess *session, env c.Envelope) {
 		res, err = s.execPromote(sess.ctx, caller, *cc.task, req.Epoch, req.Arguments)
 	case c.ToolMemoryWrite:
 		res, err = s.execMemoryWrite(sess.ctx, sess.machineID, *cc.task, req.Arguments)
+	case c.ToolWorkflowSave, c.ToolWorkflowList, c.ToolWorkflowGet, c.ToolWorkflowDelete, c.ToolWorkflowRun, c.ToolWorkflowStatus:
+		res, err = s.execWorkflowTool(sess.ctx, user, cc.task, req.Tool, req.Arguments)
 	default:
 		err = c.Errorf(c.CodeInvalidArgument, "unsupported mesh tool %q", req.Tool)
 	}

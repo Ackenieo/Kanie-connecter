@@ -37,6 +37,7 @@ type Deps struct {
 	VCS            c.VCSAdmin
 	BootKey        c.BootKeyService
 	Xfer           c.TransferService
+	Workflows      c.WorkflowService
 	OnTaskProgress func(ctx context.Context, taskID c.TaskID, text string)
 }
 

@@ -510,6 +510,18 @@ func (s *Server) handleTaskResult(sess *session, env c.Envelope) {
 			Detail:  string(msg.State),
 		})
 	}
+	if s.deps.Workflows != nil && msg.State.Terminal() {
+		taskID := msg.Task
+		s.spawnSessionWork(sess, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			task, err := s.deps.Tasks.Get(ctx, taskID)
+			if err == nil && task.WorkflowRunID != "" {
+				// Best-effort async workflow transition after terminal task result.
+				_ = s.deps.Workflows.OnTaskTerminal(ctx, task)
+			}
+		})
+	}
 }
 
 func (s *Server) emitProgress(sess *session, taskID c.TaskID, text string) {

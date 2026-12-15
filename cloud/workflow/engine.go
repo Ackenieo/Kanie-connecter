@@ -120,6 +120,9 @@ func (s *Service) StartRun(ctx context.Context, userID c.UserID, workflowName st
 		return c.WorkflowRun{}, err
 	}
 	_ = s.store.AttachStepTask(ctx, run.ID, 1, task, s.now())
+	if s.deps.OnTaskSubmitted != nil {
+		s.deps.OnTaskSubmitted(ctx, task)
+	}
 	run.CurrentTaskID = task.ID
 	s.emitProgress(ctx, run.ID, fmt.Sprintf("Workflow %s (%s) [running] step 1/%d (%s) -> %s",
 		rec.Name, run.ID, rec.Spec.MaxSteps, entry.ID, task.ID))
@@ -151,8 +154,12 @@ func (s *Service) CancelRun(ctx context.Context, user c.User, id c.WorkflowRunID
 		return err
 	}
 	if curTask != "" {
+		before, _ := s.deps.Tasks.Get(ctx, curTask)
 		// Best-effort: the underlying task may have just finished before cancellation reached it.
 		_ = s.deps.Tasks.Cancel(ctx, curTask, user)
+		if s.deps.OnTaskCancelled != nil && before.Assigned != "" {
+			s.deps.OnTaskCancelled(ctx, before)
+		}
 	}
 	if transitioned {
 		s.emitProgress(ctx, id, fmt.Sprintf("Workflow %s (%s) [cancelled]", run.WorkflowName, id))
@@ -284,6 +291,9 @@ func (s *Service) OnTaskTerminal(ctx context.Context, task c.Task) error {
 		return err
 	}
 	_ = s.store.AttachStepTask(ctx, run.ID, nextSeq, nextTask, s.now())
+	if s.deps.OnTaskSubmitted != nil {
+		s.deps.OnTaskSubmitted(ctx, nextTask)
+	}
 	s.emitProgress(ctx, run.ID, fmt.Sprintf("Workflow %s (%s) [running] step %d/%d (%s) -> %s",
 		rec.Name, run.ID, nextSeq, rec.Spec.MaxSteps, nextStep.ID, nextTask.ID))
 	return nil

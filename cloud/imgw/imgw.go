@@ -41,6 +41,7 @@ type Deps struct {
 	Grants           c.GrantStore
 	BootKey          c.BootKeyService
 	Routing          c.RoutingStore
+	Workflows        c.WorkflowService
 	OnlineFn         func(c.MachineID) bool
 	OnTaskSubmitted  func(context.Context, c.Task)
 	OnTaskCancelled  func(context.Context, c.Task)

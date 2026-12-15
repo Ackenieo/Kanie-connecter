@@ -20,6 +20,7 @@
 - `contracts/memory.go`：零 LLM 分作用域记忆接口 `Memory`（`user`/`machine`/`project`）与预算受限 `Brief`
 - `contracts/im.go`：平台无关 IM 适配接口 `IM`（收消息/文件附件、发消息、就地 `Edit`、确认卡片）
 - `contracts/routing.go`：IM 快捷路由契约、`ClientCapability`、`UserRouting`、`RoutingStore` 与机器 2 字母简称分配纯函数
+- `contracts/workflow.go`：工作流偏好书 `WorkflowSpec`、`CompiledHook`、`WorkflowRun` 与 `WorkflowService` 契约
 - `contracts/audit.go`：只追加审计事件 `AuditEvent` 与 `AuditSink`
 - `contracts/services.go`：`Clock`、`Directory`/`DirectoryAdmin`/`UserTokenStore`、`TaskService`、`Broker`、`GrantStore`、`ConfirmGate`、`VCSAdmin` 接口
 - `contracts/httpapi.go`：`meshctl <-> meshd` REST/WS/Xfer 路由常量、DTO 与 HTTP 状态码映射
@@ -33,10 +34,11 @@
 
 ### `cloud/` — 云端业务实现
 - `cloud/identity/{identity,postgres,bootkey_pg,usertoken_pg,routing_pg}.go`：Postgres 目录服务，令牌、`ut_` 用户令牌与一次性 `/bind` 码 SHA-256 哈希落库、吊销回调、启动密钥分发策略及用户 IM 路由存储
-- `cloud/broker/{broker,bootkey,origin,console,xfer,session,rpc,mesh_tools}.go`：`/v1/machine/connect` WebSocket 会话、启动密钥 `Katieo` 握手与老机器自动推送、`OriginLocal`/`OriginTask` 鉴权、全双工 `/v1/console/attach` 与文件流 `XferOffer/XferDone` 中继、`TaskOffer` 广播、`Hop<=1` 跨机调用路由与 `MsgKill`
+- `cloud/broker/{broker,bootkey,origin,console,xfer,session,rpc,mesh_tools,workflow_tools}.go`：`/v1/machine/connect` WebSocket 会话、启动密钥 `Katieo` 握手与老机器自动推送、`OriginLocal`/`OriginTask` 鉴权、全双工 `/v1/console/attach` 与文件流 `XferOffer/XferDone` 中继、`TaskOffer` 广播、`Hop<=1` 跨机调用路由、工作流 MCP 处理与 `MsgKill`
 - `cloud/scheduler/{scheduler,postgres,offers,leases,events}.go`：Postgres `SKIP LOCKED` 抢单、`(lease_holder,lease_epoch)` 栅栏、事件幂等与过期清扫
 - `cloud/memory/{memory,postgres,memory_test}.go`：Postgres `tsvector` + `pg_trgm` 检索与严格受 `BudgetBytes` 限制的 `Brief` 编译
-- `cloud/imgw/{imgw,telegram,router,routing,routing_format,progress,confirm,bootkey_test}.go`：标准库 Telegram 长轮询网关（含启动密钥 `sendDocument` 推送、`/key`、文档上传暂存与 `/push`、`/mesh` `/clt` `/md` `/eft` `/ctx` 快捷路由）、5s 节流编辑与档 2 确认卡片签发 `Grant`
+- `cloud/imgw/{imgw,telegram,router,routing,routing_format,workflow,progress,confirm,bootkey_test}.go`：标准库 Telegram 长轮询网关（含启动密钥 `sendDocument` 推送、`/key`、文档上传暂存与 `/push`、`/mesh` `/clt` `/md` `/eft` `/ctx` `/flowcreate` `/flowlist` `/flowdel` `/flow` 路由与工作流控制）、5s 节流编辑与档 2 确认卡片签发 `Grant`
+- `cloud/workflow/{workflow,compiler,verdict,store,postgres,engine}.go`：零 LLM 云端工作流偏好书编译、`MESH_VERDICT` 解析与事件驱动 Hook 流引擎
 - `cloud/vcs/{vcs,backend,guard,promote}.go`：`/git/` 裸仓库 Smart-HTTP（3 并发信号量、pre-CGI pkt-line 与 `pre-receive` 双重只追加防线及 `Promoter`）
 - `cloud/xfer/{xfer,store,handler,gc}.go`：云端内容寻址磁盘暂存池（`HEAD/PUT/GET Range` 断点续传、3 并发信号量、8MiB/s 限速、4GiB 配额与 24h TTL GC）
 
@@ -48,11 +50,11 @@
 
 ### `deploy/`、`.github/`、`docs/` & `test/` — CI/CD、部署、文档与验收
 - `.github/workflows/ci-deploy.yml`：每次 Push 跑 `gofmt`/`vet`/`test -race -p 1`（含 Postgres 16 Service）并交叉编译；`main` 经 SSH 自动部署探活
-- `deploy/migrations/{0001_init.sql,0002_mvp.sql,0003_boot_key.sql,0004_boot_key_policy.sql,0005_user_tokens.sql,0006_transfers.sql,0007_im_routing.sql,embed.go}`：Postgres 16 表结构、GIN/部分索引、`grants`/`schema_migrations` 表、已连机器/IM 会话、用户密钥策略、`user_tokens`、`transfers`、IM 路由与嵌入式 SQL FS
+- `deploy/migrations/{0001_init.sql,0002_mvp.sql,0003_boot_key.sql,0004_boot_key_policy.sql,0005_user_tokens.sql,0006_transfers.sql,0007_im_routing.sql,0008_workflows.sql,embed.go}`：Postgres 16 表结构、GIN/部分索引、`grants`/`schema_migrations` 表、已连机器/IM 会话、用户密钥策略、`user_tokens`、`transfers`、IM 路由、云端工作流与嵌入式 SQL FS
 - `deploy/postgres-2c2g.conf`、`deploy/docker-compose*.yml`、`deploy/Dockerfile*`、`deploy/meshd.service`、`deploy/demo-mvp.ps1`：2C2G 部署配置与 Windows 一键 MVP 演示脚本
 - `docs/rfc/{0001-local-session.md,0002-console-channel.md,0003-file-transfer.md}`、`docs/mvp-security-check.md`：本机交互会话、交互式 console 与文件流通道 RFC 及四大系统不变量审计报告
-- `test/unit/{broker,identity,imgw,scheduler,vcs,xfer,fakes,wsclient}/*_test.go`：14 个模块黑盒单元测试与 `contracttest` 一致性套件测试
-- `test/e2e/{p0_flow_test,helpers_test,pg_rest_helpers_test,mvp_real_test,binary_smoke_test,local_session_test,console_channel_test,file_transfer_test}.go`：P0 契约闭环、真栈 8 场景 E2E、本机会话、交互 console、文件流通道闭环及真实三端二进制冒烟测试
+- `test/unit/{broker,identity,imgw,scheduler,vcs,workflow,xfer,fakes,wsclient}/*_test.go`：15 个模块黑盒单元测试与 `contracttest` 一致性套件测试
+- `test/e2e/{p0_flow_test,helpers_test,pg_rest_helpers_test,mvp_real_test,binary_smoke_test,local_session_test,console_channel_test,file_transfer_test,workflow_hooks_test}.go`：P0 契约闭环、真栈 8 场景 E2E、本机会话、交互 console、文件流通道、云端 Hook 工作流闭环及真实三端二进制冒烟测试
 
 ### `.agents/` — Agent 工程配置
 - `.agents/hooks.json` & `.agents/hooks/state_reminder.mjs`：新会话启动与上下文压缩时强制提醒回读 `.worktree/{design,progress,working}.md` 与 `Architecture.md`

@@ -329,11 +329,12 @@ func (g *Gateway) handleCtx(ctx context.Context, in c.IMInbound) {
 	} else if r.MachineID != "" {
 		machineDesc = string(r.MachineID) + " (unavailable)"
 	}
-	g.reply(ctx, in.Chat, fmt.Sprintf("当前 IM 路由配置:\n- machine: %s\n- client: %s\n- model: %s\n- effort: %s",
+	g.reply(ctx, in.Chat, fmt.Sprintf("当前 IM 路由配置:\n- machine: %s\n- client: %s\n- model: %s\n- effort: %s\n- default_workflow: %s",
 		machineDesc,
 		displayOrDefault(r.Client, "auto"),
 		displayOrDefault(r.Model, "default"),
-		displayOrDefault(r.Effort, "default")))
+		displayOrDefault(r.Effort, "default"),
+		displayOrDefault(r.DefaultWorkflow, "off")))
 }
 
 func (g *Gateway) resolveEffectiveRoutingMachine(r c.UserRouting, aliases []c.MachineAlias) (c.MachineAlias, bool) {

@@ -13,10 +13,12 @@ import (
 
 // Deps holds explicit runtime dependencies for Service.
 type Deps struct {
-	Dir        c.Directory
-	Tasks      c.TaskService
-	Clock      c.Clock
-	OnProgress func(ctx context.Context, runID c.WorkflowRunID, text string)
+	Dir             c.Directory
+	Tasks           c.TaskService
+	Clock           c.Clock
+	OnTaskSubmitted func(ctx context.Context, task c.Task)
+	OnTaskCancelled func(ctx context.Context, task c.Task)
+	OnProgress      func(ctx context.Context, runID c.WorkflowRunID, text string)
 }
 
 type realClock struct{}
