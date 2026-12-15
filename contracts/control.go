@@ -160,7 +160,10 @@ func (o CallOrigin) IsLocal() bool { return o == OriginLocal }
 
 // LocalMeshTools are the mesh_* tools usable from OriginLocal. The rest need
 // a task (milestone, promote and memory scoping are task-bound).
-var LocalMeshTools = []string{ToolMachineList, ToolMachineCall, ToolDelegate, ToolTaskStatus, ToolFilePush, ToolFilePull}
+var LocalMeshTools = []string{
+	ToolMachineList, ToolMachineCall, ToolDelegate, ToolTaskStatus, ToolFilePush, ToolFilePull,
+	ToolWorkflowSave, ToolWorkflowList, ToolWorkflowGet, ToolWorkflowDelete, ToolWorkflowRun, ToolWorkflowStatus,
+}
 
 type CallRequest struct {
 	Call      ToolCallID      `json:"call"`

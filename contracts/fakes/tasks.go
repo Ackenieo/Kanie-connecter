@@ -91,10 +91,14 @@ func (s *Tasks) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, error)
 			return c.Task{}, err
 		}
 		depth = parent.Depth + 1
+	} else if req.Source == c.SourceHookWorker {
+		if err := c.CheckSubmit(user, target, 0, 0); err != nil {
+			return c.Task{}, err
+		}
 	} else {
 		active := 0
 		for _, t := range s.tasks {
-			if t.CreatedBy == user.ID && t.Depth == 0 && !t.State.Terminal() {
+			if t.CreatedBy == user.ID && t.Depth == 0 && t.Source != c.SourceHookWorker && !t.State.Terminal() {
 				active++
 			}
 		}
@@ -102,9 +106,18 @@ func (s *Tasks) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, error)
 			return c.Task{}, err
 		}
 	}
+	source := req.Source
+	if source == "" {
+		if req.ParentID != "" {
+			source = c.SourceDelegate
+		} else {
+			source = c.SourceUser
+		}
+	}
 	now := s.clock.Now()
 	t := &c.Task{
 		ID: c.NewTaskID(), ParentID: req.ParentID, RetryOf: req.RetryOf, Depth: depth,
+		Source: source, WorkflowRunID: req.WorkflowRunID, WorkflowStepID: req.WorkflowStepID,
 		CreatedBy: req.CreatedBy, Project: req.Project, Prompt: req.Prompt,
 		TargetMachine: req.TargetMachine, RequiredCaps: slices.Clone(req.RequiredCaps),
 		Client: req.Client, Model: req.Model, Effort: req.Effort,

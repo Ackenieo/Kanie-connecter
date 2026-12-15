@@ -45,12 +45,12 @@ func (s *postgresStore) GetUserRouting(ctx context.Context, user c.UserID) (c.Us
 		updatedAt *time.Time
 	)
 	err := s.pool.QueryRow(ctx,
-		`SELECT u.id, r.machine_id, COALESCE(r.client, ''), COALESCE(r.model, ''), COALESCE(r.effort, ''), r.updated_at
+		`SELECT u.id, r.machine_id, COALESCE(r.client, ''), COALESCE(r.model, ''), COALESCE(r.effort, ''), COALESCE(r.default_workflow, ''), r.updated_at
 		 FROM users u
 		 LEFT JOIN user_im_routing r ON r.user_id = u.id
 		 WHERE u.id = $1`,
 		string(user),
-	).Scan(&r.UserID, &machineID, &r.Client, &r.Model, &r.Effort, &updatedAt)
+	).Scan(&r.UserID, &machineID, &r.Client, &r.Model, &r.Effort, &r.DefaultWorkflow, &updatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c.UserRouting{}, c.Errorf(c.CodeNotFound, "user %s", user)
 	}
@@ -80,15 +80,16 @@ func (s *postgresStore) SetUserRouting(ctx context.Context, r c.UserRouting) err
 		now = s.clock.Now()
 	}
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO user_im_routing (user_id, machine_id, client, model, effort, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+		`INSERT INTO user_im_routing (user_id, machine_id, client, model, effort, default_workflow, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)
 		 ON CONFLICT (user_id) DO UPDATE
-		 SET machine_id = EXCLUDED.machine_id,
-		     client     = EXCLUDED.client,
-		     model      = EXCLUDED.model,
-		     effort     = EXCLUDED.effort,
-		     updated_at = EXCLUDED.updated_at`,
-		string(r.UserID), machineID, r.Client, r.Model, r.Effort, now.UTC(),
+		 SET machine_id       = EXCLUDED.machine_id,
+		     client           = EXCLUDED.client,
+		     model            = EXCLUDED.model,
+		     effort           = EXCLUDED.effort,
+		     default_workflow = EXCLUDED.default_workflow,
+		     updated_at       = EXCLUDED.updated_at`,
+		string(r.UserID), machineID, r.Client, r.Model, r.Effort, r.DefaultWorkflow, now.UTC(),
 	)
 	if err != nil {
 		if isForeignKeyViolation(err) {

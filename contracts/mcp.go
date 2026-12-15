@@ -26,15 +26,21 @@ const (
 	ToolWorkspaceDiff     = "workspace_diff"
 
 	// Mesh (cloud-proxied).
-	ToolMachineList = "mesh_machine_list"
-	ToolMachineCall = "mesh_machine_call"
-	ToolDelegate    = "mesh_delegate"
-	ToolTaskStatus  = "mesh_task_status"
-	ToolMilestone   = "mesh_milestone_tag"
-	ToolPromote     = "mesh_promote" // tier 2
-	ToolMemoryWrite = "mesh_memory_write"
-	ToolFilePush    = "mesh_file_push"
-	ToolFilePull    = "mesh_file_pull"
+	ToolMachineList    = "mesh_machine_list"
+	ToolMachineCall    = "mesh_machine_call"
+	ToolDelegate       = "mesh_delegate"
+	ToolTaskStatus     = "mesh_task_status"
+	ToolMilestone      = "mesh_milestone_tag"
+	ToolPromote        = "mesh_promote" // tier 2
+	ToolMemoryWrite    = "mesh_memory_write"
+	ToolFilePush       = "mesh_file_push"
+	ToolFilePull       = "mesh_file_pull"
+	ToolWorkflowSave   = "mesh_workflow_save"
+	ToolWorkflowList   = "mesh_workflow_list"
+	ToolWorkflowGet    = "mesh_workflow_get"
+	ToolWorkflowDelete = "mesh_workflow_delete"
+	ToolWorkflowRun    = "mesh_workflow_run"
+	ToolWorkflowStatus = "mesh_workflow_status"
 )
 
 // ToolTiers is normative. Note console_exec is tier 1: without a sandbox we
@@ -62,6 +68,12 @@ var ToolTiers = map[string]Tier{
 	ToolMemoryWrite:       Tier1WorkspaceWrite,
 	ToolFilePush:          Tier1WorkspaceWrite,
 	ToolFilePull:          Tier1WorkspaceWrite,
+	ToolWorkflowSave:      Tier1WorkspaceWrite,
+	ToolWorkflowList:      Tier0ReadOnly,
+	ToolWorkflowGet:       Tier0ReadOnly,
+	ToolWorkflowDelete:    Tier1WorkspaceWrite,
+	ToolWorkflowRun:       Tier1WorkspaceWrite,
+	ToolWorkflowStatus:    Tier0ReadOnly,
 }
 
 // LocalTools are invocable remotely through mesh_machine_call.
@@ -236,6 +248,20 @@ type FileTransferResult struct {
 	State    TransferState `json:"state"`
 }
 
+type WorkflowRefArgs struct {
+	Name string `json:"name"`
+}
+
+type WorkflowRunArgs struct {
+	Name    string    `json:"name"`
+	Prompt  string    `json:"prompt"`
+	Project ProjectID `json:"project,omitempty"`
+}
+
+type WorkflowStatusArgs struct {
+	RunID WorkflowRunID `json:"run_id"`
+}
+
 // ToolResult mirrors MCP CallToolResult (text content only in v1).
 type ToolResult struct {
 	Content []ToolContent `json:"content"`
@@ -311,6 +337,23 @@ var ToolSpecs = []ToolSpec{
 	{ToolFilePull, "Stream a file from another machine to this machine via cloud HTTP staging (/v1/xfer).",
 		raw(`{"type":"object","required":["target","src","dst"],"properties":{"target":{"type":"string"},"src":{"type":"string"},"dst":{"type":"string"}}}`),
 		FilePullArgs{}},
+	{ToolWorkflowSave, "Save and compile a declarative multi-step workflow preference as a deterministic cloud Hook pipeline.",
+		raw(`{"type":"object","required":["name","steps"],"properties":{"name":{"type":"string"},"description":{"type":"string"},"entry_step":{"type":"string"},"max_loops":{"type":"integer","minimum":1,"maximum":5},"max_steps":{"type":"integer","minimum":1,"maximum":20},"steps":{"type":"array","items":{"type":"object"}}}}`),
+		WorkflowSpec{}},
+	{ToolWorkflowList, "List saved workflows for the current user.",
+		raw(`{"type":"object","properties":{}}`), struct{}{}},
+	{ToolWorkflowGet, "Get full specification and compiled hooks for one saved workflow.",
+		raw(`{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}`),
+		WorkflowRefArgs{}},
+	{ToolWorkflowDelete, "Delete a saved workflow by name.",
+		raw(`{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}`),
+		WorkflowRefArgs{}},
+	{ToolWorkflowRun, "Trigger execution of a saved cloud Hook workflow.",
+		raw(`{"type":"object","required":["name","prompt"],"properties":{"name":{"type":"string"},"prompt":{"type":"string"},"project":{"type":"string"}}}`),
+		WorkflowRunArgs{}},
+	{ToolWorkflowStatus, "Get the status and per-step results of a workflow run.",
+		raw(`{"type":"object","required":["run_id"],"properties":{"run_id":{"type":"string"}}}`),
+		WorkflowStatusArgs{}},
 }
 
 func raw(s string) json.RawMessage { return json.RawMessage(s) }

@@ -27,12 +27,13 @@ type ClientCapability struct {
 
 // UserRouting stores one user's active IM dispatch routing selection.
 type UserRouting struct {
-	UserID    UserID    `json:"user_id"`
-	MachineID MachineID `json:"machine_id,omitempty"`
-	Client    string    `json:"client,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Effort    string    `json:"effort,omitempty"`
-	UpdatedAt time.Time `json:"updated_at,omitempty"`
+	UserID          UserID    `json:"user_id"`
+	MachineID       MachineID `json:"machine_id,omitempty"`
+	Client          string    `json:"client,omitempty"`
+	Model           string    `json:"model,omitempty"`
+	Effort          string    `json:"effort,omitempty"`
+	DefaultWorkflow string    `json:"default_workflow,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at,omitempty"`
 }
 
 // RoutingStore persists per-user IM routing preferences (/mesh, /clt, /md, /eft).
