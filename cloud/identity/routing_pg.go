@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	c "github.com/machine-mesh/mesh/contracts"
@@ -41,6 +42,7 @@ func (s *postgresStore) GetUserRouting(ctx context.Context, user c.UserID) (c.Us
 	var (
 		r         c.UserRouting
 		machineID *string
+		updatedAt *time.Time
 	)
 	err := s.pool.QueryRow(ctx,
 		`SELECT u.id, r.machine_id, COALESCE(r.client, ''), COALESCE(r.model, ''), COALESCE(r.effort, ''), r.updated_at
@@ -48,7 +50,7 @@ func (s *postgresStore) GetUserRouting(ctx context.Context, user c.UserID) (c.Us
 		 LEFT JOIN user_im_routing r ON r.user_id = u.id
 		 WHERE u.id = $1`,
 		string(user),
-	).Scan(&r.UserID, &machineID, &r.Client, &r.Model, &r.Effort, &r.UpdatedAt)
+	).Scan(&r.UserID, &machineID, &r.Client, &r.Model, &r.Effort, &updatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c.UserRouting{}, c.Errorf(c.CodeNotFound, "user %s", user)
 	}
@@ -58,7 +60,9 @@ func (s *postgresStore) GetUserRouting(ctx context.Context, user c.UserID) (c.Us
 	if machineID != nil {
 		r.MachineID = c.MachineID(*machineID)
 	}
-	r.UpdatedAt = r.UpdatedAt.UTC()
+	if updatedAt != nil {
+		r.UpdatedAt = updatedAt.UTC()
+	}
 	return r, nil
 }
 
