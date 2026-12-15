@@ -62,7 +62,7 @@ func (s *Server) handleMeshRequest(sess *session, env c.Envelope) {
 		return
 	}
 
-	cc, err := s.core.resolveCaller(sess.ctx, sess.machineID, req.Origin, req.Task, req.Epoch, true)
+	cc, err := s.core.resolveCaller(sess.ctx, sess.machineID, req.Origin, req.Task, req.Epoch, true, req.Role)
 	if err != nil {
 		s.sendMeshError(sess, env.ID, toContractError(err))
 		return
@@ -82,7 +82,7 @@ func (s *Server) handleMeshRequest(sess *session, env c.Envelope) {
 	case c.ToolMachineList:
 		res, err = s.execMachineList(sess.ctx, caller, user, req.Arguments)
 	case c.ToolDelegate:
-		res, err = s.execDelegate(sess.ctx, delegateParent(cc), req.Arguments)
+		res, err = s.execDelegate(sess.ctx, cc, req.Arguments)
 	case c.ToolTaskStatus:
 		res, err = s.execTaskStatus(sess.ctx, sess.machineID, user, req.Arguments)
 	case c.ToolMilestone:
@@ -91,6 +91,8 @@ func (s *Server) handleMeshRequest(sess *session, env c.Envelope) {
 		res, err = s.execPromote(sess.ctx, caller, *cc.task, req.Epoch, req.Arguments)
 	case c.ToolMemoryWrite:
 		res, err = s.execMemoryWrite(sess.ctx, sess.machineID, *cc.task, req.Arguments)
+	case c.ToolSnippetPut, c.ToolSnippetList, c.ToolSnippetGet, c.ToolSnippetDelete:
+		res, err = s.execSnippetTool(sess.ctx, cc, req.Tool, req.Arguments)
 	default:
 		err = c.Errorf(c.CodeInvalidArgument, "unsupported mesh tool %q", req.Tool)
 	}
@@ -174,15 +176,21 @@ func delegateParent(cc callerCtx) c.Task {
 	return c.Task{CreatedBy: cc.user.ID, Project: c.NewProjectID()}
 }
 
-func (s *Server) execDelegate(ctx context.Context, parent c.Task, raw json.RawMessage) (*c.ToolResult, error) {
+func (s *Server) execDelegate(ctx context.Context, cc callerCtx, raw json.RawMessage) (*c.ToolResult, error) {
+	parent := delegateParent(cc)
 	var args c.DelegateArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, c.Errorf(c.CodeInvalidArgument, "invalid delegate arguments")
 	}
+	prompt, err := s.prependSnippetsToPrompt(ctx, cc, args.SnippetLabels, args.Prompt)
+	if err != nil {
+		return nil, err
+	}
 	child, err := s.deps.Tasks.Submit(ctx, c.SubmitRequest{
 		CreatedBy:     parent.CreatedBy,
 		Project:       parent.Project,
-		Prompt:        args.Prompt,
+		Prompt:        prompt,
+		Source:        c.SourceDelegate,
 		TargetMachine: args.Machine,
 		RequiredCaps:  args.RequiredCaps,
 		BaseChangeset: args.BaseChangeset,

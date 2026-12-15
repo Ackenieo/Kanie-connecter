@@ -37,6 +37,7 @@ type realStack struct {
 	dir        identity.Service
 	tasks      c.TaskService
 	mem        c.Memory
+	snippets   c.SnippetStore
 	audit      c.AuditSink
 	fakesAudit *fakes.Audit
 	grants     *spyGrantStore
@@ -62,6 +63,7 @@ func newRealStack(t *testing.T) *realStack {
 		dir        identity.Service
 		tasks      c.TaskService
 		mem        c.Memory
+		snippets   c.SnippetStore
 		audit      c.AuditSink
 		fakesAudit *fakes.Audit
 		baseGrants c.GrantStore
@@ -90,12 +92,18 @@ func newRealStack(t *testing.T) *realStack {
 		dir = identity.NewPostgres(pool, clk, onRevoke)
 		tasks = scheduler.NewPostgres(pool, clk, dir, scheduler.Config{UserQuota: c.DefaultUserQuota})
 		mem = memory.NewPostgres(pool, clk)
+		var snpErr error
+		snippets, snpErr = memory.NewPostgresSnippets(pool, clk)
+		if snpErr != nil {
+			t.Fatalf("memory.NewPostgresSnippets: %v", snpErr)
+		}
 		audit = &pgAuditSink{pool: pool, clock: clk}
 		baseGrants = &pgGrantStore{pool: pool, clock: clk}
 	} else {
 		dir = identity.NewInMemory()
 		tasks = scheduler.NewInMemory(clk, dir, c.DefaultUserQuota)
 		mem = memory.NewInMemory(clk)
+		snippets = memory.NewInMemorySnippets(clk)
 		fakesAudit = fakes.NewAudit(clk)
 		audit = fakesAudit
 		baseGrants = fakes.NewGrantStore(clk)
@@ -128,15 +136,17 @@ func newRealStack(t *testing.T) *realStack {
 		t.Fatalf("xfer.NewServer: %v", err)
 	}
 	deps := broker.Deps{
-		Dir:     dir,
-		Tasks:   tasks,
-		Mem:     mem,
-		Audit:   audit,
-		Clock:   clk,
-		Grants:  grants,
-		Confirm: gw,
-		VCS:     vcsSrv,
-		Xfer:    xferSrv,
+		Dir:      dir,
+		Tasks:    tasks,
+		Mem:      mem,
+		Audit:    audit,
+		Clock:    clk,
+		Grants:   grants,
+		Confirm:  gw,
+		VCS:      vcsSrv,
+		BootKey:  nil,
+		Xfer:     xferSrv,
+		Snippets: snippets,
 	}
 	router := broker.NewRouter(deps)
 	brokerSrv = broker.NewServer(deps, router)
@@ -192,7 +202,7 @@ func newRealStack(t *testing.T) *realStack {
 	})
 
 	return &realStack{
-		pool: pool, clk: clk, dir: dir, tasks: tasks, mem: mem,
+		pool: pool, clk: clk, dir: dir, tasks: tasks, mem: mem, snippets: snippets,
 		audit: audit, fakesAudit: fakesAudit, grants: grants, im: im,
 		gw: gw, vcsSrv: vcsSrv, xferSrv: xferSrv, router: router, brokerSrv: brokerSrv,
 		httpSrv: httpSrv, adminToken: adminTok, reposRoot: reposRoot,

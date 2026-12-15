@@ -18,13 +18,20 @@ func (d *Daemon) handleCallInvoke(ctx context.Context, msgID c.MessageID, inv c.
 		})
 		return
 	}
+	if slices.Contains(c.TeamLeadOnlyTools, inv.Tool) && !c.CanUseTeamLeadMemory(inv.Role) {
+		d.sendCallReply(msgID, c.CallReply{
+			Call:  inv.Call,
+			Error: c.Errorf(c.CodeDenied, "tool %q requires team_lead role", inv.Tool),
+		})
+		return
+	}
 	callCtx := ctx
 	var cancel context.CancelFunc
 	if !inv.Deadline.IsZero() {
 		callCtx, cancel = context.WithDeadline(ctx, inv.Deadline)
 		defer cancel()
 	}
-	res, err := d.execLocalTool(callCtx, nil, inv.Tool, inv.Arguments)
+	res, err := d.execLocalTool(callCtx, nil, inv.Role, inv.Tool, inv.Arguments)
 	reply := c.CallReply{Call: inv.Call}
 	if err != nil {
 		reply.Error = asContractErr(err)
@@ -40,13 +47,16 @@ func (d *Daemon) sendCallReply(replyTo c.MessageID, reply c.CallReply) {
 	_, _ = d.sendEnvelopeWithID(ctx, c.MsgCallReply, reply, replyTo)
 }
 
-func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, role c.CallerRole, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+	if slices.Contains(c.TeamLeadOnlyTools, tool) && !c.CanUseTeamLeadMemory(role) {
+		return nil, c.Errorf(c.CodeDenied, "tool %q is restricted to team_lead sessions (denied for %s)", tool, role)
+	}
 	if slices.Contains(c.LocalTools, tool) {
-		return d.execLocalTool(ctx, at, tool, rawArgs)
+		return d.execLocalTool(ctx, at, role, tool, rawArgs)
 	}
 	switch tool {
 	case c.ToolMachineCall:
-		return d.execMachineCall(ctx, at, rawArgs)
+		return d.execMachineCall(ctx, at, role, rawArgs)
 	case c.ToolFilePush:
 		res, err := d.toolFilePush(ctx, at, rawArgs)
 		if err != nil {
@@ -59,14 +69,15 @@ func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, tool string, 
 			return nil, err
 		}
 		return jsonToolResult(res)
-	case c.ToolMachineList, c.ToolDelegate, c.ToolTaskStatus, c.ToolMilestone, c.ToolPromote, c.ToolMemoryWrite:
-		return d.execMeshTool(ctx, at, tool, rawArgs)
+	case c.ToolMachineList, c.ToolDelegate, c.ToolTaskStatus, c.ToolMilestone, c.ToolPromote, c.ToolMemoryWrite,
+		c.ToolSnippetPut, c.ToolSnippetList, c.ToolSnippetGet, c.ToolSnippetDelete:
+		return d.execMeshTool(ctx, at, role, tool, rawArgs)
 	default:
 		return nil, c.Errorf(c.CodeNotFound, "unknown tool %q", tool)
 	}
 }
 
-func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, role c.CallerRole, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
 	}
@@ -137,7 +148,7 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return nil, c.Errorf(c.CodeInvalidArgument, "agent_spawn args: %v", err)
 		}
-		sessInfo, err := d.spawnSubAgent(ctx, at, args)
+		sessInfo, err := d.spawnSubAgent(ctx, at, role, args)
 		if err != nil {
 			return nil, err
 		}
@@ -239,12 +250,21 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, tool string,
 		}
 		return jsonToolResult(diff)
 
+	case c.ToolSessionHistoryList:
+		return d.execSessionHistoryList(ctx, rawArgs)
+
+	case c.ToolSessionHistoryRead:
+		return d.execSessionHistoryRead(ctx, rawArgs)
+
+	case c.ToolSessionHistoryInject:
+		return d.execSessionHistoryInject(ctx, at, role, rawArgs)
+
 	default:
 		return nil, c.Errorf(c.CodeNotFound, "unknown local tool %q", tool)
 	}
 }
 
-func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, rawArgs json.RawMessage) (*c.ToolResult, error) {
+func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, role c.CallerRole, rawArgs json.RawMessage) (*c.ToolResult, error) {
 	var args c.MachineCallArgs
 	if err := json.Unmarshal(rawArgs, &args); err != nil || args.Machine == "" || args.Tool == "" {
 		return nil, c.Errorf(c.CodeInvalidArgument, "machine, tool, arguments required")
@@ -267,6 +287,7 @@ func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, rawArgs js
 	req := c.CallRequest{
 		Call:      callID,
 		Origin:    c.OriginLocal,
+		Role:      role,
 		Target:    args.Machine,
 		Tool:      args.Tool,
 		Arguments: args.Arguments,
@@ -297,12 +318,13 @@ func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, rawArgs js
 	}
 }
 
-func (d *Daemon) execMeshTool(ctx context.Context, at *activeTask, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+func (d *Daemon) execMeshTool(ctx context.Context, at *activeTask, role c.CallerRole, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
 	}
 	req := c.MeshRequest{
 		Origin:    c.OriginLocal,
+		Role:      role,
 		Tool:      tool,
 		Arguments: rawArgs,
 	}

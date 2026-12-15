@@ -71,3 +71,15 @@ Machine Mesh connects your registered workstations (`meshagent`) to the cloud co
 - **Same-owner vs cross-owner access**: Machines under the same owner can reach each other directly via `/mcp/local`; cross-owner machine calls and file transfers require an explicit `PeerRule` and permission checks.
 - **No blind retries on unknown outcome**: Never automatically re-submit a command or write that returned `outcome_unknown`; inspect target state first.
 - **Keep secrets out of configs, logs, and prompts**: Never paste Bearer tokens, `ut_...` user tokens, `machine.json`, `mesh.key`, private keys, or personal endpoints into repositories, skills, or task prompts.
+
+## Short-Term Snippet Memory & Session History Injection (Team-Lead Only)
+
+When a team-lead agent analyzes project architecture, task specs, or shared design notes that multiple workers or follow-up sessions will reuse, save the fragment once instead of making subagents re-read files and waste tokens:
+
+- **Cloud short-term snippets** (`mesh_snippet_put`, `mesh_snippet_list`, `mesh_snippet_get`, `mesh_snippet_delete`):
+  - Strictly isolated per user (`user_id`), governed by LRU eviction (at most 64 items / 512 KiB per user), and enforced with a hard `ttl_minutes` ceiling between `1` and `20` minutes (default `20`, absolute expiration without read extension).
+  - Pass `snippet_labels` on `agent_spawn` or `mesh_delegate` to prepend labeled snippets automatically into child prompts.
+- **Session history inspection & safe injection** (`session_history_list`, `session_history_read`, `session_history_inject`):
+  - Reads local client histories (`claude`, `codex`, `gptide`, `gemini`, `opencode`, `agy`/`agyide` read-only transcripts) and defaults `session_history_inject` to non-destructive `fork` mode (for `agyide`, uses workspace `brief_mount` or cross-client `fork` via `target_client`).
+  - Pass `snippet_labels` directly to `session_history_inject` to materialize shared snippets into a newly forked worker session.
+- **Role boundary**: Only team-lead sessions (a local primary session or top-level user task) may invoke `mesh_snippet_*`, `session_history_*`, or `snippet_labels`. Spawned subagents, delegated children (`mesh_delegate`), and automated workflow hook workers are denied.

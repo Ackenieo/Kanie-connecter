@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
@@ -32,9 +33,26 @@ func (r *Router) CallWithHop(ctx context.Context, callerID c.MachineID, req c.Ca
 		return nil, c.Errorf(c.CodeInternal, "broker dependencies not configured")
 	}
 
-	cc, err := r.resolveCaller(callCtx, callerID, req.Origin, req.Task, req.Epoch, hop == 0)
+	cc, err := r.resolveCaller(callCtx, callerID, req.Origin, req.Task, req.Epoch, hop == 0, req.Role)
 	if err != nil {
 		return nil, err
+	}
+	if slices.Contains(c.TeamLeadOnlyTools, req.Tool) && !c.CanUseTeamLeadMemory(cc.role) {
+		denErr := c.Errorf(c.CodeDenied, "tool %q requires team_lead role (denied for %s)", req.Tool, cc.role)
+		r.recordAudit(ctx, c.AuditEvent{
+			Kind:       c.AuditAuthDenied,
+			Actor:      string(callerID),
+			OnBehalfOf: cc.user.ID,
+			Task:       req.Task,
+			Machine:    callerID,
+			Target:     req.Target,
+			Tool:       req.Tool,
+			ToolCall:   req.Call,
+			Allowed:    false,
+			Code:       c.CodeOf(denErr),
+			Detail:     truncateString(denErr.Error(), c.MaxAuditDetail),
+		})
+		return nil, denErr
 	}
 	user, caller := cc.user, cc.caller
 	target, err := r.deps.Dir.Machine(callCtx, req.Target)
@@ -85,6 +103,7 @@ func (r *Router) CallWithHop(ctx context.Context, callerID c.MachineID, req c.Ca
 		Caller:     callerID,
 		OnBehalfOf: user.ID,
 		Origin:     req.Origin,
+		Role:       cc.role,
 		Task:       req.Task,
 		Tool:       req.Tool,
 		Arguments:  req.Arguments,

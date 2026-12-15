@@ -495,7 +495,7 @@ func TestDaemonWorkspaceRestoreSnapshotsFirstAndMeshTools(t *testing.T) {
 
 	// workspace_restore must snapshot unsaved state BEFORE restoring.
 	restoreArgs, _ := json.Marshal(c.WorkspaceRestoreArgs{Changeset: snap1.Changeset})
-	if _, err := d.execTaskTool(ctx, at, c.ToolWorkspaceRestore, restoreArgs); err != nil {
+	if _, err := d.execTaskTool(ctx, at, c.RoleTeamLead, c.ToolWorkspaceRestore, restoreArgs); err != nil {
 		t.Fatalf("workspace_restore: %v", err)
 	}
 	if !slices.Contains(spyWS.reasons(), "auto: pre-restore") {
@@ -508,7 +508,7 @@ func TestDaemonWorkspaceRestoreSnapshotsFirstAndMeshTools(t *testing.T) {
 
 	// Verify all mesh_* tools proxy over MsgMeshRequest.
 	for _, tool := range []string{c.ToolMachineList, c.ToolDelegate, c.ToolTaskStatus, c.ToolMilestone, c.ToolPromote, c.ToolMemoryWrite} {
-		res, err := d.execTaskTool(ctx, at, tool, json.RawMessage(`{}`))
+		res, err := d.execTaskTool(ctx, at, c.RoleTeamLead, tool, json.RawMessage(`{}`))
 		if err != nil || len(res.Content) == 0 || res.Content[0].Text != "mesh:"+tool {
 			t.Fatalf("mesh tool %s failed: res=%+v err=%v", tool, res, err)
 		}
