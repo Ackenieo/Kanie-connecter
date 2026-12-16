@@ -71,3 +71,12 @@ func TestOpenCodeBuildArgsWithModelAndEffort(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestParseModelLinesHandlesAgyTabColumns(t *testing.T) {
+	raw := "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+	got := parseModelLines(raw)
+	want := []string{"gemini-4-neon-high", "claude-opus-5-5-high"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("parseModelLines got %v, want %v", got, want)
+	}
+}

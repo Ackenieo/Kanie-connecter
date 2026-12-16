@@ -22,9 +22,13 @@ type CatalogProbe struct {
 }
 
 func defaultRunCommand(ctx context.Context, bin string, args ...string) (string, error) {
-	pCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	pCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(pCtx, bin, args...).CombinedOutput()
+	resolved := resolveCLIBinary(bin)
+	if resolved == "" {
+		resolved = bin
+	}
+	out, err := exec.CommandContext(pCtx, resolved, args...).Output()
 	return string(out), err
 }
 
@@ -331,10 +335,16 @@ func parseModelLines(out string) []string {
 	sc := bufio.NewScanner(strings.NewReader(out))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") || strings.Contains(line, " ") {
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		models = append(models, line)
+		// `agy models` outputs "<model-id>\t<display-name>" and writes status lines to stderr.
+		id, _, _ := strings.Cut(line, "\t")
+		id = strings.TrimSpace(id)
+		if id == "" || strings.ContainsAny(id, " \t") {
+			continue
+		}
+		models = append(models, id)
 	}
 	return dedupNonEmpty(models)
 }
