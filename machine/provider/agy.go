@@ -17,7 +17,11 @@ type AgyProvider struct {
 // NewAgy returns a Provider backed by the Antigravity CLI (`agy`).
 func NewAgy(binary string) Provider {
 	if binary == "" {
-		binary = "agy"
+		if resolved := resolveCLIBinary("agy"); resolved != "" {
+			binary = resolved
+		} else {
+			binary = "agy"
+		}
 	}
 	return &AgyProvider{binary: binary}
 }
