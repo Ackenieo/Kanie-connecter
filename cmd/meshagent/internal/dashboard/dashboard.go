@@ -17,7 +17,7 @@ import (
 	"github.com/machine-mesh/mesh/machine/daemon"
 )
 
-//go:embed index.html style.css app.js
+//go:embed index.html style.css app.js vendor/bootstrap.min.css
 var assets embed.FS
 
 // Run serves loopback only. A custom directory may override individual assets.
@@ -78,6 +78,8 @@ func handler(addr, dir, name, cloud string, monitor bool, snapshot func() daemon
 			file, mime = "style.css", "text/css"
 		case "/app.js":
 			file, mime = "app.js", "text/javascript"
+		case "/vendor/bootstrap.min.css":
+			file, mime = "vendor/bootstrap.min.css", "text/css"
 		default:
 			http.NotFound(w, r)
 			return

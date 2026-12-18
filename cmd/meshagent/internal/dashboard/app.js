@@ -1,12 +1,15 @@
 const byId = id => document.getElementById(id);
 const labels = {online:"已连接", connecting:"连接中", stale:"心跳超时", reconnecting:"正在重连", unavailable:"本机代理不可用"};
+const badgeClass = {online:"text-bg-success", connecting:"text-bg-primary", stale:"text-bg-warning", reconnecting:"text-bg-danger", unavailable:"text-bg-danger"};
 const clock = t => new Date(t).toLocaleTimeString("zh-CN", {hour12:false});
 let previous, reply, busy = false;
 
 function record(text, time, state) {
   const row = document.createElement("li");
+  row.className = "list-group-item d-flex align-items-center gap-2";
   row.dataset.state = state;
   const stamp = document.createElement("time");
+  stamp.className = "text-body-secondary";
   stamp.textContent = clock(time);
   row.append(text, stamp);
   const list = byId("events");
@@ -17,7 +20,9 @@ function record(text, time, state) {
 function render(data) {
   const {state, lastReply, heartbeatSeconds} = data;
   document.body.dataset.state = state;
-  byId("status").textContent = labels[state];
+  const badge = byId("status");
+  badge.textContent = labels[state] || state;
+  badge.className = "badge rounded-pill px-3 py-2 " + (badgeClass[state] || "text-bg-secondary");
   byId("updated").textContent = state === "unavailable" ? "读取失败 · 自动重试中" : "更新于 " + clock(Date.now());
   byId("name").textContent = data.name || "本机";
   byId("host").textContent = data.host || "云端服务";
@@ -25,7 +30,7 @@ function render(data) {
   byId("last").textContent = lastReply ? clock(lastReply) : "—";
   byId("age").textContent = lastReply ? Math.max(0, Math.floor((Date.now()-lastReply)/1000)) + " 秒" : "—";
   byId("interval").textContent = heartbeatSeconds ? heartbeatSeconds + " 秒" : "—";
-  if (state !== previous) record(labels[state], Date.now(), state);
+  if (state !== previous) record(labels[state] || state, Date.now(), state);
   else if (state === "online" && lastReply !== reply) record("收到云端心跳回执", lastReply, state);
   previous = state;
   reply = lastReply;
