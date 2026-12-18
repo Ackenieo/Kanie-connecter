@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package tray
 
@@ -11,5 +11,5 @@ import (
 
 // Run reports an explicit request on an unsupported platform.
 func Run(context.Context, func() daemon.ConnectionStatus, string) error {
-	return errors.New("system tray requires Windows")
+	return errors.New("system tray is only available on Windows or macOS")
 }

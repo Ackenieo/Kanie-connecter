@@ -69,7 +69,7 @@ func main() {
 	clis := flag.String("clis", "", "comma-separated available CLIs to register (defaults to auto-detecting PATH + -provider)")
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
-	showTray := flag.Bool("tray", runtime.GOOS == "windows", "show cloud connection in the Windows notification area")
+	showTray := flag.Bool("tray", runtime.GOOS == "windows" || runtime.GOOS == "darwin", "show cloud connection in the notification area (Windows) or menu bar (macOS)")
 	gui := flag.Bool("gui", false, "serve local connection dashboard")
 	guiPort := flag.Int("gui-port", 18761, "loopback dashboard port (0 for automatic)")
 	guiDir := flag.String("gui-dir", "", "override dashboard HTML, CSS or JS from this directory")
