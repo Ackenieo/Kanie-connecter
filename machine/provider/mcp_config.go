@@ -39,8 +39,26 @@ func IsCLIAvailable(name string) bool {
 	if n == "" {
 		return false
 	}
-	_, err := exec.LookPath(n)
-	return err == nil
+	return resolveCLIBinary(n) != ""
+}
+
+func resolveCLIBinary(name string) string {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" {
+		return ""
+	}
+	if p, err := exec.LookPath(n); err == nil {
+		return p
+	}
+	if runtime.GOOS == "windows" && n == "agy" {
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			cand := filepath.Join(localAppData, "agy", "bin", "agy.exe")
+			if fileExists(cand) {
+				return cand
+			}
+		}
+	}
+	return ""
 }
 
 // DetectAvailableCLIs probes PATH for installed supported coding CLIs.

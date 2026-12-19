@@ -76,21 +76,35 @@ const (
 	Tier2External       Tier = 2 // outside workspace / irreversible: IM confirmation + short-lived grant
 )
 
+// TaskSource identifies the originator of a task for quota and RBAC enforcement.
+type TaskSource string
+
+const (
+	SourceUser       TaskSource = "user"
+	SourceDelegate   TaskSource = "delegate"
+	SourceHookWorker TaskSource = "hook_worker"
+)
+
 // Task is the scheduler's record.
 type Task struct {
 	ID       TaskID `json:"id"`
 	ParentID TaskID `json:"parent_id,omitempty"`
 	RetryOf  TaskID `json:"retry_of,omitempty"`
 	// Depth is 0 for user-submitted tasks, parent.Depth+1 for delegated ones.
-	Depth     int        `json:"depth"`
-	Source    TaskSource `json:"source,omitempty"`
-	CreatedBy UserID     `json:"created_by"` // always the human; inherited by children
-	Project   ProjectID  `json:"project"`
-	Prompt    string     `json:"prompt"`
+	Depth          int           `json:"depth"`
+	Source         TaskSource    `json:"source,omitempty"`
+	WorkflowRunID  WorkflowRunID `json:"workflow_run_id,omitempty"`
+	WorkflowStepID string        `json:"workflow_step_id,omitempty"`
+	CreatedBy      UserID        `json:"created_by"` // always the human; inherited by children
+	Project        ProjectID     `json:"project"`
+	Prompt         string        `json:"prompt"`
 
 	// Placement.
 	TargetMachine MachineID `json:"target_machine,omitempty"` // pinned; empty = scheduler chooses
 	RequiredCaps  []string  `json:"required_caps,omitempty"`
+	Client        string    `json:"client,omitempty"`
+	Model         string    `json:"model,omitempty"`
+	Effort        string    `json:"effort,omitempty"`
 	Assigned      MachineID `json:"assigned,omitempty"`
 
 	BaseChangeset ChangesetID `json:"base_changeset,omitempty"`
@@ -111,25 +125,21 @@ type TaskResult struct {
 }
 
 // SubmitRequest creates a task. ParentID set => delegation.
-// TaskSource identifies who initiated a task for team-lead RBAC enforcement.
-type TaskSource string
-
-const (
-	SourceUser       TaskSource = "user"
-	SourceDelegate   TaskSource = "delegate"
-	SourceHookWorker TaskSource = "hook_worker"
-)
-
 type SubmitRequest struct {
-	CreatedBy     UserID      `json:"created_by"`
-	Project       ProjectID   `json:"project"`
-	Prompt        string      `json:"prompt"`
-	Source        TaskSource  `json:"source,omitempty"`
-	TargetMachine MachineID   `json:"target_machine,omitempty"`
-	RequiredCaps  []string    `json:"required_caps,omitempty"`
-	BaseChangeset ChangesetID `json:"base_changeset,omitempty"`
-	ParentID      TaskID      `json:"parent_id,omitempty"`
-	RetryOf       TaskID      `json:"retry_of,omitempty"`
+	CreatedBy      UserID        `json:"created_by"`
+	Project        ProjectID     `json:"project"`
+	Prompt         string        `json:"prompt"`
+	Source         TaskSource    `json:"source,omitempty"`
+	WorkflowRunID  WorkflowRunID `json:"workflow_run_id,omitempty"`
+	WorkflowStepID string        `json:"workflow_step_id,omitempty"`
+	TargetMachine  MachineID     `json:"target_machine,omitempty"`
+	RequiredCaps   []string      `json:"required_caps,omitempty"`
+	Client         string        `json:"client,omitempty"`
+	Model          string        `json:"model,omitempty"`
+	Effort         string        `json:"effort,omitempty"`
+	BaseChangeset  ChangesetID   `json:"base_changeset,omitempty"`
+	ParentID       TaskID        `json:"parent_id,omitempty"`
+	RetryOf        TaskID        `json:"retry_of,omitempty"`
 }
 
 // TaskEventKind enumerates streaming events from the executing machine.

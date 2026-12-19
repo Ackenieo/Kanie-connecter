@@ -62,9 +62,27 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "":
 		return
 	case "start", "help":
-		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /task <prompt>, /status <task_id>, /cancel <task_id>, /key, /push <machine> <dst_path> (or send a plain message / file after binding).")
+		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /mesh <alias|auto>, /clt <client>, /md <model>, /eft <level>, /ctx, /flowcreate <name> <arrangement>, /flowlist [name], /flowdel <name>, /flow <name> <prompt>, /flow default <name|off>, /task <prompt>, /status <id>, /cancel <id>, /key, /push <machine> <dst_path> (or send a plain message / file after binding).")
 	case "bind":
 		g.handleBind(ctx, in)
+	case "mesh":
+		g.handleMesh(ctx, in)
+	case "clt":
+		g.handleClient(ctx, in)
+	case "md":
+		g.handleModel(ctx, in)
+	case "eft":
+		g.handleEffort(ctx, in)
+	case "ctx":
+		g.handleCtx(ctx, in)
+	case "flowcreate":
+		g.handleFlowCreate(ctx, in)
+	case "flowlist":
+		g.handleFlowList(ctx, in)
+	case "flowdel":
+		g.handleFlowDel(ctx, in)
+	case "flow":
+		g.handleFlow(ctx, in)
 	case "task", "chat":
 		g.handleTask(ctx, in)
 	case "status":
@@ -76,7 +94,7 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "push":
 		g.handlePush(ctx, in)
 	default:
-		g.reply(ctx, in.Chat, "unknown command; available: /bind, /task, /status, /cancel, /key, /push")
+		g.reply(ctx, in.Chat, "unknown command; available: /bind, /mesh, /clt, /md, /eft, /ctx, /flowcreate, /flowlist, /flowdel, /flow, /task, /status, /cancel, /key, /push")
 	}
 }
 
@@ -256,10 +274,19 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
 	if proj == "" {
 		proj = c.NewProjectID()
 	}
+	routing, _ := g.loadUserRouting(ctx, user)
+	if routing.DefaultWorkflow != "" && g.deps.Workflows != nil {
+		g.startWorkflowFromIM(ctx, in, user, routing.DefaultWorkflow, prompt)
+		return
+	}
 	task, err := g.deps.Tasks.Submit(ctx, c.SubmitRequest{
-		CreatedBy: user.ID,
-		Project:   proj,
-		Prompt:    prompt,
+		CreatedBy:     user.ID,
+		Project:       proj,
+		Prompt:        prompt,
+		TargetMachine: routing.MachineID,
+		Client:        routing.Client,
+		Model:         routing.Model,
+		Effort:        routing.Effort,
 	})
 	if err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("task rejected: %s", safeErrorText(err)))
@@ -278,15 +305,34 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
 }
 
 func (g *Gateway) handleStatus(ctx context.Context, in c.IMInbound) {
+	rawID := strings.TrimSpace(in.Args)
+	if rawID == "" {
+		g.reply(ctx, in.Chat, "usage: /status <task_id|wfr_...>")
+		return
+	}
+	if strings.HasPrefix(rawID, c.PrefixWorkflowRun) {
+		if g.deps.Dir == nil || g.deps.Workflows == nil {
+			g.reply(ctx, in.Chat, "workflow service unavailable")
+			return
+		}
+		user, err := g.deps.Dir.ResolveIM(ctx, in.From)
+		if err != nil {
+			g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
+			return
+		}
+		run, err := g.deps.Workflows.GetRun(ctx, user, c.WorkflowRunID(rawID))
+		if err != nil {
+			g.reply(ctx, in.Chat, fmt.Sprintf("status failed: %s", safeErrorText(err)))
+			return
+		}
+		g.reply(ctx, in.Chat, formatWorkflowRunSummary(run))
+		return
+	}
 	if g.deps.Tasks == nil {
 		g.reply(ctx, in.Chat, "task service unavailable")
 		return
 	}
-	id := c.TaskID(strings.TrimSpace(in.Args))
-	if id == "" {
-		g.reply(ctx, in.Chat, "usage: /status <task_id>")
-		return
-	}
+	id := c.TaskID(rawID)
 	task, err := g.deps.Tasks.Get(ctx, id)
 	if err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("status failed: %s", safeErrorText(err)))
@@ -307,11 +353,24 @@ func (g *Gateway) handleCancel(ctx context.Context, in c.IMInbound) {
 	}
 	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
 
-	id := c.TaskID(strings.TrimSpace(in.Args))
-	if id == "" {
-		g.reply(ctx, in.Chat, "usage: /cancel <task_id>")
+	rawID := strings.TrimSpace(in.Args)
+	if rawID == "" {
+		g.reply(ctx, in.Chat, "usage: /cancel <task_id|wfr_...>")
 		return
 	}
+	if strings.HasPrefix(rawID, c.PrefixWorkflowRun) {
+		if g.deps.Workflows == nil {
+			g.reply(ctx, in.Chat, "workflow service unavailable")
+			return
+		}
+		if err := g.deps.Workflows.CancelRun(ctx, user, c.WorkflowRunID(rawID)); err != nil {
+			g.reply(ctx, in.Chat, fmt.Sprintf("cancel failed: %s", safeErrorText(err)))
+			return
+		}
+		g.reply(ctx, in.Chat, fmt.Sprintf("cancelled workflow run %s", rawID))
+		return
+	}
+	id := c.TaskID(rawID)
 	before, _ := g.deps.Tasks.Get(ctx, id)
 	if err := g.deps.Tasks.Cancel(ctx, id, user); err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("cancel failed: %s", safeErrorText(err)))
@@ -339,6 +398,15 @@ func formatTaskSummary(t c.Task) string {
 	}
 	if t.Assigned != "" {
 		parts = append(parts, "machine="+string(t.Assigned))
+	}
+	if t.Client != "" {
+		parts = append(parts, "client="+t.Client)
+	}
+	if t.Model != "" {
+		parts = append(parts, "model="+t.Model)
+	}
+	if t.Effort != "" {
+		parts = append(parts, "effort="+t.Effort)
 	}
 	if t.Result != nil {
 		if t.Result.Changeset != "" && t.Result.Changeset != t.HeadChangeset {

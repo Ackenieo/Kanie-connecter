@@ -88,6 +88,8 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 		Task:          at.task.ID,
 		Prompt:        at.task.Prompt,
 		Brief:         briefText,
+		Model:         at.task.Model,
+		Effort:        at.task.Effort,
 		WorkspaceRoot: wsHandle.Root,
 		MCPServers:    mcpServers,
 		Env: map[string]string{
@@ -146,6 +148,22 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 }
 
 func (d *Daemon) spawnTaskProvider(ctx context.Context, at *activeTask, spec provider.SpawnSpec) (provider.Session, error) {
+	if requested := strings.TrimSpace(at.task.Client); requested != "" {
+		backend := c.LogicalClientBackend(requested)
+		prov := d.providerByName(backend)
+		if d.cfg.ProviderImpl != nil && strings.EqualFold(d.prov.Name(), backend) {
+			prov = d.cfg.ProviderImpl
+		}
+		sess, err := prov.Spawn(ctx, spec)
+		if err != nil {
+			avail := strings.Join(d.cfg.AvailableCLIs, ",")
+			if avail == "" {
+				avail = d.prov.Name()
+			}
+			return nil, c.Errorf(c.CodeUnavailable, "requested client %q (backend %s) failed to start: %v (available CLIs: %s)", requested, backend, err, avail)
+		}
+		return sess, nil
+	}
 	sess, primaryErr := d.prov.Spawn(ctx, spec)
 	if primaryErr == nil {
 		return sess, nil

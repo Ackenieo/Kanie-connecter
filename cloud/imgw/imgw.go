@@ -40,6 +40,9 @@ type Deps struct {
 	Clock            c.Clock
 	Grants           c.GrantStore
 	BootKey          c.BootKeyService
+	Routing          c.RoutingStore
+	Workflows        c.WorkflowService
+	OnlineFn         func(c.MachineID) bool
 	OnTaskSubmitted  func(context.Context, c.Task)
 	OnTaskCancelled  func(context.Context, c.Task)
 	OnDocumentStaged func(ctx context.Context, user c.User, doc c.IMDocument, r io.Reader) (c.CreateTransferResponse, error)

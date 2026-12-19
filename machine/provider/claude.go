@@ -46,6 +46,12 @@ func (p *ClaudeProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, er
 	if mcpPath != "" {
 		args = append(args, "--mcp-config", mcpPath)
 	}
+	if m := strings.TrimSpace(spec.Model); m != "" {
+		args = append(args, "--model", m)
+	}
+	if e := strings.TrimSpace(spec.Effort); e != "" {
+		args = append(args, "--effort", e)
+	}
 	args = append(args, "--dangerously-skip-permissions")
 	return startCLISessionWithIO(ctx, p.binary, args, spec, parseClaudeLine, buildFullPrompt(spec), cleanup)
 }

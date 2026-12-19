@@ -1,6 +1,9 @@
 package contracts
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 // Role is a user's team-wide role.
 type Role string
@@ -27,10 +30,12 @@ type Machine struct {
 	// Shared machines accept tasks from any member.
 	Shared bool `json:"shared,omitempty"`
 	// Dispatchers may submit tasks to this machine in addition to the owner.
-	Dispatchers  []UserID `json:"dispatchers,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"` // e.g. "os:windows", "gpu", "provider:claude"
-	Tools        []string `json:"tools,omitempty"`        // local tool names it exposes
-	Revoked      bool     `json:"revoked,omitempty"`      // kill switch
+	Dispatchers   []UserID           `json:"dispatchers,omitempty"`
+	Capabilities  []string           `json:"capabilities,omitempty"` // e.g. "os:windows", "gpu", "provider:claude"
+	ClientCatalog []ClientCapability `json:"client_catalog,omitempty"`
+	Tools         []string           `json:"tools,omitempty"`   // local tool names it exposes
+	Revoked       bool               `json:"revoked,omitempty"` // kill switch
+	CreatedAt     time.Time          `json:"created_at,omitempty"`
 }
 
 // PeerRule allows machine From to machine_call tools on machine To.

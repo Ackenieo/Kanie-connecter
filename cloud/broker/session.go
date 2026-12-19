@@ -32,10 +32,11 @@ type session struct {
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 
-	metaMu       sync.RWMutex
-	caps         []string
-	tools        []string
-	runningCount int
+	metaMu        sync.RWMutex
+	caps          []string
+	clientCatalog []c.ClientCapability
+	tools         []string
+	runningCount  int
 }
 
 func newSession(m c.Machine, hello c.Hello, conn *websocket.Conn) *session {
@@ -44,21 +45,26 @@ func newSession(m c.Machine, hello c.Hello, conn *websocket.Conn) *session {
 	if hello.Capabilities != nil {
 		caps = slices.Clone(hello.Capabilities)
 	}
+	catalog := c.BoundClientCatalog(m.ClientCatalog)
+	if len(hello.ClientCatalog) > 0 {
+		catalog = c.BoundClientCatalog(hello.ClientCatalog)
+	}
 	tools := slices.Clone(m.Tools)
 	if hello.Tools != nil {
 		tools = slices.Clone(hello.Tools)
 	}
 	return &session{
-		machineID:    m.ID,
-		sessionID:    string(c.NewMessageID()),
-		conn:         conn,
-		ctx:          ctx,
-		cancel:       cancel,
-		out:          make(chan outboundMsg, outboundQueueCap),
-		killCh:       make(chan c.Envelope, 1),
-		caps:         caps,
-		tools:        tools,
-		runningCount: len(hello.Running),
+		machineID:     m.ID,
+		sessionID:     string(c.NewMessageID()),
+		conn:          conn,
+		ctx:           ctx,
+		cancel:        cancel,
+		out:           make(chan outboundMsg, outboundQueueCap),
+		killCh:        make(chan c.Envelope, 1),
+		caps:          caps,
+		clientCatalog: catalog,
+		tools:         tools,
+		runningCount:  len(hello.Running),
 	}
 }
 
@@ -284,6 +290,10 @@ func (s *Server) syncMachineMeta(ctx context.Context, m c.Machine, hello c.Hello
 		updated.Capabilities = slices.Clone(hello.Capabilities)
 		changed = true
 	}
+	if len(hello.ClientCatalog) > 0 {
+		updated.ClientCatalog = c.BoundClientCatalog(hello.ClientCatalog)
+		changed = true
+	}
 	if hello.Tools != nil {
 		updated.Tools = slices.Clone(hello.Tools)
 		changed = true
@@ -498,6 +508,18 @@ func (s *Server) handleTaskResult(sess *session, env c.Envelope) {
 			Machine: sess.machineID,
 			Allowed: true,
 			Detail:  string(msg.State),
+		})
+	}
+	if s.deps.Workflows != nil && msg.State.Terminal() {
+		taskID := msg.Task
+		s.spawnSessionWork(sess, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			task, err := s.deps.Tasks.Get(ctx, taskID)
+			if err == nil && task.WorkflowRunID != "" {
+				// Best-effort async workflow transition after terminal task result.
+				_ = s.deps.Workflows.OnTaskTerminal(ctx, task)
+			}
 		})
 	}
 }

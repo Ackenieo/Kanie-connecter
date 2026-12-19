@@ -70,6 +70,7 @@ func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, role c.Caller
 		}
 		return jsonToolResult(res)
 	case c.ToolMachineList, c.ToolDelegate, c.ToolTaskStatus, c.ToolMilestone, c.ToolPromote, c.ToolMemoryWrite,
+		c.ToolWorkflowSave, c.ToolWorkflowList, c.ToolWorkflowGet, c.ToolWorkflowDelete, c.ToolWorkflowRun, c.ToolWorkflowStatus,
 		c.ToolSnippetPut, c.ToolSnippetList, c.ToolSnippetGet, c.ToolSnippetDelete:
 		return d.execMeshTool(ctx, at, role, tool, rawArgs)
 	default:

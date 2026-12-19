@@ -17,7 +17,11 @@ type AgyProvider struct {
 // NewAgy returns a Provider backed by the Antigravity CLI (`agy`).
 func NewAgy(binary string) Provider {
 	if binary == "" {
-		binary = "agy"
+		if resolved := resolveCLIBinary("agy"); resolved != "" {
+			binary = resolved
+		} else {
+			binary = "agy"
+		}
 	}
 	return &AgyProvider{binary: binary}
 }
@@ -37,6 +41,12 @@ func (p *AgyProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, error
 		"-p", buildFullPrompt(spec),
 		"--output-format", "stream-json",
 		"--dangerously-skip-permissions",
+	}
+	if m := strings.TrimSpace(spec.Model); m != "" {
+		args = append(args, "--model", m)
+	}
+	if e := strings.TrimSpace(spec.Effort); e != "" {
+		args = append(args, "--effort", e)
 	}
 	if spec.MCPConfigPath != "" {
 		env := cloneEnv(spec.Env)
