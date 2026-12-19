@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -69,12 +68,12 @@ func main() {
 	clis := flag.String("clis", "", "comma-separated available CLIs to register (defaults to auto-detecting PATH + -provider)")
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
-	showTray := flag.Bool("tray", runtime.GOOS == "windows" || runtime.GOOS == "darwin", "show cloud connection in the notification area (Windows) or menu bar (macOS)")
+	showTray := flag.Bool("tray", tray.Available(), "show cloud connection in the notification area (Windows) or menu bar (macOS)")
 	gui := flag.Bool("gui", false, "serve local connection dashboard")
 	guiPort := flag.Int("gui-port", 18761, "loopback dashboard port (0 for automatic)")
 	guiDir := flag.String("gui-dir", "", "override dashboard HTML, CSS or JS from this directory")
 	monitor := flag.Bool("monitor-only", false, "connect without accepting tasks or exposing tools")
-	theme := flag.String("tray-theme", "", "optional JSON file with Windows tray labels and colors")
+	theme := flag.String("tray-theme", "", "optional JSON file with tray labels and colors")
 	flag.Parse()
 
 	cfg := agentConfig{
@@ -205,16 +204,33 @@ func main() {
 			}
 		})
 	}
-	if *showTray {
-		views.Go(func() {
-			if err := tray.Run(ctx, d.ConnectionStatus, *theme); err != nil {
-				log.Printf("tray unavailable: %v", err)
-			}
-		})
+	if *showTray && tray.RequiresMainThread() {
+		// Cocoa's status-item loop must stay on the main goroutine (macOS).
+		// Run the agent in the background and let it cancel ctx on exit; if
+		// the tray fails to start, keep the agent running until ctx ends.
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- d.Run(ctx)
+			stop()
+		}()
+		if trayErr := tray.Run(ctx, d.ConnectionStatus, *theme); trayErr != nil {
+			log.Printf("tray unavailable: %v", trayErr)
+		}
+		err = <-errCh
+		stop()
+		views.Wait()
+	} else {
+		if *showTray {
+			views.Go(func() {
+				if err := tray.Run(ctx, d.ConnectionStatus, *theme); err != nil {
+					log.Printf("tray unavailable: %v", err)
+				}
+			})
+		}
+		err = d.Run(ctx)
+		stop()
+		views.Wait()
 	}
-	err = d.Run(ctx)
-	stop()
-	views.Wait()
 	if err != nil {
 		log.Fatal(err)
 	}

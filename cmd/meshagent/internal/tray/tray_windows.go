@@ -85,6 +85,12 @@ func trayWindow() (uintptr, error) {
 	return hwnd, nil
 }
 
+// Available reports that this build includes the native tray implementation.
+func Available() bool { return true }
+
+// RequiresMainThread reports whether the tray event loop must run on the main goroutine.
+func RequiresMainThread() bool { return false }
+
 // Run owns only the tray resources. The caller cancels and joins it on shutdown.
 func Run(ctx context.Context, snapshot func() daemon.ConnectionStatus, path string) error {
 	if service, err := svc.IsWindowsService(); err == nil && service {
