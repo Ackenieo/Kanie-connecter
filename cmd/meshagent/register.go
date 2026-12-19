@@ -29,6 +29,7 @@ type savedIdentity struct {
 }
 
 type registerOpts struct {
+	MonitorOnly    bool
 	CloudURL       string
 	RegisterURL    string
 	WorkDir        string
@@ -156,7 +157,7 @@ func attemptSelfRegister(ctx context.Context, opts registerOpts, ks *daemon.KeyS
 	reqBody := c.SelfRegisterMachineRequest{
 		Name:               resolveMachineName(opts.Name),
 		Owner:              opts.Owner,
-		Shared:             true,
+		Shared:             !opts.MonitorOnly,
 		Capabilities:       mergeCapabilities(opts.ExtraCaps),
 		ChallengeID:        ch.ChallengeID,
 		ChallengePlaintext: plain,

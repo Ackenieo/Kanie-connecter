@@ -1,0 +1,72 @@
+:root {
+  --signal: var(--bs-primary);
+}
+[data-state=online] { --signal: var(--bs-success); }
+[data-state=stale] { --signal: var(--bs-warning); }
+[data-state=reconnecting], [data-state=unavailable] { --signal: var(--bs-danger); }
+
+body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+main.container { max-width: 1024px; }
+svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.brand { width: 28px; height: 28px; color: var(--bs-info); }
+.tile svg { width: 54%; height: 54%; stroke-width: 2.4; }
+#protocol, time, #updated { font-variant-numeric: tabular-nums; }
+
+.map {
+  display: grid; grid-template-columns: 27% 46% 27%;
+  padding: 48px 6% 32px; text-align: center;
+  background:
+    radial-gradient(ellipse at 50% 40%, rgba(var(--bs-success-rgb), .10), transparent 68%),
+    radial-gradient(var(--bs-border-color) 1px, transparent 1px) center / 18px 18px;
+}
+.node { min-width: 0; }
+.tile {
+  margin: 0 auto 20px; width: 84px; height: 84px; display: grid; place-items: center;
+  border-radius: 24px; color: var(--bs-primary-text-emphasis);
+  background: linear-gradient(150deg, rgba(var(--bs-primary-rgb), .28), rgba(var(--bs-primary-rgb), .06));
+  border: 1px solid rgba(var(--bs-primary-rgb), .5);
+  box-shadow: 0 0 0 9px rgba(var(--bs-primary-rgb), .05), 0 0 50px rgba(var(--bs-primary-rgb), .12);
+}
+.node:last-child .tile {
+  color: var(--bs-success-text-emphasis);
+  background: linear-gradient(150deg, rgba(var(--bs-success-rgb), .24), rgba(var(--bs-success-rgb), .05));
+  border-color: rgba(var(--bs-success-rgb), .5);
+  box-shadow: 0 0 0 9px rgba(var(--bs-success-rgb), .05), 0 0 50px rgba(var(--bs-success-rgb), .12);
+}
+.node b { display: block; font-size: 1.05rem; overflow-wrap: anywhere; }
+.node small { display: block; margin-top: 4px; font-family: Consolas, "Microsoft YaHei", monospace; overflow-wrap: anywhere; }
+
+.link { color: var(--signal); padding-top: 2px; }
+.link .badge { font-size: .95rem; }
+.wire { position: relative; border-top: 2px dashed currentColor; margin: 14px 0 12px; }
+.wire::before, .wire::after, .wire i, #events li::before {
+  content: ""; width: 8px; height: 8px; background: var(--signal);
+  border-radius: 50%; box-shadow: 0 0 12px currentColor;
+}
+.wire::before, .wire::after, .wire i { position: absolute; top: -5px; left: 0; }
+.wire::after { left: auto; right: 0; }
+.wire i { display: none; }
+body[data-state=online] .wire i { display: block; animation: beat 3s linear infinite; }
+@keyframes beat { to { left: calc(100% - 8px); } }
+@media (prefers-reduced-motion: reduce) { .wire i { animation: none !important; } }
+
+.metrics { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--bs-border-color); padding: 22px 0; }
+.metrics > div { padding-left: 16%; border-left: 1px solid var(--bs-border-color); }
+.metrics > div:first-child { border: 0; }
+.metrics b { display: block; font-size: 1.25rem; font-weight: 500; margin-top: 6px; }
+
+#events:empty::after { content: "暂无记录"; display: block; padding: 16px; color: var(--bs-secondary-color); }
+#events .list-group-item { gap: 10px; font-size: .9rem; }
+#events li::before { box-shadow: none; flex: 0 0 auto; }
+#events time { margin-left: auto; font-family: Consolas, monospace; }
+footer { font-size: .82rem; }
+
+@media (max-width: 650px) {
+  .map { padding: 32px 4px 22px; grid-template-columns: 32% 36% 32%; }
+  .tile { width: 58px; height: 58px; border-radius: 18px; }
+  .link .badge, .node b { font-size: .8rem; }
+  .wire { margin: 8px 0; }
+  .node small, #protocol { font-size: .72rem; }
+  .metrics { grid-template-columns: 1fr 1fr; row-gap: 18px; }
+  .metrics > div { padding-left: 12%; }
+}

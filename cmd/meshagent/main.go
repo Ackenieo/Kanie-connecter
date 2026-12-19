@@ -13,8 +13,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
+	"github.com/machine-mesh/mesh/cmd/meshagent/internal/dashboard"
+	"github.com/machine-mesh/mesh/cmd/meshagent/internal/tray"
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/machine/daemon"
 	"github.com/machine-mesh/mesh/machine/provider"
@@ -65,6 +68,12 @@ func main() {
 	clis := flag.String("clis", "", "comma-separated available CLIs to register (defaults to auto-detecting PATH + -provider)")
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
+	showTray := flag.Bool("tray", tray.Available(), "show cloud connection in the notification area (Windows) or menu bar (macOS)")
+	gui := flag.Bool("gui", false, "serve local connection dashboard")
+	guiPort := flag.Int("gui-port", 18761, "loopback dashboard port (0 for automatic)")
+	guiDir := flag.String("gui-dir", "", "override dashboard HTML, CSS or JS from this directory")
+	monitor := flag.Bool("monitor-only", false, "connect without accepting tasks or exposing tools")
+	theme := flag.String("tray-theme", "", "optional JSON file with tray labels and colors")
 	flag.Parse()
 
 	cfg := agentConfig{
@@ -109,6 +118,10 @@ func main() {
 		log.SetOutput(lf)
 	}
 
+	if *monitor {
+		cfg.InMemory = true
+	}
+
 	derivedVCS := cfg.VCSURL
 	if derivedVCS == "" && !cfg.InMemory {
 		derivedVCS = deriveVCSURL(cfg.CloudURL)
@@ -125,6 +138,9 @@ func main() {
 	availIDEs := provider.DetectAvailableIDEs()
 	clientCatalog := provider.BuildClientCatalog(ctx, availCLIs, availIDEs, cfg.ClientModels)
 	regCaps := appendRuntimeCaps(cfg.Caps, cfg.Provider, availCLIs, availIDEs)
+	if *monitor {
+		regCaps = []string{"monitor"}
+	}
 	id, err := resolveMachineIdentity(ctx, registerOpts{
 		CloudURL:       cfg.CloudURL,
 		RegisterURL:    cfg.RegisterURL,
@@ -134,6 +150,7 @@ func main() {
 		Token:          *token,
 		KeyFile:        cfg.KeyFile,
 		ExtraCaps:      regCaps,
+		MonitorOnly:    *monitor,
 		WaitForNetwork: true,
 	})
 	if err != nil {
@@ -161,6 +178,7 @@ func main() {
 		derivedXfer = deriveHTTPURL(cfg.CloudURL, "")
 	}
 	d := daemon.New(daemon.Config{
+		MonitorOnly:   *monitor,
 		CloudURL:      cfg.CloudURL,
 		XferURL:       derivedXfer,
 		Token:         id.Token,
@@ -178,7 +196,42 @@ func main() {
 
 	log.Printf("meshagent starting (machine_id=%s, name=%s, cloud=%s, vcs=%s, inmemory=%v, provider=%s, clis=%v, ides=%v, tools=%d)",
 		id.MachineID, id.Name, cfg.CloudURL, derivedVCS, cfg.InMemory, cfg.Provider, availCLIs, availIDEs, len(d.ToolSpecs()))
-	if err := d.Run(ctx); err != nil {
+	var views sync.WaitGroup
+	if *gui {
+		views.Go(func() {
+			if err := dashboard.Run(ctx, *guiPort, *guiDir, id.Name, cfg.CloudURL, *monitor, d.ConnectionStatus); err != nil {
+				log.Printf("GUI unavailable: %v", err)
+			}
+		})
+	}
+	if *showTray && tray.RequiresMainThread() {
+		// Cocoa's status-item loop must stay on the main goroutine (macOS).
+		// Run the agent in the background and let it cancel ctx on exit; if
+		// the tray fails to start, keep the agent running until ctx ends.
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- d.Run(ctx)
+			stop()
+		}()
+		if trayErr := tray.Run(ctx, d.ConnectionStatus, *theme); trayErr != nil {
+			log.Printf("tray unavailable: %v", trayErr)
+		}
+		err = <-errCh
+		stop()
+		views.Wait()
+	} else {
+		if *showTray {
+			views.Go(func() {
+				if err := tray.Run(ctx, d.ConnectionStatus, *theme); err != nil {
+					log.Printf("tray unavailable: %v", err)
+				}
+			})
+		}
+		err = d.Run(ctx)
+		stop()
+		views.Wait()
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
 }

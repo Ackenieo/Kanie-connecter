@@ -82,11 +82,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.cfg.CloudURL == "" {
 		return c.Errorf(c.CodeInvalidArgument, "cloud url is required")
 	}
-	mcpStop, err := d.startMCPServer()
-	if err != nil {
-		return err
+	if !d.cfg.MonitorOnly {
+		mcpStop, err := d.startMCPServer()
+		if err != nil {
+			return err
+		}
+		defer mcpStop()
 	}
-	defer mcpStop()
 
 	backoff := d.cfg.ReconnectBase
 	for {
@@ -103,6 +105,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 		ws, needBootAuth, dialErr := d.dialCloud(ctx)
 		if dialErr != nil {
+			d.clearConn(nil)
 			if ctx.Err() != nil {
 				d.cancelAllSessions("daemon shutdown")
 				d.wg.Wait()
@@ -170,7 +173,6 @@ func (d *Daemon) dialCloud(ctx context.Context) (*websocket.Conn, bool, error) {
 func (d *Daemon) serveConn(runCtx context.Context, ws *websocket.Conn, needBootAuth bool) error {
 	ws.SetReadLimit(1 << 20)
 	sess := newWSSession(ws)
-	defer d.clearConn(sess)
 
 	connCtx, connCancel := context.WithCancel(runCtx)
 	var connWG sync.WaitGroup
@@ -178,6 +180,7 @@ func (d *Daemon) serveConn(runCtx context.Context, ws *websocket.Conn, needBootA
 	defer connWG.Wait()
 	defer sess.close()
 	defer connCancel()
+	defer d.clearConn(sess)
 
 	if needBootAuth {
 		if err := d.completeBootKeyHandshake(connCtx, ws); err != nil {
@@ -218,6 +221,9 @@ func (d *Daemon) handleEnvelope(
 	hbOnce *sync.Once,
 	env c.Envelope,
 ) error {
+	if d.cfg.MonitorOnly && env.Type != c.MsgWelcome && env.Type != c.MsgHeartbeatAck && env.Type != c.MsgKill {
+		return nil
+	}
 	switch env.Type {
 	case c.MsgWelcome:
 		d.setConn(sess)
@@ -226,17 +232,21 @@ func (d *Daemon) handleEnvelope(
 			d.abandonTasks(w.Abandon)
 			hbOnce.Do(func() {
 				interval := d.heartbeatInterval(w.HeartbeatSeconds)
+				d.recordReply(sess, interval)
 				connWG.Add(1)
 				go func() {
 					defer connWG.Done()
 					d.heartbeatLoop(connCtx, sess, interval)
 				}()
 			})
-			d.claimOffers(connCtx, sess, w.PendingOffers)
+			if !d.cfg.MonitorOnly {
+				d.claimOffers(connCtx, sess, w.PendingOffers)
+			}
 		}
 	case c.MsgHeartbeatAck:
 		var ack c.HeartbeatAck
 		if err := env.Decode(&ack); err == nil {
+			d.recordReply(sess, 0)
 			d.abandonTasks(ack.Abandon)
 		}
 	case c.MsgTaskOffer:
@@ -388,7 +398,7 @@ func (d *Daemon) sendHello(ctx context.Context, sess *wsSession) error {
 	}
 	d.mu.Unlock()
 
-	env, err := c.NewEnvelope(c.MsgHello, c.Hello{
+	hello := c.Hello{
 		Machine:        mid,
 		AgentVersion:   d.cfg.AgentVersion,
 		OS:             runtime.GOOS,
@@ -399,7 +409,12 @@ func (d *Daemon) sendHello(ctx context.Context, sess *wsSession) error {
 		MaxTasks:       d.cfg.MaxTasks,
 		CachedProjects: projs,
 		Running:        d.runningTasks(),
-	})
+	}
+	if d.cfg.MonitorOnly {
+		hello.Capabilities = []string{"monitor"}
+		hello.Tools, hello.Providers, hello.MaxTasks = nil, nil, 0
+	}
+	env, err := c.NewEnvelope(c.MsgHello, hello)
 	if err != nil {
 		return err
 	}
@@ -488,6 +503,8 @@ func (d *Daemon) clearConn(s *wsSession) {
 	d.mu.Lock()
 	if d.conn == s {
 		d.conn = nil
+		d.status.State = Reconnecting
+		d.status.HeartbeatInterval = 0
 	}
 	var relays []*daemonConsole
 	for id, dc := range d.consoles {

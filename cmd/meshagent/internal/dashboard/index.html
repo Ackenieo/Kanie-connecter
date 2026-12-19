@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Machine Mesh · 连接监测</title>
+<link rel="stylesheet" href="/vendor/bootstrap.min.css">
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body data-state="pending">
+<header>
+  <nav class="navbar bg-body-tertiary border-bottom">
+    <div class="container d-flex justify-content-between align-items-center">
+      <div class="d-flex align-items-center gap-2">
+        <svg class="brand" viewBox="0 0 32 32" aria-hidden="true"><path d="m16 2 13 7v14l-13 7-13-7V9zm0 0v14m13 7-13-7-13 7M3 9l13 7 13-7M16 16v14"/></svg>
+        <strong class="fs-5 mb-0">Machine Mesh</strong>
+        <span class="text-body-secondary">|</span>
+        <span class="text-body-secondary">机器端</span>
+      </div>
+      <button id="refresh" class="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1" type="button">
+        <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6m2-12v6h-6"/></svg>刷新
+      </button>
+    </div>
+  </nav>
+</header>
+<main class="container py-4">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="h3 mb-0">连接监测</h1>
+    <small id="updated" class="text-body-secondary">正在读取状态</small>
+  </div>
+
+  <section class="card shadow-sm mb-4 overflow-hidden">
+    <div class="card-body p-0">
+      <div class="map">
+        <div class="node">
+          <div class="tile"><svg viewBox="0 0 48 48"><rect x="6" y="7" width="36" height="26" rx="3"/><path d="M24 34v6m-9 1h18M7 26h34"/></svg></div>
+          <b id="name">本机</b>
+          <small class="text-body-secondary d-block">本地机器</small>
+        </div>
+        <div class="link">
+          <span id="status" role="status" class="badge rounded-pill px-3 py-2 text-bg-secondary">读取中</span>
+          <div class="wire"><i></i></div>
+          <span id="protocol" class="text-body-secondary">WebSocket</span>
+        </div>
+        <div class="node">
+          <div class="tile"><svg viewBox="0 0 48 48"><path d="M14 37a10 10 0 1 1 1-20 13 13 0 0 1 25 5 8 8 0 0 1-4 15Z"/><path d="m19 26 5-5 5 5m-5-5v11"/></svg></div>
+          <b>meshd</b>
+          <small id="host" class="text-body-secondary d-block">云端服务</small>
+        </div>
+      </div>
+      <div class="metrics">
+        <div><small class="text-body-secondary d-block">最近响应</small><b id="last">—</b></div>
+        <div><small class="text-body-secondary d-block">距离上次响应</small><b id="age">—</b></div>
+        <div><small class="text-body-secondary d-block">心跳间隔</small><b id="interval">—</b></div>
+        <div><small class="text-body-secondary d-block">运行模式</small><b id="mode">—</b></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card shadow-sm">
+    <div class="card-header d-flex justify-content-between align-items-center">
+      <h2 class="h6 mb-0 d-flex align-items-center gap-2">
+        <svg viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>连接记录
+      </h2>
+      <button id="clear" class="btn btn-sm btn-link text-body-secondary text-decoration-none p-0" type="button">清空记录</button>
+    </div>
+    <ol id="events" class="list-group list-group-flush mb-0"></ol>
+  </section>
+  <footer class="text-body-secondary small mt-3">记录仅保留在当前页面，最多显示最近 30 条。</footer>
+</main>
+</body>
+</html>
