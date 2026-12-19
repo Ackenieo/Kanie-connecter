@@ -37,6 +37,9 @@ func (p *GeminiProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, er
 		"--yolo",
 		"-p", buildFullPrompt(spec),
 	}
+	if m := strings.TrimSpace(spec.Model); m != "" {
+		args = append(args, "--model", m)
+	}
 	if spec.MCPConfigPath != "" {
 		env := cloneEnv(spec.Env)
 		env["MESH_MCP_CONFIG"] = spec.MCPConfigPath

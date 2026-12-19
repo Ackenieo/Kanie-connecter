@@ -393,6 +393,7 @@ func (d *Daemon) sendHello(ctx context.Context, sess *wsSession) error {
 		AgentVersion:   d.cfg.AgentVersion,
 		OS:             runtime.GOOS,
 		Capabilities:   d.capabilities(),
+		ClientCatalog:  c.BoundClientCatalog(d.cfg.ClientCatalog),
 		Tools:          slices.Clone(c.LocalTools),
 		Providers:      []string{d.prov.Name()},
 		MaxTasks:       d.cfg.MaxTasks,

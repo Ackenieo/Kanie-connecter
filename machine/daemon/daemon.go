@@ -31,6 +31,7 @@ type Config struct {
 	Provider          string // default "claude"
 	AvailableCLIs     []string
 	AvailableIDEs     []string
+	ClientCatalog     []c.ClientCapability
 	MaxTasks          int
 	ExtraCaps         []string
 	AgentVersion      string

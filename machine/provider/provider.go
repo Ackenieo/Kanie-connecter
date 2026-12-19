@@ -27,6 +27,8 @@ type SpawnSpec struct {
 	Task          c.TaskID
 	Prompt        string
 	Brief         string
+	Model         string
+	Effort        string
 	WorkspaceRoot string
 	MCPConfigPath string
 	MCPServers    []MCPServerConfig

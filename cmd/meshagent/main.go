@@ -123,6 +123,7 @@ func main() {
 	}
 	cfg.Provider = effProv
 	availIDEs := provider.DetectAvailableIDEs()
+	clientCatalog := provider.BuildClientCatalog(ctx, availCLIs, availIDEs, cfg.ClientModels)
 	regCaps := appendRuntimeCaps(cfg.Caps, cfg.Provider, availCLIs, availIDEs)
 	id, err := resolveMachineIdentity(ctx, registerOpts{
 		CloudURL:       cfg.CloudURL,
@@ -170,6 +171,7 @@ func main() {
 		Provider:      cfg.Provider,
 		AvailableCLIs: availCLIs,
 		AvailableIDEs: availIDEs,
+		ClientCatalog: clientCatalog,
 		MaxTasks:      cfg.MaxTasks,
 		ExtraCaps:     cfg.Caps,
 	}, ws)

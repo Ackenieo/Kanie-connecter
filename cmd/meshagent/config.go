@@ -17,22 +17,23 @@ const (
 )
 
 type agentConfig struct {
-	CloudURL    string            `json:"cloud_url"`
-	VCSURL      string            `json:"vcs_url,omitempty"`
-	XferURL     string            `json:"xfer_url,omitempty"`
-	RegisterURL string            `json:"register_url,omitempty"`
-	InMemory    bool              `json:"inmemory,omitempty"`
-	WorkDir     string            `json:"workdir"`
-	FSRoots     []string          `json:"fs_roots,omitempty"`
-	Name        string            `json:"name,omitempty"`
-	Owner       c.UserID          `json:"owner,omitempty"`
-	KeyFile     string            `json:"key_file,omitempty"`
-	Provider    string            `json:"provider,omitempty"`
-	CLIs        string            `json:"clis,omitempty"`
-	MaxTasks    int               `json:"max_tasks,omitempty"`
-	Caps        []string          `json:"caps,omitempty"`
-	LogFile     string            `json:"log_file,omitempty"`
-	Env         map[string]string `json:"env,omitempty"`
+	CloudURL     string              `json:"cloud_url"`
+	VCSURL       string              `json:"vcs_url,omitempty"`
+	XferURL      string              `json:"xfer_url,omitempty"`
+	RegisterURL  string              `json:"register_url,omitempty"`
+	InMemory     bool                `json:"inmemory,omitempty"`
+	WorkDir      string              `json:"workdir"`
+	FSRoots      []string            `json:"fs_roots,omitempty"`
+	Name         string              `json:"name,omitempty"`
+	Owner        c.UserID            `json:"owner,omitempty"`
+	KeyFile      string              `json:"key_file,omitempty"`
+	Provider     string              `json:"provider,omitempty"`
+	CLIs         string              `json:"clis,omitempty"`
+	ClientModels map[string][]string `json:"client_models,omitempty"`
+	MaxTasks     int                 `json:"max_tasks,omitempty"`
+	Caps         []string            `json:"caps,omitempty"`
+	LogFile      string              `json:"log_file,omitempty"`
+	Env          map[string]string   `json:"env,omitempty"`
 }
 
 var capturedEnvKeys = []string{

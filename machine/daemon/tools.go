@@ -59,7 +59,8 @@ func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, tool string, 
 			return nil, err
 		}
 		return jsonToolResult(res)
-	case c.ToolMachineList, c.ToolDelegate, c.ToolTaskStatus, c.ToolMilestone, c.ToolPromote, c.ToolMemoryWrite:
+	case c.ToolMachineList, c.ToolDelegate, c.ToolTaskStatus, c.ToolMilestone, c.ToolPromote, c.ToolMemoryWrite,
+		c.ToolWorkflowSave, c.ToolWorkflowList, c.ToolWorkflowGet, c.ToolWorkflowDelete, c.ToolWorkflowRun, c.ToolWorkflowStatus:
 		return d.execMeshTool(ctx, at, tool, rawArgs)
 	default:
 		return nil, c.Errorf(c.CodeNotFound, "unknown tool %q", tool)

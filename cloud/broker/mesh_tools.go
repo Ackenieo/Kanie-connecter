@@ -91,6 +91,8 @@ func (s *Server) handleMeshRequest(sess *session, env c.Envelope) {
 		res, err = s.execPromote(sess.ctx, caller, *cc.task, req.Epoch, req.Arguments)
 	case c.ToolMemoryWrite:
 		res, err = s.execMemoryWrite(sess.ctx, sess.machineID, *cc.task, req.Arguments)
+	case c.ToolWorkflowSave, c.ToolWorkflowList, c.ToolWorkflowGet, c.ToolWorkflowDelete, c.ToolWorkflowRun, c.ToolWorkflowStatus:
+		res, err = s.execWorkflowTool(sess.ctx, user, cc.task, req.Tool, req.Arguments)
 	default:
 		err = c.Errorf(c.CodeInvalidArgument, "unsupported mesh tool %q", req.Tool)
 	}
@@ -142,13 +144,14 @@ func (s *Server) execMachineList(ctx context.Context, caller c.Machine, user c.U
 			continue
 		}
 		out = append(out, c.MachineInfo{
-			ID:           m.ID,
-			Name:         m.Name,
-			Owner:        m.Owner,
-			Online:       online,
-			Capabilities: slices.Clone(m.Capabilities),
-			Tools:        allowedToolsForPeer(caller, m, rules),
-			RunningTasks: running,
+			ID:            m.ID,
+			Name:          m.Name,
+			Owner:         m.Owner,
+			Online:        online,
+			Capabilities:  slices.Clone(m.Capabilities),
+			ClientCatalog: c.CloneClientCatalog(m.ClientCatalog),
+			Tools:         allowedToolsForPeer(caller, m, rules),
+			RunningTasks:  running,
 		})
 	}
 	return jsonToolResult(out)

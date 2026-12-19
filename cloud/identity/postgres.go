@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -93,10 +94,12 @@ func scanMachine(row pgx.Row) (c.Machine, error) {
 		dispatchers []string
 		caps        []string
 		tools       []string
+		catalogRaw  []byte
+		createdAt   time.Time
 	)
 	err := row.Scan(
 		&m.ID, &m.Name, &m.Owner, &m.Shared,
-		&dispatchers, &caps, &tools, &m.Revoked,
+		&dispatchers, &caps, &tools, &catalogRaw, &m.Revoked, &createdAt,
 	)
 	if err != nil {
 		return c.Machine{}, err
@@ -108,6 +111,8 @@ func scanMachine(row pgx.Row) (c.Machine, error) {
 	if len(tools) > 0 {
 		m.Tools = tools
 	}
+	m.ClientCatalog = unmarshalClientCatalog(catalogRaw)
+	m.CreatedAt = createdAt.UTC()
 	return m, nil
 }
 
@@ -128,7 +133,7 @@ func (s *postgresStore) User(ctx context.Context, id c.UserID) (c.User, error) {
 
 func (s *postgresStore) Machine(ctx context.Context, id c.MachineID) (c.Machine, error) {
 	m, err := scanMachine(s.pool.QueryRow(ctx,
-		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, revoked
+		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, client_catalog, revoked, created_at
 		 FROM machines WHERE id = $1`,
 		string(id),
 	))
@@ -143,7 +148,7 @@ func (s *postgresStore) Machine(ctx context.Context, id c.MachineID) (c.Machine,
 
 func (s *postgresStore) Machines(ctx context.Context) ([]c.Machine, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, revoked
+		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, client_catalog, revoked, created_at
 		 FROM machines ORDER BY created_at ASC, id ASC`,
 	)
 	if err != nil {
@@ -215,7 +220,7 @@ func (s *postgresStore) AuthenticateMachine(ctx context.Context, token string) (
 		return c.Machine{}, c.Errorf(c.CodeUnauthenticated, "invalid machine token")
 	}
 	m, err := scanMachine(s.pool.QueryRow(ctx,
-		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, revoked
+		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, client_catalog, revoked, created_at
 		 FROM machines
 		 WHERE token_hash = $1 AND revoked = FALSE`,
 		sha256Sum(token),
@@ -333,17 +338,19 @@ func (s *postgresStore) RegisterMachine(ctx context.Context, name string, owner 
 		return c.Machine{}, "", err
 	}
 	token := "mt_" + rawSuffix
+	now := s.clock.Now().UTC()
 	m := c.Machine{
-		ID:    c.NewMachineID(),
-		Name:  name,
-		Owner: owner,
-		Tools: slices.Clone(c.LocalTools),
+		ID:        c.NewMachineID(),
+		Name:      name,
+		Owner:     owner,
+		Tools:     slices.Clone(c.LocalTools),
+		CreatedAt: now,
 	}
 	tag, err := s.pool.Exec(ctx,
-		`INSERT INTO machines (id, name, owner_id, token_hash, shared, dispatchers, capabilities, tools, revoked, created_at)
-		 SELECT $1, $2, id, $3, FALSE, '{}', '{}', $4, FALSE, $5
+		`INSERT INTO machines (id, name, owner_id, token_hash, shared, dispatchers, capabilities, tools, client_catalog, revoked, created_at)
+		 SELECT $1, $2, id, $3, FALSE, '{}', '{}', $4, '[]'::jsonb, FALSE, $5
 		 FROM users WHERE id = $6`,
-		string(m.ID), m.Name, sha256Sum(token), nonNilStrings(m.Tools), s.clock.Now(), string(owner),
+		string(m.ID), m.Name, sha256Sum(token), nonNilStrings(m.Tools), now, string(owner),
 	)
 	if err != nil {
 		return c.Machine{}, "", c.Errorf(c.CodeInternal, "register machine failed")
@@ -358,13 +365,17 @@ func (s *postgresStore) UpdateMachine(ctx context.Context, m c.Machine) error {
 	if m.ID == "" {
 		return c.Errorf(c.CodeInvalidArgument, "machine id required")
 	}
+	catJSON, err := marshalClientCatalog(m.ClientCatalog)
+	if err != nil {
+		return err
+	}
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE machines
 		 SET name = $2, owner_id = $3, shared = $4, dispatchers = $5,
-		     capabilities = $6, tools = $7, revoked = $8
+		     capabilities = $6, tools = $7, client_catalog = $8, revoked = $9
 		 WHERE id = $1`,
 		string(m.ID), m.Name, string(m.Owner), m.Shared,
-		toStrings(m.Dispatchers), nonNilStrings(m.Capabilities), nonNilStrings(m.Tools), m.Revoked,
+		toStrings(m.Dispatchers), nonNilStrings(m.Capabilities), nonNilStrings(m.Tools), catJSON, m.Revoked,
 	)
 	if err != nil {
 		if isForeignKeyViolation(err) {

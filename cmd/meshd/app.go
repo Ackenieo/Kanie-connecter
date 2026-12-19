@@ -19,6 +19,7 @@ import (
 	"github.com/machine-mesh/mesh/cloud/memory"
 	"github.com/machine-mesh/mesh/cloud/scheduler"
 	"github.com/machine-mesh/mesh/cloud/vcs"
+	"github.com/machine-mesh/mesh/cloud/workflow"
 	"github.com/machine-mesh/mesh/cloud/xfer"
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/contracts/fakes"
@@ -144,14 +145,49 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 	if imEnabled {
 		imAdapter = imgw.NewTelegram(cfg.TelegramBotToken, "", nil)
 	}
-	gw := imgw.NewGateway(imgw.Config{TelegramBotToken: cfg.TelegramBotToken}, imgw.Deps{
-		IM:      imAdapter,
-		Dir:     dir,
-		Tasks:   tasks,
-		Audit:   audit,
-		Clock:   clock,
-		Grants:  grants,
-		BootKey: bootKey,
+	var gw *imgw.Gateway
+	wfDeps := workflow.Deps{
+		Dir:   dir,
+		Tasks: tasks,
+		Clock: clock,
+		OnTaskSubmitted: func(ctx context.Context, task c.Task) {
+			if brokerSrv != nil {
+				brokerSrv.NotifyOffer(ctx, task)
+			}
+		},
+		OnTaskCancelled: func(ctx context.Context, task c.Task) {
+			if brokerSrv != nil && task.Assigned != "" {
+				_ = brokerSrv.CancelTask(ctx, task.Assigned, task.ID, "workflow cancelled via IM")
+			}
+		},
+		OnProgress: func(ctx context.Context, runID c.WorkflowRunID, text string) {
+			if imEnabled && gw != nil {
+				// Best-effort debounced IM workflow progress update.
+				_ = gw.NotifyWorkflowProgress(ctx, runID, text)
+			}
+		},
+	}
+	var wfSrv c.WorkflowService
+	if pool != nil {
+		wfSrv, err = workflow.NewPostgres(pool, wfDeps)
+		if err != nil {
+			pool.Close()
+			return nil, err
+		}
+	} else {
+		wfSrv = workflow.NewInMemory(wfDeps)
+	}
+	gw = imgw.NewGateway(imgw.Config{TelegramBotToken: cfg.TelegramBotToken}, imgw.Deps{
+		IM:        imAdapter,
+		Dir:       dir,
+		Tasks:     tasks,
+		Audit:     audit,
+		Clock:     clock,
+		Grants:    grants,
+		BootKey:   bootKey,
+		Routing:   dir,
+		Workflows: wfSrv,
+		OnlineFn:  func(id c.MachineID) bool { return brokerSrv != nil && brokerSrv.Broker().Online(id) },
 		OnTaskSubmitted: func(ctx context.Context, task c.Task) {
 			if brokerSrv != nil {
 				brokerSrv.NotifyOffer(ctx, task)
@@ -197,6 +233,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		VCS:            vcsSrv,
 		BootKey:        bootKey,
 		Xfer:           xferSrv,
+		Workflows:      wfSrv,
 		OnTaskProgress: onProgress,
 	})
 	brokerSrv = broker.NewServer(broker.Deps{
@@ -210,6 +247,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		VCS:            vcsSrv,
 		BootKey:        bootKey,
 		Xfer:           xferSrv,
+		Workflows:      wfSrv,
 		OnTaskProgress: onProgress,
 	}, router)
 

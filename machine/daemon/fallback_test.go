@@ -93,3 +93,69 @@ func TestDaemonSpawnFallbackOnPrimaryFailure(t *testing.T) {
 		t.Fatalf("expected error when both primary and fallback fail")
 	}
 }
+
+func TestDaemonExplicitClientNoSilentFallbackAndForwardsSpec(t *testing.T) {
+	var seenSpec provider.SpawnSpec
+	var seenBackend string
+	d := New(Config{
+		ProviderImpl:  failingSpawnProvider{name: "opencode", err: errors.New("primary failed")},
+		AvailableCLIs: []string{"opencode"},
+		ProviderResolver: func(name, _ string) provider.Provider {
+			if name == "opencode" {
+				return provider.NewScript()
+			}
+			return failingSpawnProvider{name: name, err: errors.New("missing " + name)}
+		},
+	}, fakes.NewWorkspace(fakes.NewClock()))
+
+	// Requesting an unavailable explicit client must NOT fall back to opencode.
+	atNoFallback := &activeTask{
+		task: c.Task{ID: c.NewTaskID(), Client: "agyide", Model: "claude-5.5", Effort: "high"},
+	}
+	if _, err := d.spawnTaskProvider(context.Background(), atNoFallback, provider.SpawnSpec{Model: "claude-5.5", Effort: "high"}); err == nil {
+		t.Fatalf("expected explicit client agyide failure not to fallback silently")
+	}
+
+	// Verify explicit client selects mapped backend and preserves Model/Effort on SpawnSpec.
+	d2 := New(Config{
+		ProviderImpl:  failingSpawnProvider{name: "claude", err: errors.New("unused")},
+		AvailableCLIs: []string{"codex"},
+		ProviderResolver: func(name, _ string) provider.Provider {
+			seenBackend = name
+			return spyProvider{name: name, onSpawn: func(spec provider.SpawnSpec) { seenSpec = spec }}
+		},
+	}, fakes.NewWorkspace(fakes.NewClock()))
+	payload, _ := json.Marshal(map[string]any{"summary": "ok"})
+	atCodex := &activeTask{
+		task: c.Task{ID: c.NewTaskID(), Client: "gptide", Model: "gpt-5.4", Effort: "xhigh"},
+	}
+	sess, err := d2.spawnTaskProvider(context.Background(), atCodex, provider.SpawnSpec{
+		Task:          atCodex.task.ID,
+		Prompt:        string(payload),
+		Model:         atCodex.task.Model,
+		Effort:        atCodex.task.Effort,
+		WorkspaceRoot: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("spawnTaskProvider gptide: %v", err)
+	}
+	for range sess.Events() {
+	}
+	if seenBackend != "codex" || seenSpec.Model != "gpt-5.4" || seenSpec.Effort != "xhigh" {
+		t.Fatalf("unexpected backend=%q spec=%+v", seenBackend, seenSpec)
+	}
+}
+
+type spyProvider struct {
+	name    string
+	onSpawn func(provider.SpawnSpec)
+}
+
+func (s spyProvider) Name() string { return s.name }
+
+func (s spyProvider) Spawn(ctx context.Context, spec provider.SpawnSpec) (provider.Session, error) {
+	if s.onSpawn != nil {
+		s.onSpawn(spec)
+	}
+	return provider.NewScript().Spawn(ctx, spec)
+}

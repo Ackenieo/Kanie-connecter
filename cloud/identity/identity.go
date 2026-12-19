@@ -26,6 +26,7 @@ type Service interface {
 	c.Directory
 	c.DirectoryAdmin
 	c.UserTokenStore
+	c.RoutingStore
 }
 
 // NewInMemory returns the reference in-memory directory for local dev and P0

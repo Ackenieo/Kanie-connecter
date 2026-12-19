@@ -25,6 +25,7 @@ import (
 	"github.com/machine-mesh/mesh/cloud/memory"
 	"github.com/machine-mesh/mesh/cloud/scheduler"
 	"github.com/machine-mesh/mesh/cloud/vcs"
+	"github.com/machine-mesh/mesh/cloud/workflow"
 	"github.com/machine-mesh/mesh/cloud/xfer"
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/contracts/fakes"
@@ -44,6 +45,7 @@ type realStack struct {
 	gw         *imgw.Gateway
 	vcsSrv     *vcs.Server
 	xferSrv    *xfer.Server
+	workflows  *workflow.Service
 	router     *broker.Router
 	brokerSrv  *broker.Server
 	httpSrv    *httptest.Server
@@ -103,13 +105,46 @@ func newRealStack(t *testing.T) *realStack {
 
 	grants := &spyGrantStore{inner: baseGrants}
 	im := newNotifyIM()
-	gw := imgw.NewGateway(imgw.Config{}, imgw.Deps{
-		IM:     im,
-		Dir:    dir,
-		Tasks:  tasks,
-		Audit:  audit,
-		Clock:  clk,
-		Grants: grants,
+	var gw *imgw.Gateway
+	var wfSrv *workflow.Service
+	wfDeps := workflow.Deps{
+		Dir:   dir,
+		Tasks: tasks,
+		Clock: clk,
+		OnTaskSubmitted: func(ctx context.Context, task c.Task) {
+			if brokerSrv != nil {
+				brokerSrv.NotifyOffer(ctx, task)
+			}
+		},
+		OnTaskCancelled: func(ctx context.Context, task c.Task) {
+			if brokerSrv != nil && task.Assigned != "" {
+				_ = brokerSrv.CancelTask(ctx, task.Assigned, task.ID, "workflow cancelled")
+			}
+		},
+		OnProgress: func(ctx context.Context, runID c.WorkflowRunID, text string) {
+			if gw != nil {
+				_ = gw.NotifyWorkflowProgress(ctx, runID, text)
+			}
+		},
+	}
+	if pool != nil {
+		var wfErr error
+		wfSrv, wfErr = workflow.NewPostgres(pool, wfDeps)
+		if wfErr != nil {
+			t.Fatalf("workflow.NewPostgres: %v", wfErr)
+		}
+	} else {
+		wfSrv = workflow.NewInMemory(wfDeps)
+	}
+	gw = imgw.NewGateway(imgw.Config{}, imgw.Deps{
+		IM:        im,
+		Dir:       dir,
+		Tasks:     tasks,
+		Audit:     audit,
+		Clock:     clk,
+		Grants:    grants,
+		Routing:   dir,
+		Workflows: wfSrv,
 	})
 	reposRoot := t.TempDir()
 	vcsSrv := vcs.NewServer(vcs.Config{
@@ -128,15 +163,16 @@ func newRealStack(t *testing.T) *realStack {
 		t.Fatalf("xfer.NewServer: %v", err)
 	}
 	deps := broker.Deps{
-		Dir:     dir,
-		Tasks:   tasks,
-		Mem:     mem,
-		Audit:   audit,
-		Clock:   clk,
-		Grants:  grants,
-		Confirm: gw,
-		VCS:     vcsSrv,
-		Xfer:    xferSrv,
+		Dir:       dir,
+		Tasks:     tasks,
+		Mem:       mem,
+		Audit:     audit,
+		Clock:     clk,
+		Grants:    grants,
+		Confirm:   gw,
+		VCS:       vcsSrv,
+		Xfer:      xferSrv,
+		Workflows: wfSrv,
 	}
 	router := broker.NewRouter(deps)
 	brokerSrv = broker.NewServer(deps, router)
@@ -194,7 +230,7 @@ func newRealStack(t *testing.T) *realStack {
 	return &realStack{
 		pool: pool, clk: clk, dir: dir, tasks: tasks, mem: mem,
 		audit: audit, fakesAudit: fakesAudit, grants: grants, im: im,
-		gw: gw, vcsSrv: vcsSrv, xferSrv: xferSrv, router: router, brokerSrv: brokerSrv,
+		gw: gw, vcsSrv: vcsSrv, xferSrv: xferSrv, workflows: wfSrv, router: router, brokerSrv: brokerSrv,
 		httpSrv: httpSrv, adminToken: adminTok, reposRoot: reposRoot,
 	}
 }

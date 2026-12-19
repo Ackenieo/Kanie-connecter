@@ -15,8 +15,8 @@ import (
 	c "github.com/machine-mesh/mesh/contracts"
 )
 
-const taskColumns = `id, parent_id, retry_of, depth, created_by, project_id, prompt,
-	target_machine, required_caps, assigned, base_changeset, head_changeset,
+const taskColumns = `id, parent_id, retry_of, depth, source, workflow_run_id, workflow_step_id, created_by, project_id, prompt,
+	target_machine, required_caps, client, model, effort, assigned, base_changeset, head_changeset,
 	state, lease_holder, lease_epoch, lease_expires, result_json, created_at, updated_at`
 
 type pgStore struct {
@@ -94,12 +94,17 @@ func (s *pgStore) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, erro
 			return c.Task{}, err
 		}
 		depth = parent.Depth + 1
+	} else if req.Source == c.SourceHookWorker {
+		if err := c.CheckSubmit(creator, target, 0, 0); err != nil {
+			return c.Task{}, err
+		}
 	} else {
 		var active int
 		err := tx.QueryRow(ctx, `
 			SELECT COUNT(*) FROM tasks
 			WHERE created_by = $1
 			  AND depth = 0
+			  AND source <> 'hook_worker'
 			  AND state NOT IN ('succeeded','failed','cancelled','outcome_unknown')`,
 			string(creator.ID)).Scan(&active)
 		if err != nil {
@@ -110,24 +115,38 @@ func (s *pgStore) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, erro
 		}
 	}
 
+	source := req.Source
+	if source == "" {
+		if req.ParentID != "" {
+			source = c.SourceDelegate
+		} else {
+			source = c.SourceUser
+		}
+	}
 	now := s.clock.Now().UTC()
 	id := c.NewTaskID()
 	t, err := scanTask(tx.QueryRow(ctx, `
 		INSERT INTO tasks (
-			id, parent_id, retry_of, depth, created_by, project_id, prompt,
-			target_machine, required_caps, base_changeset, head_changeset,
+			id, parent_id, retry_of, depth, source, workflow_run_id, workflow_step_id, created_by, project_id, prompt,
+			target_machine, required_caps, client, model, effort, base_changeset, head_changeset,
 			state, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 		RETURNING `+taskColumns,
 		string(id),
 		nullableStr(string(req.ParentID)),
 		nullableStr(string(req.RetryOf)),
 		depth,
+		string(source),
+		string(req.WorkflowRunID),
+		req.WorkflowStepID,
 		string(req.CreatedBy),
 		string(req.Project),
 		req.Prompt,
 		nullableStr(string(req.TargetMachine)),
 		nonNilStrings(req.RequiredCaps),
+		req.Client,
+		req.Model,
+		req.Effort,
 		string(req.BaseChangeset),
 		string(req.BaseChangeset),
 		string(c.TaskQueued),
@@ -225,36 +244,44 @@ func (s *pgStore) Cancel(ctx context.Context, id c.TaskID, by c.User) error {
 
 func scanTask(row pgx.Row) (c.Task, error) {
 	var (
-		id, createdBy, project, prompt string
-		parentID, retryOf, targetMach  *string
-		assigned, leaseHolder          *string
-		baseCS, headCS, state          string
-		depth                          int
-		caps                           []string
-		leaseEpoch                     int64
-		leaseExpires                   *time.Time
-		resultJSON                     []byte
-		createdAt, updatedAt           time.Time
+		id, source, wfRunID, wfStepID string
+		createdBy, project, prompt    string
+		parentID, retryOf, targetMach *string
+		client, model, effort         string
+		assigned, leaseHolder         *string
+		baseCS, headCS, state         string
+		depth                         int
+		caps                          []string
+		leaseEpoch                    int64
+		leaseExpires                  *time.Time
+		resultJSON                    []byte
+		createdAt, updatedAt          time.Time
 	)
 	err := row.Scan(
-		&id, &parentID, &retryOf, &depth, &createdBy, &project, &prompt,
-		&targetMach, &caps, &assigned, &baseCS, &headCS,
+		&id, &parentID, &retryOf, &depth, &source, &wfRunID, &wfStepID, &createdBy, &project, &prompt,
+		&targetMach, &caps, &client, &model, &effort, &assigned, &baseCS, &headCS,
 		&state, &leaseHolder, &leaseEpoch, &leaseExpires, &resultJSON, &createdAt, &updatedAt,
 	)
 	if err != nil {
 		return c.Task{}, err
 	}
 	t := c.Task{
-		ID:            c.TaskID(id),
-		Depth:         depth,
-		CreatedBy:     c.UserID(createdBy),
-		Project:       c.ProjectID(project),
-		Prompt:        prompt,
-		BaseChangeset: c.ChangesetID(baseCS),
-		HeadChangeset: c.ChangesetID(headCS),
-		State:         c.TaskState(state),
-		CreatedAt:     createdAt.UTC(),
-		UpdatedAt:     updatedAt.UTC(),
+		ID:             c.TaskID(id),
+		Depth:          depth,
+		Source:         c.TaskSource(source),
+		WorkflowRunID:  c.WorkflowRunID(wfRunID),
+		WorkflowStepID: wfStepID,
+		CreatedBy:      c.UserID(createdBy),
+		Project:        c.ProjectID(project),
+		Prompt:         prompt,
+		Client:         client,
+		Model:          model,
+		Effort:         effort,
+		BaseChangeset:  c.ChangesetID(baseCS),
+		HeadChangeset:  c.ChangesetID(headCS),
+		State:          c.TaskState(state),
+		CreatedAt:      createdAt.UTC(),
+		UpdatedAt:      updatedAt.UTC(),
 	}
 	if parentID != nil {
 		t.ParentID = c.TaskID(*parentID)

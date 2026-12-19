@@ -43,7 +43,7 @@ func TestOpenCodeFlagDetectionAndArgs(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			flags := parseOpenCodeSupportedFlags(tc.help)
-			got := buildOpenCodeArgs(flags, tc.hasMCP)
+			got := buildOpenCodeArgs(flags, tc.hasMCP, "", "")
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("buildOpenCodeArgs = %v, want %v", got, tc.want)
 			}
