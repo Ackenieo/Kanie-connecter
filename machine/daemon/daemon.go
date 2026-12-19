@@ -45,6 +45,7 @@ type Config struct {
 	ReconnectMax      time.Duration
 	HeartbeatInterval time.Duration
 	MCPBinaryPath     string
+	HistoryPaths      provider.HistoryPaths
 }
 
 // Daemon owns the control loop and local MCP server for one machine.
@@ -59,6 +60,7 @@ type Daemon struct {
 	mu             sync.Mutex
 	tasks          map[c.TaskID]*activeTask
 	agents         map[string]*subAgent
+	subagentMCP    map[string]subagentEntry
 	consoles       map[c.ConsoleID]*daemonConsole
 	pendingCalls   map[c.ToolCallID]chan c.CallResponse
 	pendingMesh    map[c.MessageID]chan c.MeshResponse
@@ -112,13 +114,18 @@ func (at *activeTask) getSession() provider.Session {
 	return at.session
 }
 
+type subagentEntry struct {
+	parent *activeTask
+}
+
 type subAgent struct {
-	mu       sync.Mutex
-	info     c.AgentSession
-	session  provider.Session
-	wsHandle c.WorkspaceHandle
-	cancel   context.CancelFunc
-	done     chan struct{}
+	mu         sync.Mutex
+	info       c.AgentSession
+	mcpRouteID string
+	session    provider.Session
+	wsHandle   c.WorkspaceHandle
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 // New constructs a Daemon with sane defaults for optional config fields.
@@ -161,6 +168,7 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		keys:           NewKeyStore(cfg.WorkDir, cfg.KeyFile),
 		tasks:          make(map[c.TaskID]*activeTask),
 		agents:         make(map[string]*subAgent),
+		subagentMCP:    make(map[string]subagentEntry),
 		consoles:       make(map[c.ConsoleID]*daemonConsole),
 		pendingCalls:   make(map[c.ToolCallID]chan c.CallResponse),
 		pendingMesh:    make(map[c.MessageID]chan c.MeshResponse),

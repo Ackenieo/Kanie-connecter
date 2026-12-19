@@ -38,6 +38,7 @@ type Deps struct {
 	BootKey        c.BootKeyService
 	Xfer           c.TransferService
 	Workflows      c.WorkflowService
+	Snippets       c.SnippetStore
 	OnTaskProgress func(ctx context.Context, taskID c.TaskID, text string)
 }
 

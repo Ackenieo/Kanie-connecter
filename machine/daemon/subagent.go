@@ -7,7 +7,21 @@ import (
 	"github.com/machine-mesh/mesh/machine/provider"
 )
 
-func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, args c.AgentSpawnArgs) (c.AgentSession, error) {
+func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, role c.CallerRole, args c.AgentSpawnArgs) (c.AgentSession, error) {
+	prompt := args.Prompt
+	if len(args.SnippetLabels) > 0 {
+		if !c.CanUseTeamLeadMemory(role) {
+			return c.AgentSession{}, c.Errorf(c.CodeDenied, "snippet_labels requires team_lead role (denied for %s)", role)
+		}
+		snips, err := d.fetchSnippetsByLabels(ctx, at, role, args.SnippetLabels)
+		if err != nil {
+			return c.AgentSession{}, err
+		}
+		if block := formatSnippetContextBlock(snips); block != "" {
+			prompt = block + "\n\n" + prompt
+		}
+	}
+
 	prov := resolveProvider(args.Provider, d.cfg.ProviderBin)
 	if d.cfg.ProviderImpl != nil && d.cfg.Provider == args.Provider {
 		prov = d.cfg.ProviderImpl
@@ -37,13 +51,29 @@ func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, args c.Agent
 		}
 	}
 
+	subRouteID := string(c.NewAgentID())
+	d.mu.Lock()
+	d.subagentMCP[subRouteID] = subagentEntry{parent: at}
+	d.mu.Unlock()
+
+	subURL := d.subagentMCPURL(subRouteID)
+	env := map[string]string{"MESH_AGENT_ROLE": string(c.RoleSubagent)}
+	if subURL != "" {
+		env["MESH_MCP_URL"] = subURL
+	}
+
 	agCtx, agCancel := context.WithCancel(context.Background())
 	sess, err := prov.Spawn(agCtx, provider.SpawnSpec{
-		Prompt:        args.Prompt,
+		Prompt:        prompt,
 		WorkspaceRoot: wsHandle.Root,
+		MCPServers:    d.buildTaskMCPServers(subURL),
+		Env:           env,
 	})
 	if err != nil {
 		agCancel()
+		d.mu.Lock()
+		delete(d.subagentMCP, subRouteID)
+		d.mu.Unlock()
 		if wsHandle.ID != "" {
 			_ = d.ws.Close(context.Background(), wsHandle.ID, true)
 		}
@@ -58,11 +88,12 @@ func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, args c.Agent
 		Head:      wsHandle.Base,
 	}
 	ag := &subAgent{
-		info:     info,
-		session:  sess,
-		wsHandle: wsHandle,
-		cancel:   agCancel,
-		done:     make(chan struct{}),
+		info:       info,
+		mcpRouteID: subRouteID,
+		session:    sess,
+		wsHandle:   wsHandle,
+		cancel:     agCancel,
+		done:       make(chan struct{}),
 	}
 	d.mu.Lock()
 	d.agents[info.SessionID] = ag
@@ -108,6 +139,12 @@ func (d *Daemon) watchSubAgent(ag *subAgent) {
 	code := exitCode
 	ag.info.ExitCode = &code
 	ag.mu.Unlock()
+
+	if ag.mcpRouteID != "" {
+		d.mu.Lock()
+		delete(d.subagentMCP, ag.mcpRouteID)
+		d.mu.Unlock()
+	}
 }
 
 func (d *Daemon) cancelSubAgent(ctx context.Context, sessionID string) (c.AgentSession, error) {

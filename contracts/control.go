@@ -163,11 +163,13 @@ func (o CallOrigin) IsLocal() bool { return o == OriginLocal }
 var LocalMeshTools = []string{
 	ToolMachineList, ToolMachineCall, ToolDelegate, ToolTaskStatus, ToolFilePush, ToolFilePull,
 	ToolWorkflowSave, ToolWorkflowList, ToolWorkflowGet, ToolWorkflowDelete, ToolWorkflowRun, ToolWorkflowStatus,
+	ToolSnippetPut, ToolSnippetList, ToolSnippetGet, ToolSnippetDelete,
 }
 
 type CallRequest struct {
 	Call      ToolCallID      `json:"call"`
 	Origin    CallOrigin      `json:"origin,omitempty"`
+	Role      CallerRole      `json:"role,omitempty"`
 	Task      TaskID          `json:"task"` // calling task; carries OnBehalfOf
 	Epoch     int64           `json:"epoch"`
 	Target    MachineID       `json:"target"`
@@ -184,6 +186,7 @@ type CallReply struct {
 
 type MeshRequest struct {
 	Origin    CallOrigin      `json:"origin,omitempty"`
+	Role      CallerRole      `json:"role,omitempty"`
 	Task      TaskID          `json:"task"`
 	Epoch     int64           `json:"epoch"`
 	Tool      string          `json:"tool"` // one of the mesh_* tools except machine_call
@@ -243,6 +246,7 @@ type CallInvoke struct {
 	Caller     MachineID       `json:"caller"`
 	OnBehalfOf UserID          `json:"on_behalf_of"`
 	Origin     CallOrigin      `json:"origin,omitempty"`
+	Role       CallerRole      `json:"role,omitempty"`
 	Task       TaskID          `json:"task"`
 	Tool       string          `json:"tool"`
 	Arguments  json.RawMessage `json:"arguments"`

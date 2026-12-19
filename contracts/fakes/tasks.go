@@ -106,6 +106,7 @@ func (s *Tasks) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, error)
 			return c.Task{}, err
 		}
 	}
+	now := s.clock.Now()
 	source := req.Source
 	if source == "" {
 		if req.ParentID != "" {
@@ -114,7 +115,6 @@ func (s *Tasks) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, error)
 			source = c.SourceUser
 		}
 	}
-	now := s.clock.Now()
 	t := &c.Task{
 		ID: c.NewTaskID(), ParentID: req.ParentID, RetryOf: req.RetryOf, Depth: depth,
 		Source: source, WorkflowRunID: req.WorkflowRunID, WorkflowStepID: req.WorkflowStepID,

@@ -77,6 +77,7 @@ func (d *Daemon) startMCPServer() (func(), error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /mcp/local", d.handleMCPLocal)
+	mux.HandleFunc("POST /mcp/subagent/{subID}", d.handleMCPSubagent)
 	mux.HandleFunc("POST /mcp/{taskID}", d.handleMCPHTTP)
 	srv := &http.Server{
 		Handler:           mux,
@@ -121,6 +122,38 @@ func (d *Daemon) taskMCPURL(taskID c.TaskID) string {
 	return base + "/mcp/" + string(taskID)
 }
 
+func (d *Daemon) subagentMCPURL(subID string) string {
+	d.mu.Lock()
+	base := d.mcpBaseURL
+	d.mu.Unlock()
+	if base == "" || subID == "" {
+		return ""
+	}
+	return base + "/mcp/subagent/" + subID
+}
+
+// SubagentMCPEndpoint returns the loopback /mcp/subagent/{subID} URL for an active spawned subagent.
+func (d *Daemon) SubagentMCPEndpoint(sessionID string) string {
+	d.mu.Lock()
+	ag := d.agents[sessionID]
+	base := d.mcpBaseURL
+	d.mu.Unlock()
+	if ag == nil || base == "" || ag.mcpRouteID == "" {
+		return ""
+	}
+	return base + "/mcp/subagent/" + ag.mcpRouteID
+}
+
+func extractDeclaredRole(r *http.Request) c.CallerRole {
+	raw := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Mesh-Caller-Role")))
+	switch c.CallerRole(raw) {
+	case c.RoleSubagent, c.RoleHookWorker, c.RoleTeamLead:
+		return c.CallerRole(raw)
+	default:
+		return ""
+	}
+}
+
 func (d *Daemon) handleMCPLocal(w http.ResponseWriter, r *http.Request) {
 	got := extractLocalSecret(r)
 	d.mu.Lock()
@@ -130,7 +163,20 @@ func (d *Daemon) handleMCPLocal(w http.ResponseWriter, r *http.Request) {
 		writeRPCErrorStatus(w, http.StatusUnauthorized, json.RawMessage("null"), -32001, "unauthorized local mcp session")
 		return
 	}
-	d.serveMCPJSONRPC(w, r, nil)
+	role := c.ResolveCallerRole(c.OriginLocal, nil, extractDeclaredRole(r))
+	d.serveMCPJSONRPC(w, r, nil, role)
+}
+
+func (d *Daemon) handleMCPSubagent(w http.ResponseWriter, r *http.Request) {
+	subID := r.PathValue("subID")
+	d.mu.Lock()
+	entry, ok := d.subagentMCP[subID]
+	d.mu.Unlock()
+	if !ok {
+		writeRPCError(w, json.RawMessage("null"), -32001, "unknown or inactive subagent session")
+		return
+	}
+	d.serveMCPJSONRPC(w, r, entry.parent, c.RoleSubagent)
 }
 
 func (d *Daemon) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
@@ -142,10 +188,11 @@ func (d *Daemon) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, json.RawMessage("null"), -32001, "unknown or inactive task")
 		return
 	}
-	d.serveMCPJSONRPC(w, r, at)
+	role := c.ResolveCallerRole(c.OriginTask, &at.task, extractDeclaredRole(r))
+	d.serveMCPJSONRPC(w, r, at, role)
 }
 
-func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *activeTask) {
+func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *activeTask, role c.CallerRole) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {
 		writeRPCError(w, json.RawMessage("null"), -32700, "read error")
@@ -178,6 +225,9 @@ func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *act
 		if at == nil {
 			tools = localSessionToolSpecs()
 		}
+		if !c.CanUseTeamLeadMemory(role) {
+			tools = filterOutTeamLeadTools(tools)
+		}
 		writeRPCResult(w, req.ID, map[string]any{
 			"tools": tools,
 		})
@@ -190,7 +240,7 @@ func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *act
 			writeRPCError(w, req.ID, -32602, "invalid tools/call params")
 			return
 		}
-		res, err := d.execTaskTool(r.Context(), at, params.Name, params.Arguments)
+		res, err := d.execTaskTool(r.Context(), at, role, params.Name, params.Arguments)
 		if err != nil {
 			res = &c.ToolResult{
 				Content: []c.ToolContent{{Type: "text", Text: err.Error()}},
@@ -203,12 +253,24 @@ func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *act
 	}
 }
 
+func filterOutTeamLeadTools(in []c.ToolSpec) []c.ToolSpec {
+	out := make([]c.ToolSpec, 0, len(in))
+	for _, spec := range in {
+		if slices.Contains(c.TeamLeadOnlyTools, spec.Name) {
+			continue
+		}
+		out = append(out, spec)
+	}
+	return out
+}
+
 func localSessionToolSpecs() []c.ToolSpec {
 	out := make([]c.ToolSpec, 0, len(c.ToolSpecs))
 	for _, spec := range c.ToolSpecs {
 		switch spec.Name {
 		case c.ToolConsoleExec, c.ToolConsoleOpen, c.ToolConsoleWrite, c.ToolConsoleRead, c.ToolConsoleClose,
-			c.ToolAgentSpawn, c.ToolAgentList, c.ToolAgentStatus, c.ToolAgentCancel:
+			c.ToolAgentSpawn, c.ToolAgentList, c.ToolAgentStatus, c.ToolAgentCancel,
+			c.ToolSessionHistoryList, c.ToolSessionHistoryRead, c.ToolSessionHistoryInject:
 			out = append(out, spec)
 		default:
 			if slices.Contains(c.LocalMeshTools, spec.Name) {

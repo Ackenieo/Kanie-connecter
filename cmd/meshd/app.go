@@ -44,6 +44,7 @@ type meshApp struct {
 	dir       identity.Service
 	tasks     c.TaskService
 	mem       c.Memory
+	snippets  c.SnippetStore
 	audit     c.AuditSink
 	grants    c.GrantStore
 	bootKey   *bootKeyManager
@@ -61,12 +62,13 @@ type meshApp struct {
 func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 	clock := c.SystemClock{}
 	var (
-		pool   *pgxpool.Pool
-		dir    identity.Service
-		tasks  c.TaskService
-		mem    c.Memory
-		audit  c.AuditSink
-		grants c.GrantStore
+		pool     *pgxpool.Pool
+		dir      identity.Service
+		tasks    c.TaskService
+		mem      c.Memory
+		snippets c.SnippetStore
+		audit    c.AuditSink
+		grants   c.GrantStore
 	)
 
 	var brokerSrv *broker.Server
@@ -93,12 +95,19 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		dir = identity.NewPostgres(pool, clock, onRevoke)
 		tasks = scheduler.NewPostgres(pool, clock, dir, scheduler.Config{UserQuota: c.DefaultUserQuota})
 		mem = memory.NewPostgres(pool, clock)
+		var snpErr error
+		snippets, snpErr = memory.NewPostgresSnippets(pool, clock)
+		if snpErr != nil {
+			pool.Close()
+			return nil, snpErr
+		}
 		audit = newPGAudit(pool, clock)
 		grants = newPGGrants(pool, clock)
 	} else {
 		dir = identity.NewInMemory()
 		tasks = scheduler.NewInMemory(clock, dir, c.DefaultUserQuota)
 		mem = memory.NewInMemory(clock)
+		snippets = memory.NewInMemorySnippets(clock)
 		audit = fakes.NewAudit(clock)
 		grants = fakes.NewGrantStore(clock)
 	}
@@ -234,6 +243,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		BootKey:        bootKey,
 		Xfer:           xferSrv,
 		Workflows:      wfSrv,
+		Snippets:       snippets,
 		OnTaskProgress: onProgress,
 	})
 	brokerSrv = broker.NewServer(broker.Deps{
@@ -248,6 +258,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		BootKey:        bootKey,
 		Xfer:           xferSrv,
 		Workflows:      wfSrv,
+		Snippets:       snippets,
 		OnTaskProgress: onProgress,
 	}, router)
 
@@ -292,6 +303,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		dir:       dir,
 		tasks:     tasks,
 		mem:       mem,
+		snippets:  snippets,
 		audit:     audit,
 		grants:    grants,
 		bootKey:   bootKey,
@@ -385,6 +397,13 @@ func (a *meshApp) startBackground(ctx context.Context) {
 		go func() {
 			defer a.wg.Done()
 			a.xferSrv.RunGC(bgCtx, 10*time.Minute)
+		}()
+	}
+	if a.snippets != nil {
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			memory.RunSnippetGC(bgCtx, a.snippets, 2*time.Minute)
 		}()
 	}
 

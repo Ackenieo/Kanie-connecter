@@ -137,6 +137,21 @@ func runMCPStdioWithLoader(ctx context.Context, load mcpTargetLoader, reloadOnAu
 	return sc.Err()
 }
 
+func detectStdioCallerRole() c.CallerRole {
+	if role := strings.ToLower(strings.TrimSpace(os.Getenv("MESH_AGENT_ROLE"))); role != "" {
+		switch c.CallerRole(role) {
+		case c.RoleSubagent, c.RoleHookWorker:
+			return c.CallerRole(role)
+		}
+	}
+	if strings.TrimSpace(os.Getenv("ANTIGRAVITY_PARENT_CONVERSATION_ID")) != "" ||
+		strings.TrimSpace(os.Getenv("CLAUDE_CODE_SUBAGENT")) != "" ||
+		strings.TrimSpace(os.Getenv("CODEX_SUBAGENT")) != "" {
+		return c.RoleSubagent
+	}
+	return ""
+}
+
 func postMCPLine(ctx context.Context, client *http.Client, target mcpTarget, line []byte) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.endpoint, bytes.NewReader(line))
 	if err != nil {
@@ -145,6 +160,9 @@ func postMCPLine(ctx context.Context, client *http.Client, target mcpTarget, lin
 	req.Header.Set("Content-Type", "application/json")
 	if target.secret != "" {
 		req.Header.Set("Authorization", "Bearer "+target.secret)
+	}
+	if role := detectStdioCallerRole(); role != "" {
+		req.Header.Set("X-Mesh-Caller-Role", string(role))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
