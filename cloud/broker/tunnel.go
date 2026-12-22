@@ -306,9 +306,13 @@ func (s *Server) handleTunnelOpen(sess *session, env c.Envelope) {
 	}
 
 	now := s.deps.Clock.Now()
+	// Reverse-direction ticket (target -> caller) MUST use target->caller ACL, never caller->target.
+	revTools := allowedToolsForPeer(target, cc.caller, rules)
+	revXfer := c.PeerReachable(target, cc.caller, rules, "file_transfer")
+	revConsole := cc.user.ID == cc.caller.Owner || cc.user.Role == c.RoleAdmin
 	targetTicket, err := s.core.ticketSigner.sign(
 		req.Target, sess.machineID, cc.user.ID, callerNAT.CertSHA256,
-		allowedTools, allowXfer, allowConsole, now, c.DefaultOfflineTicketTTL,
+		revTools, revXfer, revConsole, now, c.DefaultOfflineTicketTTL,
 	)
 	if err != nil {
 		skipPlan("ticket signing failed")
