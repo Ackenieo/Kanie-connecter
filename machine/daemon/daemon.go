@@ -18,6 +18,7 @@ import (
 
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/machine/provider"
+	"github.com/machine-mesh/mesh/machine/tunnel"
 )
 
 // Config configures a machine daemon instance.
@@ -46,6 +47,11 @@ type Config struct {
 	HeartbeatInterval time.Duration
 	MCPBinaryPath     string
 	HistoryPaths      provider.HistoryPaths
+	DisableP2P        bool
+	P2PListenPort     int
+	P2PIdleTTL        time.Duration
+	STUNServers       []string
+	Metrics           *c.MetricsRegistry
 }
 
 // Daemon owns the control loop and local MCP server for one machine.
@@ -67,6 +73,7 @@ type Daemon struct {
 	pendingConfirm map[c.ConfirmID]chan c.ConfirmResult
 	cachedProjs    map[c.ProjectID]bool
 	conn           *wsSession
+	tunnelMgr      *tunnel.Manager
 	mcpBaseURL     string
 	localSecret    string
 	killed         bool
