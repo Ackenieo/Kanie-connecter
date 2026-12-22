@@ -34,9 +34,11 @@ type apiServer struct {
 	clock             c.Clock
 	bootKey           *bootKeyManager
 	gateway           *imgw.Gateway
+	metrics           *c.MetricsRegistry
 	adminToken        string
 	devNoAuth         bool
 	allowOpenRegister bool
+	metricsPublic     bool
 
 	mu           sync.Mutex
 	defaultOwner c.UserID
@@ -337,6 +339,9 @@ func (a *apiServer) handleSetPeerRule(w http.ResponseWriter, r *http.Request) {
 	if err := a.dir.SetPeerRule(r.Context(), rule); err != nil {
 		writeContractErr(w, err)
 		return
+	}
+	if a.broker != nil {
+		a.broker.OnPeerRulesChanged(r.Context())
 	}
 	writeJSON(w, http.StatusOK, c.OKResponse{OK: true})
 }

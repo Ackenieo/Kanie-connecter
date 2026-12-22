@@ -29,6 +29,10 @@ func main() {
 	inMemory := flag.Bool("inmemory", false, "run with in-memory stores instead of Postgres")
 	allowOpenDefault := !strings.EqualFold(strings.TrimSpace(os.Getenv("MESH_ALLOW_OPEN_REGISTER")), "false")
 	allowOpenRegister := flag.Bool("allow-open-register", allowOpenDefault, "allow key-verified machine self-registration")
+	stunAddr := flag.String("stun-addr", envOr("MESH_STUN_ADDR", ":3478"), "primary UDP STUN reflector listen address (empty to disable)")
+	stunAddr2 := flag.String("stun-addr2", envOr("MESH_STUN_ADDR2", ":3479"), "secondary UDP STUN reflector listen address (empty to disable)")
+	stunPublicHost := flag.String("stun-public-host", envOr("MESH_STUN_PUBLIC_HOST", ""), "optional public host/IP advertised in Welcome.STUNServers")
+	metricsPublic := flag.Bool("metrics-public", strings.EqualFold(strings.TrimSpace(os.Getenv("MESH_METRICS_PUBLIC")), "true"), "expose /metrics and /v1/metrics/snapshot without bearer auth")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -44,6 +48,10 @@ func main() {
 		BootKeyOut:          *bootKeyOut,
 		InMemory:            *inMemory,
 		DisableOpenRegister: !*allowOpenRegister,
+		STUNAddr:            *stunAddr,
+		STUNAddr2:           *stunAddr2,
+		STUNPublicHost:      *stunPublicHost,
+		MetricsPublic:       *metricsPublic,
 	})
 	if err != nil {
 		log.Fatal(err)

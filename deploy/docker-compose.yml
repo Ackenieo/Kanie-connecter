@@ -57,6 +57,8 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     ports:
       - "8080:8080"
+      - "3478:3478/udp"
+      - "3479:3479/udp"
     volumes:
       - gitrepos:/var/lib/mesh/repos
     command: ["-addr", ":8080", "-repos", "/var/lib/mesh/repos", "-max-git-packs", "3"]

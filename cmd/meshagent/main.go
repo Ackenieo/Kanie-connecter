@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/machine/daemon"
@@ -65,24 +66,34 @@ func main() {
 	clis := flag.String("clis", "", "comma-separated available CLIs to register (defaults to auto-detecting PATH + -provider)")
 	maxTasks := flag.Int("max-tasks", 2, "maximum concurrent tasks")
 	caps := flag.String("caps", "", "comma-separated extra machine capabilities")
+	metricsAddr := flag.String("metrics-addr", "127.0.0.1:18761", "loopback dashboard & /metrics listen address")
+	noDashboard := flag.Bool("no-dashboard", false, "disable loopback dashboard & /metrics server")
+	p2pPort := flag.Int("p2p-port", 0, "persistent UDP listen port for P2P direct tunnels (0=auto)")
+	p2pIdleTTL := flag.Duration("p2p-idle-ttl", c.DefaultTunnelIdleTTL, "idle timeout before closing P2P direct tunnels")
+	stunServers := flag.String("stun-servers", "", "comma-separated extra STUN servers")
 	flag.Parse()
 
 	cfg := agentConfig{
-		CloudURL:    *cloudURL,
-		VCSURL:      *vcsURL,
-		XferURL:     *xferURL,
-		RegisterURL: *registerURL,
-		InMemory:    *inMemory,
-		WorkDir:     *workDir,
-		FSRoots:     splitCaps(*fsRoots),
-		Name:        *name,
-		Owner:       c.UserID(strings.TrimSpace(*owner)),
-		KeyFile:     *keyFile,
-		Provider:    *prov,
-		CLIs:        *clis,
-		MaxTasks:    *maxTasks,
-		Caps:        splitCaps(*caps),
-		LogFile:     *logFile,
+		CloudURL:      *cloudURL,
+		VCSURL:        *vcsURL,
+		XferURL:       *xferURL,
+		RegisterURL:   *registerURL,
+		InMemory:      *inMemory,
+		WorkDir:       *workDir,
+		FSRoots:       splitCaps(*fsRoots),
+		Name:          *name,
+		Owner:         c.UserID(strings.TrimSpace(*owner)),
+		KeyFile:       *keyFile,
+		Provider:      *prov,
+		CLIs:          *clis,
+		MaxTasks:      *maxTasks,
+		Caps:          splitCaps(*caps),
+		LogFile:       *logFile,
+		MetricsAddr:   *metricsAddr,
+		NoDashboard:   *noDashboard,
+		P2PListenPort: *p2pPort,
+		P2PIdleTTL:    p2pIdleTTL.String(),
+		STUNServers:   splitCaps(*stunServers),
 	}
 	if cp := strings.TrimSpace(*configPath); cp != "" {
 		loaded, err := loadAgentConfig(cp)
@@ -160,6 +171,13 @@ func main() {
 	if derivedXfer == "" {
 		derivedXfer = deriveHTTPURL(cfg.CloudURL, "")
 	}
+	idleTTL := c.DefaultTunnelIdleTTL
+	if cfg.P2PIdleTTL != "" {
+		if parsed, pErr := time.ParseDuration(cfg.P2PIdleTTL); pErr == nil && parsed > 0 {
+			idleTTL = parsed
+		}
+	}
+	metrics := c.NewMetricsRegistry("meshagent", string(id.MachineID), id.Name, c.SystemClock{})
 	d := daemon.New(daemon.Config{
 		CloudURL:      cfg.CloudURL,
 		XferURL:       derivedXfer,
@@ -174,7 +192,20 @@ func main() {
 		ClientCatalog: clientCatalog,
 		MaxTasks:      cfg.MaxTasks,
 		ExtraCaps:     cfg.Caps,
+		P2PListenPort: cfg.P2PListenPort,
+		P2PIdleTTL:    idleTTL,
+		STUNServers:   cfg.STUNServers,
+		Metrics:       metrics,
 	}, ws)
+
+	if !cfg.NoDashboard && cfg.MetricsAddr != "" {
+		stopDash, dErr := startAgentDashboard(ctx, cfg.MetricsAddr, d.MetricsSnapshot)
+		if dErr != nil {
+			log.Printf("warning: dashboard disabled (%v)", dErr)
+		} else {
+			defer stopDash()
+		}
+	}
 
 	log.Printf("meshagent starting (machine_id=%s, name=%s, cloud=%s, vcs=%s, inmemory=%v, provider=%s, clis=%v, ides=%v, tools=%d)",
 		id.MachineID, id.Name, cfg.CloudURL, derivedVCS, cfg.InMemory, cfg.Provider, availCLIs, availIDEs, len(d.ToolSpecs()))

@@ -406,3 +406,21 @@ func (s *Tasks) ExpireLeases(context.Context) ([]c.TaskID, error) {
 	}
 	return out, nil
 }
+
+// QueueStats implements contracts.QueueStatsProvider.
+func (s *Tasks) QueueStats() c.QueueSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var q c.QueueSnapshot
+	for _, t := range s.tasks {
+		switch t.State {
+		case c.TaskQueued:
+			q.QueuedTasks++
+		case c.TaskLeased:
+			q.LeasedTasks++
+		case c.TaskRunning:
+			q.RunningTasks++
+		}
+	}
+	return q
+}
