@@ -19,6 +19,7 @@ Machine Mesh connects your registered workstations (`meshagent`) to the cloud co
    ```
    - On Windows without admin rights, `-trigger logon` registers `HKCU\...\Run` and starts `meshagent` hidden in the background; `-trigger boot` (admin shell) creates a pre-login boot task.
    - On Linux/macOS, this installs a `systemd` unit or `LaunchAgent` plist with automatic restart on boot/network availability.
+   - Always use a TLS endpoint (`wss://<HOST>:<TLS_PORT>/v1/machine/connect`) behind a reverse proxy so control frames, Git traffic, and P2P signaling are encrypted; if the server uses a self-signed CA (no domain), import `<CA_CRT>` first (Windows: `certutil -user -addstore -f ROOT <CA_CRT>`) instead of disabling certificate verification.
 2. **Lifecycle commands**:
    - `meshagent service status` / `start` / `stop` / `uninstall`
    - Runtime settings live in `<WORKDIR>/agent.json` (no secrets); credentials live strictly in `<WORKDIR>/machine.json` and `<WORKDIR>/mesh.key`.
