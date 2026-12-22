@@ -1,5 +1,7 @@
 # Machine Mesh (`ssrconncter`)
 
+[![License: AGPLv3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
+
 以**机器（Machine）为注册与调度单元**的双层 Agent 协作网络：
 - **云端（`meshd`）**：单二进制运行于 **2 核 2G** 美国服务器（无云端 LLM），负责机器注册与 WebSocket 控制通道、跨机 MCP 网关路由、50 人团队权限与配额调度、零 LLM 长期记忆检索（Postgres FTS + `pg_trgm`）、以及类 Scion 服务端版本控制底座（v1 基于裸 Git + 只追加 Hook + 并发限流）。
 - **机器端（`meshagent`）**：运行在各成员电脑的**专用 OS 用户**下（无容器沙箱，靠每次写操作自动生成不可变 Changeset 快照 + 分级短期凭证兜底），既作为本机权威控制台 / 类 Multica CLI 的 MCP Server，又通过云端 Broker 安全调用或委派其他机器。
@@ -55,3 +57,9 @@ go build -o bin/meshctl.exe ./cmd/meshctl
 - [ADR 0003：`outcome_unknown` 与 Fencing Epoch 租约](docs/adr/0003-outcome-unknown-and-fencing.md)
 - [ADR 0004：无沙箱模型下的分级凭证与只追加快照](docs/adr/0004-no-sandbox-tiered-credentials.md)
 - [P1 多 Agent 并行开发任务书](docs/agents/p1-briefs.md)
+
+## 开源协议
+
+Copyright (C) 2026 Ackenieo.
+
+本项目基于 [GNU Affero General Public License v3.0 (AGPLv3)](LICENSE) 开源。
