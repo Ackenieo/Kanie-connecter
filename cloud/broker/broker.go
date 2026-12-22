@@ -39,20 +39,28 @@ type Deps struct {
 	Xfer           c.TransferService
 	Workflows      c.WorkflowService
 	Snippets       c.SnippetStore
+	Metrics        *c.MetricsRegistry
+	STUNServers    []string
+	TunnelIdleTTL  time.Duration
 	OnTaskProgress func(ctx context.Context, taskID c.TaskID, text string)
+	OnTaskTerminal func(ctx context.Context, task c.Task)
 }
 
 // Router implements contracts.Broker over active machine WebSocket sessions.
 type Router struct {
-	deps Deps
+	deps         Deps
+	ticketSigner *ticketSigner
 
-	mu          sync.RWMutex
-	sessions    map[c.MachineID]*session
-	pending     map[c.ToolCallID]*pendingCall
-	pendingXfer map[c.TransferID]*pendingXfer
-	waiters     map[c.TaskID][]chan struct{}
-	consoles    map[c.ConsoleID]*consoleRelay
-	closed      bool
+	mu            sync.RWMutex
+	sessions      map[c.MachineID]*session
+	pending       map[c.ToolCallID]*pendingCall
+	pendingXfer   map[c.TransferID]*pendingXfer
+	pendingOffers map[c.TunnelID]*pendingTunnelOffer
+	natInfo       map[c.MachineID]c.TunnelNatReport
+	activeTunnels map[c.TunnelID]*signaledTunnel
+	waiters       map[c.TaskID][]chan struct{}
+	consoles      map[c.ConsoleID]*consoleRelay
+	closed        bool
 
 	wg sync.WaitGroup
 }
@@ -65,12 +73,16 @@ func NewRouter(deps Deps) *Router {
 		deps.Clock = c.SystemClock{}
 	}
 	return &Router{
-		deps:        deps,
-		sessions:    make(map[c.MachineID]*session),
-		pending:     make(map[c.ToolCallID]*pendingCall),
-		pendingXfer: make(map[c.TransferID]*pendingXfer),
-		waiters:     make(map[c.TaskID][]chan struct{}),
-		consoles:    make(map[c.ConsoleID]*consoleRelay),
+		deps:          deps,
+		ticketSigner:  newTicketSigner(),
+		sessions:      make(map[c.MachineID]*session),
+		pending:       make(map[c.ToolCallID]*pendingCall),
+		pendingXfer:   make(map[c.TransferID]*pendingXfer),
+		pendingOffers: make(map[c.TunnelID]*pendingTunnelOffer),
+		natInfo:       make(map[c.MachineID]c.TunnelNatReport),
+		activeTunnels: make(map[c.TunnelID]*signaledTunnel),
+		waiters:       make(map[c.TaskID][]chan struct{}),
+		consoles:      make(map[c.ConsoleID]*consoleRelay),
 	}
 }
 
@@ -114,6 +126,7 @@ func (r *Router) Revoke(id c.MachineID, reason string) {
 		}
 		r.failPendingForSession(id, sess.sessionID)
 	}
+	r.closeTunnelsForMachine(id, reason)
 
 	if r.deps.Audit != nil {
 		_ = r.deps.Audit.Append(context.Background(), c.AuditEvent{
@@ -261,6 +274,14 @@ func (s *Server) CancelTask(ctx context.Context, machine c.MachineID, task c.Tas
 func (s *Server) BroadcastBootKey(ctx context.Context, bundle c.BootKeyBundle) int {
 	return s.core.BroadcastBootKey(ctx, bundle)
 }
+
+// OnPeerRulesChanged re-evaluates active P2P tunnels after PeerRule updates.
+func (s *Server) OnPeerRulesChanged(ctx context.Context) {
+	s.core.OnPeerRulesChanged(ctx)
+}
+
+// RouterCore exposes read-only metrics/status hooks for cmd/meshd.
+func (s *Server) RouterCore() *Router { return s.core }
 
 // Close stops all active sessions managed by the server.
 func (s *Server) Close() {

@@ -255,12 +255,15 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	welcome := c.Welcome{
-		Session:          sess.sessionID,
-		ServerTime:       s.deps.Clock.Now(),
-		HeartbeatSeconds: int(c.HeartbeatInterval.Seconds()),
-		LeaseSeconds:     int(c.LeaseDuration.Seconds()),
-		PendingOffers:    offers,
-		Abandon:          abandon,
+		Session:           sess.sessionID,
+		ServerTime:        s.deps.Clock.Now(),
+		HeartbeatSeconds:  int(c.HeartbeatInterval.Seconds()),
+		LeaseSeconds:      int(c.LeaseDuration.Seconds()),
+		PendingOffers:     offers,
+		STUNServers:       slices.Clone(s.deps.STUNServers),
+		TicketVerifyPub:   s.core.TicketVerifyPub(),
+		TunnelIdleSeconds: int(s.core.tunnelIdleTTL().Seconds()),
+		Abandon:           abandon,
 	}
 	if wEnv, err := c.NewEnvelope(c.MsgWelcome, welcome); err == nil {
 		_ = sess.enqueue(sess.ctx, wEnv)
@@ -356,6 +359,9 @@ func (s *Server) readLoop(sess *session) {
 		if err := wsjson.Read(sess.ctx, sess.conn, &env); err != nil {
 			return
 		}
+		if s.deps.Metrics != nil {
+			s.deps.Metrics.ObserveThroughput("cloud", int64(len(env.Payload)+64), 0, 1, 0)
+		}
 		s.dispatchFrame(sess, env)
 	}
 }
@@ -384,6 +390,18 @@ func (s *Server) dispatchFrame(sess *session, env c.Envelope) {
 		s.core.routeConsoleFrame(sess.machineID, env)
 	case c.MsgXferDone:
 		s.handleXferDone(env)
+	case c.MsgTunnelNatReport:
+		s.handleTunnelNatReport(sess, env)
+	case c.MsgTunnelOpen:
+		s.spawnSessionWork(sess, func() { s.handleTunnelOpen(sess, env) })
+	case c.MsgTunnelAnswer:
+		s.handleTunnelAnswer(sess, env)
+	case c.MsgTunnelPunchResult:
+		s.handleTunnelPunchResult(sess, env)
+	case c.MsgTunnelClose:
+		s.handleTunnelClose(sess, env)
+	case c.MsgTunnelAudit:
+		s.handleTunnelAudit(sess, env)
 	default:
 		s.sendReplyError(sess, env.ID, c.Errorf(c.CodeInvalidArgument, "unsupported message type %q", env.Type))
 	}
@@ -510,13 +528,19 @@ func (s *Server) handleTaskResult(sess *session, env c.Envelope) {
 			Detail:  string(msg.State),
 		})
 	}
-	if s.deps.Workflows != nil && msg.State.Terminal() {
+	if (s.deps.Workflows != nil || s.deps.OnTaskTerminal != nil) && msg.State.Terminal() {
 		taskID := msg.Task
 		s.spawnSessionWork(sess, func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			task, err := s.deps.Tasks.Get(ctx, taskID)
-			if err == nil && task.WorkflowRunID != "" {
+			if err != nil {
+				return
+			}
+			if s.deps.OnTaskTerminal != nil {
+				s.deps.OnTaskTerminal(ctx, task)
+			}
+			if s.deps.Workflows != nil && task.WorkflowRunID != "" {
 				// Best-effort async workflow transition after terminal task result.
 				_ = s.deps.Workflows.OnTaskTerminal(ctx, task)
 			}
@@ -557,6 +581,9 @@ func (s *Server) sendReply(sess *session, replyTo c.MessageID, typ c.MsgType, pa
 		return
 	}
 	env.ReplyTo = replyTo
+	if s.deps.Metrics != nil {
+		s.deps.Metrics.ObserveThroughput("cloud", 0, int64(len(env.Payload)+64), 0, 1)
+	}
 	_ = sess.enqueue(sess.ctx, env)
 }
 

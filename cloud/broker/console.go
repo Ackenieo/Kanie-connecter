@@ -364,6 +364,9 @@ func (s *Server) pumpConsoleRelay(
 				dt.Session = relay.id
 				dt.Stream = "in"
 				relay.addBytes(int64(len(dt.Data)), 0, now)
+				if s.deps.Metrics != nil {
+					s.deps.Metrics.ObserveThroughput("cloud", int64(len(dt.Data)), 0, 1, 0)
+				}
 				forward, err = c.NewEnvelope(c.MsgConsoleData, dt)
 			case c.MsgConsoleResize:
 				var rsz c.ConsoleResize
@@ -410,6 +413,9 @@ func (s *Server) pumpConsoleRelay(
 					var dt c.ConsoleData
 					if env.Decode(&dt) == nil {
 						relay.addBytes(0, int64(len(dt.Data)), now)
+						if s.deps.Metrics != nil {
+							s.deps.Metrics.ObserveThroughput("cloud", 0, int64(len(dt.Data)), 0, 1)
+						}
 					}
 				} else {
 					relay.touch(now)
