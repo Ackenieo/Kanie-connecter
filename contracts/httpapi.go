@@ -33,6 +33,9 @@ const (
 	RouteTaskCancel             = "/v1/tasks/{id}/cancel"
 	RouteProjectMilestones      = "/v1/projects/{id}/milestones"
 	RouteProjectPromote         = "/v1/projects/{id}/promote"
+	RouteMetrics                = "/metrics"
+	RouteMetricsSnapshot        = "/v1/metrics/snapshot"
+	RouteDashboard              = "/dashboard"
 )
 
 // CreateUserRequest creates a new team member.

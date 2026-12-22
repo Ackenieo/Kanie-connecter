@@ -61,6 +61,16 @@ const (
 	// file transfer control notifications (binary bytes travel strictly via /v1/xfer HTTP)
 	MsgXferOffer MsgType = "xfer.offer"
 	MsgXferDone  MsgType = "xfer.done"
+
+	// P2P direct tunnel signaling and async audit (data bypasses cloud when punched)
+	MsgTunnelNatReport   MsgType = "tunnel.nat_report"
+	MsgTunnelOpen        MsgType = "tunnel.open"
+	MsgTunnelOffer       MsgType = "tunnel.offer"
+	MsgTunnelAnswer      MsgType = "tunnel.answer"
+	MsgTunnelPunchPlan   MsgType = "tunnel.punch_plan"
+	MsgTunnelPunchResult MsgType = "tunnel.punch_result"
+	MsgTunnelClose       MsgType = "tunnel.close"
+	MsgTunnelAudit       MsgType = "tunnel.audit"
 )
 
 const (
@@ -205,11 +215,14 @@ type ConfirmRequest struct {
 // ---- cloud -> machine
 
 type Welcome struct {
-	Session          string      `json:"session"`
-	ServerTime       time.Time   `json:"server_time"`
-	HeartbeatSeconds int         `json:"heartbeat_seconds"`
-	LeaseSeconds     int         `json:"lease_seconds"`
-	PendingOffers    []TaskOffer `json:"pending_offers,omitempty"`
+	Session           string      `json:"session"`
+	ServerTime        time.Time   `json:"server_time"`
+	HeartbeatSeconds  int         `json:"heartbeat_seconds"`
+	LeaseSeconds      int         `json:"lease_seconds"`
+	PendingOffers     []TaskOffer `json:"pending_offers,omitempty"`
+	STUNServers       []string    `json:"stun_servers,omitempty"`
+	TicketVerifyPub   []byte      `json:"ticket_verify_pub,omitempty"`
+	TunnelIdleSeconds int         `json:"tunnel_idle_seconds,omitempty"`
 	// Abandon lists Running tasks from Hello whose lease is gone: stop them.
 	Abandon []TaskID `json:"abandon,omitempty"`
 }

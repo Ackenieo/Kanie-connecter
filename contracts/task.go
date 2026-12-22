@@ -91,13 +91,16 @@ type Task struct {
 	ParentID TaskID `json:"parent_id,omitempty"`
 	RetryOf  TaskID `json:"retry_of,omitempty"`
 	// Depth is 0 for user-submitted tasks, parent.Depth+1 for delegated ones.
-	Depth          int           `json:"depth"`
-	Source         TaskSource    `json:"source,omitempty"`
-	WorkflowRunID  WorkflowRunID `json:"workflow_run_id,omitempty"`
-	WorkflowStepID string        `json:"workflow_step_id,omitempty"`
-	CreatedBy      UserID        `json:"created_by"` // always the human; inherited by children
-	Project        ProjectID     `json:"project"`
-	Prompt         string        `json:"prompt"`
+	Depth           int           `json:"depth"`
+	Source          TaskSource    `json:"source,omitempty"`
+	WorkflowRunID   WorkflowRunID `json:"workflow_run_id,omitempty"`
+	WorkflowStepID  string        `json:"workflow_step_id,omitempty"`
+	IMSessionID     IMSessionID   `json:"im_session_id,omitempty"`
+	ResumeSessionID string        `json:"resume_session_id,omitempty"`
+	InjectedContext string        `json:"injected_context,omitempty"`
+	CreatedBy       UserID        `json:"created_by"` // always the human; inherited by children
+	Project         ProjectID     `json:"project"`
+	Prompt          string        `json:"prompt"`
 
 	// Placement.
 	TargetMachine MachineID `json:"target_machine,omitempty"` // pinned; empty = scheduler chooses
@@ -119,27 +122,32 @@ type Task struct {
 
 // TaskResult is the final outcome reported by the executing machine.
 type TaskResult struct {
-	Summary   string      `json:"summary"` // <= MaxSummaryBytes
-	Changeset ChangesetID `json:"changeset,omitempty"`
-	Error     *Error      `json:"error,omitempty"`
+	Summary           string      `json:"summary"` // <= MaxSummaryBytes
+	Changeset         ChangesetID `json:"changeset,omitempty"`
+	ProviderSessionID string      `json:"provider_session_id,omitempty"`
+	ContextBytes      int         `json:"context_bytes,omitempty"`
+	Error             *Error      `json:"error,omitempty"`
 }
 
 // SubmitRequest creates a task. ParentID set => delegation.
 type SubmitRequest struct {
-	CreatedBy      UserID        `json:"created_by"`
-	Project        ProjectID     `json:"project"`
-	Prompt         string        `json:"prompt"`
-	Source         TaskSource    `json:"source,omitempty"`
-	WorkflowRunID  WorkflowRunID `json:"workflow_run_id,omitempty"`
-	WorkflowStepID string        `json:"workflow_step_id,omitempty"`
-	TargetMachine  MachineID     `json:"target_machine,omitempty"`
-	RequiredCaps   []string      `json:"required_caps,omitempty"`
-	Client         string        `json:"client,omitempty"`
-	Model          string        `json:"model,omitempty"`
-	Effort         string        `json:"effort,omitempty"`
-	BaseChangeset  ChangesetID   `json:"base_changeset,omitempty"`
-	ParentID       TaskID        `json:"parent_id,omitempty"`
-	RetryOf        TaskID        `json:"retry_of,omitempty"`
+	CreatedBy       UserID        `json:"created_by"`
+	Project         ProjectID     `json:"project"`
+	Prompt          string        `json:"prompt"`
+	Source          TaskSource    `json:"source,omitempty"`
+	WorkflowRunID   WorkflowRunID `json:"workflow_run_id,omitempty"`
+	WorkflowStepID  string        `json:"workflow_step_id,omitempty"`
+	IMSessionID     IMSessionID   `json:"im_session_id,omitempty"`
+	ResumeSessionID string        `json:"resume_session_id,omitempty"`
+	InjectedContext string        `json:"injected_context,omitempty"`
+	TargetMachine   MachineID     `json:"target_machine,omitempty"`
+	RequiredCaps    []string      `json:"required_caps,omitempty"`
+	Client          string        `json:"client,omitempty"`
+	Model           string        `json:"model,omitempty"`
+	Effort          string        `json:"effort,omitempty"`
+	BaseChangeset   ChangesetID   `json:"base_changeset,omitempty"`
+	ParentID        TaskID        `json:"parent_id,omitempty"`
+	RetryOf         TaskID        `json:"retry_of,omitempty"`
 }
 
 // TaskEventKind enumerates streaming events from the executing machine.

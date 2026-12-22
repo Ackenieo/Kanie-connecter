@@ -22,6 +22,11 @@ const (
 	AuditConsoleClose      AuditKind = "console_close"
 	AuditXferCreate        AuditKind = "xfer.create"
 	AuditXferComplete      AuditKind = "xfer.complete"
+	AuditTunnelOpen        AuditKind = "tunnel.open"
+	AuditTunnelClose       AuditKind = "tunnel.close"
+	AuditTunnelCall        AuditKind = "tunnel.call"
+	AuditTunnelXfer        AuditKind = "tunnel.xfer"
+	AuditIMSessionRotate   AuditKind = "im.session.rotate"
 )
 
 type AuditEvent struct {
