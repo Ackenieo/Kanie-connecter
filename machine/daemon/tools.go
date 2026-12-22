@@ -78,6 +78,11 @@ func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, role c.Caller
 	}
 }
 
+// ToolCallForTest invokes a task tool directly in E2E tests (local origin, team_lead role).
+func (d *Daemon) ToolCallForTest(ctx context.Context, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+	return d.execTaskTool(ctx, nil, c.RoleTeamLead, tool, rawArgs)
+}
+
 func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, role c.CallerRole, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
