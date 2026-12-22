@@ -71,6 +71,7 @@ func main() {
 	p2pPort := flag.Int("p2p-port", 0, "persistent UDP listen port for P2P direct tunnels (0=auto)")
 	p2pIdleTTL := flag.Duration("p2p-idle-ttl", c.DefaultTunnelIdleTTL, "idle timeout before closing P2P direct tunnels")
 	stunServers := flag.String("stun-servers", "", "comma-separated extra STUN servers")
+	disableP2P := flag.Bool("disable-p2p", false, "disable P2P direct tunnels and force cloud relay only")
 	flag.Parse()
 
 	cfg := agentConfig{
@@ -94,6 +95,7 @@ func main() {
 		P2PListenPort: *p2pPort,
 		P2PIdleTTL:    p2pIdleTTL.String(),
 		STUNServers:   splitCaps(*stunServers),
+		DisableP2P:    *disableP2P,
 	}
 	if cp := strings.TrimSpace(*configPath); cp != "" {
 		loaded, err := loadAgentConfig(cp)
@@ -195,6 +197,7 @@ func main() {
 		P2PListenPort: cfg.P2PListenPort,
 		P2PIdleTTL:    idleTTL,
 		STUNServers:   cfg.STUNServers,
+		DisableP2P:    cfg.DisableP2P,
 		Metrics:       metrics,
 	}, ws)
 
@@ -259,6 +262,24 @@ func mergeAgentFlags(base, over agentConfig, setFlags map[string]bool) agentConf
 	}
 	if setFlags["log-file"] {
 		base.LogFile = over.LogFile
+	}
+	if setFlags["metrics-addr"] {
+		base.MetricsAddr = over.MetricsAddr
+	}
+	if setFlags["no-dashboard"] {
+		base.NoDashboard = over.NoDashboard
+	}
+	if setFlags["p2p-port"] {
+		base.P2PListenPort = over.P2PListenPort
+	}
+	if setFlags["p2p-idle-ttl"] {
+		base.P2PIdleTTL = over.P2PIdleTTL
+	}
+	if setFlags["stun-servers"] {
+		base.STUNServers = over.STUNServers
+	}
+	if setFlags["disable-p2p"] {
+		base.DisableP2P = over.DisableP2P
 	}
 	return base
 }

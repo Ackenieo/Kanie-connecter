@@ -161,7 +161,7 @@ func (d *Daemon) onWelcomeTunnel(ctx context.Context, w c.Welcome) {
 	if mgr == nil {
 		return
 	}
-	servers := slices.Clone(w.STUNServers)
+	servers := resolveWelcomeSTUNServers(w.STUNServers, d.cfg.CloudURL)
 	if len(servers) == 0 {
 		servers = append(servers, d.cfg.STUNServers...)
 	}
@@ -178,6 +178,31 @@ func (d *Daemon) onWelcomeTunnel(ctx context.Context, w c.Welcome) {
 		rep := mgr.BuildNatReport(pCtx)
 		_ = d.sendEnvelope(pCtx, c.MsgTunnelNatReport, rep)
 	}()
+}
+
+func resolveWelcomeSTUNServers(advertised []string, cloudURL string) []string {
+	if len(advertised) == 0 {
+		return nil
+	}
+	cloudHost := ""
+	if u, err := url.Parse(strings.TrimSpace(cloudURL)); err == nil {
+		cloudHost = u.Hostname()
+	}
+	out := make([]string, 0, len(advertised))
+	for _, raw := range advertised {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if host, port, err := net.SplitHostPort(s); err == nil {
+			if (host == "" || host == "0.0.0.0" || host == "::") && cloudHost != "" {
+				out = append(out, net.JoinHostPort(cloudHost, port))
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 func deriveDefaultSTUNServers(cloudURL string) []string {

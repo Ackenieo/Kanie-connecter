@@ -201,7 +201,7 @@ func discoverLocalAddrs(bound net.Addr) []string {
 					continue
 				}
 				ip4 := ipNet.IP.To4()
-				if ip4 == nil {
+				if ip4 == nil || isNonRoutableVirtualIPv4(ip4) {
 					continue
 				}
 				out = append(out, net.JoinHostPort(ip4.String(), portStr))
@@ -212,4 +212,15 @@ func discoverLocalAddrs(bound net.Addr) []string {
 		out = append(out, net.JoinHostPort("127.0.0.1", portStr))
 	}
 	return out
+}
+
+func isNonRoutableVirtualIPv4(ip4 net.IP) bool {
+	// Skip Clash/Mihomo fake-IP TUN (198.18.0.0/15) and link-local APIPA (169.254.0.0/16).
+	if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+		return true
+	}
+	if ip4[0] == 169 && ip4[1] == 254 {
+		return true
+	}
+	return false
 }

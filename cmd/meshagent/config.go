@@ -38,6 +38,7 @@ type agentConfig struct {
 	P2PListenPort int                 `json:"p2p_port,omitempty"`
 	P2PIdleTTL    string              `json:"p2p_idle_ttl,omitempty"`
 	STUNServers   []string            `json:"stun_servers,omitempty"`
+	DisableP2P    bool                `json:"disable_p2p,omitempty"`
 	Env           map[string]string   `json:"env,omitempty"`
 }
 
@@ -145,6 +146,9 @@ func normalizeAgentConfig(cfg agentConfig) (agentConfig, error) {
 			return cfg, c.Errorf(c.CodeInvalidArgument, "resolve key_file: %v", err)
 		}
 		cfg.KeyFile = absKey
+	}
+	if !cfg.NoDashboard && strings.TrimSpace(cfg.MetricsAddr) == "" {
+		cfg.MetricsAddr = "127.0.0.1:18761"
 	}
 	if lf := strings.TrimSpace(cfg.LogFile); lf != "" {
 		absLog, err := filepath.Abs(lf)

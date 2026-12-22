@@ -8,5 +8,5 @@ RUN apk add --no-cache git git-daemon ca-certificates curl && \
 COPY bin/meshd /usr/local/bin/meshd
 COPY bin/meshctl /usr/local/bin/meshctl
 RUN chmod +x /usr/local/bin/meshd /usr/local/bin/meshctl
-EXPOSE 8080
+EXPOSE 8080 3478/udp 3479/udp
 ENTRYPOINT ["/usr/local/bin/meshd"]
