@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,7 +153,8 @@ func injectOpenCodeHistory(ctx context.Context, paths HistoryPaths, req HistoryI
 		exp.Info = map[string]any{}
 	}
 	exp.Info["id"] = newID
-	exp.Info["title"] = fmt.Sprintf("mesh-fork-%s", newID)
+	// Preserve the source session title when forking; leave unset for fresh sessions
+	// so OpenCode assigns its own native title.
 	exp.Messages = append(exp.Messages,
 		map[string]any{
 			"info":  map[string]any{"id": "msg_" + newShortHex(6), "role": "user"},

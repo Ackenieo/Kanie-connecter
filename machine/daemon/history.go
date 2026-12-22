@@ -5,10 +5,87 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/machine/provider"
 )
+
+const (
+	pendingInjectionTTL = 20 * time.Minute
+	maxPendingInjects   = 32
+)
+
+type pendingInjection struct {
+	Client          string
+	TargetSessionID string
+	ResumeSessionID string
+	MountedText     string
+	MountPath       string
+	ExpiresAt       time.Time
+}
+
+func normalizeInjectClient(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "agyide":
+		return "agy"
+	case "gptide":
+		return "codex"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func (d *Daemon) enqueuePendingInjection(inj pendingInjection) {
+	now := d.clock.Now()
+	inj.Client = normalizeInjectClient(inj.Client)
+	if inj.ExpiresAt.IsZero() {
+		inj.ExpiresAt = now.Add(pendingInjectionTTL)
+	}
+	d.mu.Lock()
+	kept := d.pendingInjections[:0]
+	for _, cur := range d.pendingInjections {
+		if now.Before(cur.ExpiresAt) {
+			kept = append(kept, cur)
+		}
+	}
+	kept = append(kept, inj)
+	if len(kept) > maxPendingInjects {
+		kept = kept[len(kept)-maxPendingInjects:]
+	}
+	d.pendingInjections = kept
+	d.mu.Unlock()
+}
+
+func (d *Daemon) consumePendingInjections(client, resumeSessionID string) (adoptedResume string, mounted []string) {
+	norm := normalizeInjectClient(client)
+	now := d.clock.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.pendingInjections) == 0 {
+		return "", nil
+	}
+	var rest []pendingInjection
+	for _, cur := range d.pendingInjections {
+		if !now.Before(cur.ExpiresAt) {
+			continue
+		}
+		clientMatch := cur.Client == "" || cur.Client == norm
+		sessMatch := cur.TargetSessionID == "" || resumeSessionID == "" || cur.TargetSessionID == resumeSessionID
+		if clientMatch && sessMatch {
+			if adoptedResume == "" && cur.ResumeSessionID != "" {
+				adoptedResume = cur.ResumeSessionID
+			}
+			if strings.TrimSpace(cur.MountedText) != "" {
+				mounted = append(mounted, strings.TrimSpace(cur.MountedText))
+			}
+			continue
+		}
+		rest = append(rest, cur)
+	}
+	d.pendingInjections = rest
+	return adoptedResume, mounted
+}
 
 func (d *Daemon) historyPaths() provider.HistoryPaths {
 	p := d.cfg.HistoryPaths
@@ -79,6 +156,21 @@ func (d *Daemon) execSessionHistoryInject(ctx context.Context, at *activeTask, r
 	if err != nil {
 		return nil, err
 	}
+	targetClient := args.TargetClient
+	if strings.TrimSpace(targetClient) == "" {
+		targetClient = args.Client
+	}
+	inj := pendingInjection{
+		Client:          targetClient,
+		TargetSessionID: args.SessionID,
+		MountPath:       res.MountPath,
+	}
+	if res.Mode == "brief_mount" {
+		inj.MountedText = combined
+	} else if res.NewSessionID != "" {
+		inj.ResumeSessionID = res.NewSessionID
+	}
+	d.enqueuePendingInjection(inj)
 	return jsonToolResult(res)
 }
 

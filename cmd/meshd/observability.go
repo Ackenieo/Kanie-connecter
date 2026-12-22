@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"embed"
 	"net/http"
 	"strings"
@@ -25,7 +26,7 @@ func (a *apiServer) metricsAuthorized(r *http.Request) bool {
 	if a.metricsPublic || a.devNoAuth || a.isAdminRequest(r) {
 		return true
 	}
-	if a.adminToken != "" && r.URL.Query().Get("token") == a.adminToken {
+	if a.adminToken != "" && subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("token")), []byte(a.adminToken)) == 1 {
 		return true
 	}
 	tok, ok := bearerToken(r.Header.Get("Authorization"))

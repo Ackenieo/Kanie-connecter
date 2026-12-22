@@ -67,10 +67,15 @@ func parseOpenCodeSupportedFlags(helpText string) openCodeFlags {
 	}
 }
 
-func buildOpenCodeArgs(flags openCodeFlags, hasMCP bool, model, effort string) []string {
+func buildOpenCodeArgs(flags openCodeFlags, hasMCP bool, model, effort string, resumeSessionID ...string) []string {
 	args := []string{
 		"run",
 		"--format", "json",
+	}
+	if len(resumeSessionID) > 0 {
+		if sid := strings.TrimSpace(resumeSessionID[0]); sid != "" {
+			args = append(args, "--session", sid)
+		}
 	}
 	if m := strings.TrimSpace(model); m != "" {
 		if e := strings.TrimSpace(effort); e != "" && !strings.Contains(m, "#") {
@@ -95,7 +100,7 @@ func buildOpenCodeArgs(flags openCodeFlags, hasMCP bool, model, effort string) [
 func (p *OpenCodeProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, error) {
 	flags := p.detectFlags(ctx)
 	hasMCP := len(spec.MCPServers) > 0
-	args := buildOpenCodeArgs(flags, hasMCP, spec.Model, spec.Effort)
+	args := buildOpenCodeArgs(flags, hasMCP, spec.Model, spec.Effort, spec.ResumeSessionID)
 	env := cloneEnv(spec.Env)
 	if hasMCP {
 		raw, err := FormatOpenCodeConfigJSON(spec.MCPServers)
@@ -115,35 +120,48 @@ func (p *OpenCodeProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, 
 
 func parseOpenCodeLine(line string) []Event {
 	var msg struct {
-		Type  string `json:"type"`
-		Error string `json:"error"`
-		Part  struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-			Tool string `json:"tool"`
+		Type      string `json:"type"`
+		SessionID string `json:"sessionID"`
+		SessionId string `json:"session_id"`
+		Error     string `json:"error"`
+		Part      struct {
+			Type      string `json:"type"`
+			Text      string `json:"text"`
+			Tool      string `json:"tool"`
+			SessionID string `json:"sessionID"`
 		} `json:"part"`
 	}
 	if err := json.Unmarshal([]byte(line), &msg); err != nil {
 		return []Event{{Kind: "text", Text: line}}
 	}
+	var out []Event
+	sid := strings.TrimSpace(msg.SessionID)
+	if sid == "" {
+		sid = strings.TrimSpace(msg.SessionId)
+	}
+	if sid == "" {
+		sid = strings.TrimSpace(msg.Part.SessionID)
+	}
+	if sid != "" {
+		out = append(out, Event{Kind: "session_init", SessionID: sid})
+	}
 
 	switch msg.Type {
 	case "text":
 		if msg.Part.Text != "" {
-			return []Event{{Kind: "text", Text: msg.Part.Text}}
+			out = append(out, Event{Kind: "text", Text: msg.Part.Text})
 		}
 	case "tool_use":
 		if msg.Part.Tool != "" {
-			return []Event{openCodeToolEvent(msg.Part.Tool)}
+			out = append(out, openCodeToolEvent(msg.Part.Tool))
 		}
 	case "error":
 		if msg.Error != "" {
-			return []Event{{Kind: "text", Text: msg.Error}}
+			out = append(out, Event{Kind: "text", Text: msg.Error})
 		}
 	case "step_start", "step_finish":
-		return nil
 	}
-	return nil
+	return out
 }
 
 func openCodeToolEvent(name string) Event {

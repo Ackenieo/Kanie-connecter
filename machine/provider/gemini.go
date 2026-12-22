@@ -50,19 +50,24 @@ func (p *GeminiProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, er
 
 func parseGeminiLine(line string) []Event {
 	var msg struct {
-		Type     string `json:"type"`
-		Role     string `json:"role"`
-		Content  string `json:"content"`
-		Text     string `json:"text"`
-		Response string `json:"response"`
-		ToolName string `json:"tool_name"`
-		Name     string `json:"name"`
+		Type      string `json:"type"`
+		SessionID string `json:"session_id"`
+		Role      string `json:"role"`
+		Content   string `json:"content"`
+		Text      string `json:"text"`
+		Response  string `json:"response"`
+		ToolName  string `json:"tool_name"`
+		Name      string `json:"name"`
 	}
 	if err := json.Unmarshal([]byte(line), &msg); err != nil {
 		return []Event{{Kind: "text", Text: line}}
 	}
 
 	switch msg.Type {
+	case "init":
+		if sid := strings.TrimSpace(msg.SessionID); sid != "" {
+			return []Event{{Kind: "session_init", SessionID: sid}}
+		}
 	case "message":
 		if msg.Role != "user" && msg.Content != "" {
 			return []Event{{Kind: "text", Text: msg.Content}}

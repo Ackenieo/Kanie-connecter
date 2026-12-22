@@ -46,6 +46,9 @@ func (p *ClaudeProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, er
 	if mcpPath != "" {
 		args = append(args, "--mcp-config", mcpPath)
 	}
+	if r := strings.TrimSpace(spec.ResumeSessionID); r != "" {
+		args = append(args, "--resume", r)
+	}
 	if m := strings.TrimSpace(spec.Model); m != "" {
 		args = append(args, "--model", m)
 	}
@@ -58,11 +61,12 @@ func (p *ClaudeProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, er
 
 func parseClaudeLine(line string) []Event {
 	var msg struct {
-		Type    string `json:"type"`
-		Text    string `json:"text"`
-		Name    string `json:"name"`
-		Result  string `json:"result"`
-		Message struct {
+		Type      string `json:"type"`
+		SessionID string `json:"session_id"`
+		Text      string `json:"text"`
+		Name      string `json:"name"`
+		Result    string `json:"result"`
+		Message   struct {
 			Content []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -79,6 +83,10 @@ func parseClaudeLine(line string) []Event {
 	}
 
 	switch msg.Type {
+	case "system", "init":
+		if sid := strings.TrimSpace(msg.SessionID); sid != "" {
+			return []Event{{Kind: "session_init", SessionID: sid}}
+		}
 	case "assistant":
 		var out []Event
 		for _, block := range msg.Message.Content {
@@ -103,9 +111,14 @@ func parseClaudeLine(line string) []Event {
 	case "tool_call":
 		return []Event{{Kind: "tool_call", Text: msg.Name}}
 	case "result":
-		if msg.Result != "" {
-			return []Event{{Kind: "text", Text: msg.Result}}
+		var out []Event
+		if sid := strings.TrimSpace(msg.SessionID); sid != "" {
+			out = append(out, Event{Kind: "session_init", SessionID: sid})
 		}
+		if msg.Result != "" {
+			out = append(out, Event{Kind: "text", Text: msg.Result})
+		}
+		return out
 	case "text":
 		if msg.Text != "" {
 			return []Event{{Kind: "text", Text: msg.Text}}

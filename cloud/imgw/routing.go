@@ -329,12 +329,30 @@ func (g *Gateway) handleCtx(ctx context.Context, in c.IMInbound) {
 	} else if r.MachineID != "" {
 		machineDesc = string(r.MachineID) + " (unavailable)"
 	}
-	g.reply(ctx, in.Chat, fmt.Sprintf("当前 IM 路由配置:\n- machine: %s\n- client: %s\n- model: %s\n- effort: %s\n- default_workflow: %s",
+	msg := fmt.Sprintf("当前 IM 路由配置:\n- machine: %s\n- client: %s\n- model: %s\n- effort: %s\n- default_workflow: %s",
 		machineDesc,
 		displayOrDefault(r.Client, "auto"),
 		displayOrDefault(r.Model, "default"),
 		displayOrDefault(r.Effort, "default"),
-		displayOrDefault(r.DefaultWorkflow, "off")))
+		displayOrDefault(r.DefaultWorkflow, "off"))
+	if g.deps.IMSessions != nil {
+		if sess, ok, err := g.deps.IMSessions.GetActiveIMSession(ctx, user.ID, r.MachineID, r.Client); err == nil && ok {
+			left := g.sessionIdleTTL() - g.now().Sub(sess.LastActiveAt)
+			if left < 0 {
+				left = 0
+			}
+			msg += fmt.Sprintf("\n当前活跃会话:\n- session: %s\n- provider_session: %s\n- project: %s\n- turns: %d / %d\n- context_bytes: %d / %d\n- idle_left: %s",
+				sess.ID,
+				displayOrDefault(sess.ProviderSessionID, "(new)"),
+				sess.ProjectID,
+				sess.TurnCount, g.sessionMaxTurns(),
+				sess.ContextBytes, g.sessionMaxBytes(),
+				left.Round(1e9))
+		} else {
+			msg += "\n当前活跃会话: (none, next message starts fresh; /new resets)"
+		}
+	}
+	g.reply(ctx, in.Chat, msg)
 }
 
 func (g *Gateway) resolveEffectiveRoutingMachine(r c.UserRouting, aliases []c.MachineAlias) (c.MachineAlias, bool) {

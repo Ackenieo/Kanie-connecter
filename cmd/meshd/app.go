@@ -196,17 +196,26 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 	} else {
 		wfSrv = workflow.NewInMemory(wfDeps)
 	}
+	var imSessions c.IMSessionStore
+	if pool != nil {
+		imSessions = identity.NewPostgresIMSessions(pool, clock)
+	} else {
+		imSessions = fakes.NewIMSessions()
+	}
+
 	gw = imgw.NewGateway(imgw.Config{TelegramBotToken: cfg.TelegramBotToken}, imgw.Deps{
-		IM:        imAdapter,
-		Dir:       dir,
-		Tasks:     tasks,
-		Audit:     audit,
-		Clock:     clock,
-		Grants:    grants,
-		BootKey:   bootKey,
-		Routing:   dir,
-		Workflows: wfSrv,
-		OnlineFn:  func(id c.MachineID) bool { return brokerSrv != nil && brokerSrv.Broker().Online(id) },
+		IM:         imAdapter,
+		Dir:        dir,
+		Tasks:      tasks,
+		Mem:        mem,
+		IMSessions: imSessions,
+		Audit:      audit,
+		Clock:      clock,
+		Grants:     grants,
+		BootKey:    bootKey,
+		Routing:    dir,
+		Workflows:  wfSrv,
+		OnlineFn:   func(id c.MachineID) bool { return brokerSrv != nil && brokerSrv.Broker().Online(id) },
 		OnTaskSubmitted: func(ctx context.Context, task c.Task) {
 			if brokerSrv != nil {
 				brokerSrv.NotifyOffer(ctx, task)
@@ -242,7 +251,6 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 	}
 
 	metrics := c.NewMetricsRegistry("meshd", "cloud", "meshd", clock)
-	imSessions := fakes.NewIMSessions()
 
 	var stunSrv *stun.Server
 	var advertisedSTUN []string
@@ -279,6 +287,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Metrics:        metrics,
 		STUNServers:    advertisedSTUN,
 		OnTaskProgress: onProgress,
+		OnTaskTerminal: gw.RecordTaskTerminal,
 	}
 	router := broker.NewRouter(bDeps)
 	brokerSrv = broker.NewServer(bDeps, router)

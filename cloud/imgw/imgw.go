@@ -26,6 +26,9 @@ const ConfirmTimeout = 5 * time.Minute
 type Config struct {
 	TelegramBotToken string
 	DefaultProject   c.ProjectID
+	SessionIdleTTL   time.Duration
+	SessionMaxBytes  int
+	SessionMaxTurns  int
 }
 
 // Deps bundles the cloud services consumed by the IM gateway.
@@ -36,6 +39,8 @@ type Deps struct {
 		c.DirectoryAdmin
 	}
 	Tasks            c.TaskService
+	Mem              c.Memory
+	IMSessions       c.IMSessionStore
 	Audit            c.AuditSink
 	Clock            c.Clock
 	Grants           c.GrantStore

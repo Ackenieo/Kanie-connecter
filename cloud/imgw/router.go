@@ -62,7 +62,7 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "":
 		return
 	case "start", "help":
-		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /mesh <alias|auto>, /clt <client>, /md <model>, /eft <level>, /ctx, /flowcreate <name> <arrangement>, /flowlist [name], /flowdel <name>, /flow <name> <prompt>, /flow default <name|off>, /task <prompt>, /status <id>, /cancel <id>, /key, /push <machine> <dst_path> (or send a plain message / file after binding).")
+		g.reply(ctx, in.Chat, "Machine Mesh bot ready. Commands: /bind <code>, /mesh <alias|auto>, /clt <client>, /md <model>, /eft <level>, /ctx, /new, /flowcreate <name> <arrangement>, /flowlist [name], /flowdel <name>, /flow <name> <prompt>, /flow default <name|off>, /task <prompt>, /status <id>, /cancel <id>, /key, /push <machine> <dst_path> (or send a plain message / file after binding).")
 	case "bind":
 		g.handleBind(ctx, in)
 	case "mesh":
@@ -75,6 +75,8 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 		g.handleEffort(ctx, in)
 	case "ctx":
 		g.handleCtx(ctx, in)
+	case "new":
+		g.handleNewSession(ctx, in)
 	case "flowcreate":
 		g.handleFlowCreate(ctx, in)
 	case "flowlist":
@@ -94,7 +96,7 @@ func (g *Gateway) handleInbound(ctx context.Context, in c.IMInbound) {
 	case "push":
 		g.handlePush(ctx, in)
 	default:
-		g.reply(ctx, in.Chat, "unknown command; available: /bind, /mesh, /clt, /md, /eft, /ctx, /flowcreate, /flowlist, /flowdel, /flow, /task, /status, /cancel, /key, /push")
+		g.reply(ctx, in.Chat, "unknown command; available: /bind, /mesh, /clt, /md, /eft, /ctx, /new, /flowcreate, /flowlist, /flowdel, /flow, /task, /status, /cancel, /key, /push")
 	}
 }
 
@@ -270,23 +272,23 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
 		return
 	}
 
-	proj := g.cfg.DefaultProject
-	if proj == "" {
-		proj = c.NewProjectID()
-	}
 	routing, _ := g.loadUserRouting(ctx, user)
 	if routing.DefaultWorkflow != "" && g.deps.Workflows != nil {
 		g.startWorkflowFromIM(ctx, in, user, routing.DefaultWorkflow, prompt)
 		return
 	}
+	sess, _ := g.resolveOrRotateIMSession(ctx, user, routing)
 	task, err := g.deps.Tasks.Submit(ctx, c.SubmitRequest{
-		CreatedBy:     user.ID,
-		Project:       proj,
-		Prompt:        prompt,
-		TargetMachine: routing.MachineID,
-		Client:        routing.Client,
-		Model:         routing.Model,
-		Effort:        routing.Effort,
+		CreatedBy:       user.ID,
+		Project:         sess.ProjectID,
+		Prompt:          prompt,
+		IMSessionID:     sess.ID,
+		ResumeSessionID: sess.ProviderSessionID,
+		BaseChangeset:   sess.LastChangeset,
+		TargetMachine:   routing.MachineID,
+		Client:          routing.Client,
+		Model:           routing.Model,
+		Effort:          routing.Effort,
 	})
 	if err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("task rejected: %s", safeErrorText(err)))

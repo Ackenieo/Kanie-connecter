@@ -63,20 +63,21 @@ type Daemon struct {
 	mcpBin string
 	keys   *KeyStore
 
-	mu             sync.Mutex
-	tasks          map[c.TaskID]*activeTask
-	agents         map[string]*subAgent
-	subagentMCP    map[string]subagentEntry
-	consoles       map[c.ConsoleID]*daemonConsole
-	pendingCalls   map[c.ToolCallID]chan c.CallResponse
-	pendingMesh    map[c.MessageID]chan c.MeshResponse
-	pendingConfirm map[c.ConfirmID]chan c.ConfirmResult
-	cachedProjs    map[c.ProjectID]bool
-	conn           *wsSession
-	tunnelMgr      *tunnel.Manager
-	mcpBaseURL     string
-	localSecret    string
-	killed         bool
+	mu                sync.Mutex
+	tasks             map[c.TaskID]*activeTask
+	agents            map[string]*subAgent
+	subagentMCP       map[string]subagentEntry
+	consoles          map[c.ConsoleID]*daemonConsole
+	pendingCalls      map[c.ToolCallID]chan c.CallResponse
+	pendingMesh       map[c.MessageID]chan c.MeshResponse
+	pendingConfirm    map[c.ConfirmID]chan c.ConfirmResult
+	cachedProjs       map[c.ProjectID]bool
+	conn              *wsSession
+	tunnelMgr         *tunnel.Manager
+	pendingInjections []pendingInjection
+	mcpBaseURL        string
+	localSecret       string
+	killed            bool
 
 	wg sync.WaitGroup
 }

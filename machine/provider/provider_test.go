@@ -286,7 +286,7 @@ func TestStartCLISessionWithIO_PreservesMultilineUTF8Stdin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	want := "[Mesh Authority Runtime] line 1\n\n有几台机器目前可用\n第三行 & | > <"
+	want := "有几台机器目前可用\n第三行 & | > <\n\n---\n[Mesh Authority Runtime] line 1"
 	sess, err := startCLISessionWithIO(ctx, os.Args[0], []string{"-test.run=TestHelperProcess"}, SpawnSpec{
 		Env: map[string]string{
 			"GO_WANT_HELPER_PROCESS": "1",
