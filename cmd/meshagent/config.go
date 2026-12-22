@@ -17,23 +17,29 @@ const (
 )
 
 type agentConfig struct {
-	CloudURL     string              `json:"cloud_url"`
-	VCSURL       string              `json:"vcs_url,omitempty"`
-	XferURL      string              `json:"xfer_url,omitempty"`
-	RegisterURL  string              `json:"register_url,omitempty"`
-	InMemory     bool                `json:"inmemory,omitempty"`
-	WorkDir      string              `json:"workdir"`
-	FSRoots      []string            `json:"fs_roots,omitempty"`
-	Name         string              `json:"name,omitempty"`
-	Owner        c.UserID            `json:"owner,omitempty"`
-	KeyFile      string              `json:"key_file,omitempty"`
-	Provider     string              `json:"provider,omitempty"`
-	CLIs         string              `json:"clis,omitempty"`
-	ClientModels map[string][]string `json:"client_models,omitempty"`
-	MaxTasks     int                 `json:"max_tasks,omitempty"`
-	Caps         []string            `json:"caps,omitempty"`
-	LogFile      string              `json:"log_file,omitempty"`
-	Env          map[string]string   `json:"env,omitempty"`
+	CloudURL      string              `json:"cloud_url"`
+	VCSURL        string              `json:"vcs_url,omitempty"`
+	XferURL       string              `json:"xfer_url,omitempty"`
+	RegisterURL   string              `json:"register_url,omitempty"`
+	InMemory      bool                `json:"inmemory,omitempty"`
+	WorkDir       string              `json:"workdir"`
+	FSRoots       []string            `json:"fs_roots,omitempty"`
+	Name          string              `json:"name,omitempty"`
+	Owner         c.UserID            `json:"owner,omitempty"`
+	KeyFile       string              `json:"key_file,omitempty"`
+	Provider      string              `json:"provider,omitempty"`
+	CLIs          string              `json:"clis,omitempty"`
+	ClientModels  map[string][]string `json:"client_models,omitempty"`
+	MaxTasks      int                 `json:"max_tasks,omitempty"`
+	Caps          []string            `json:"caps,omitempty"`
+	LogFile       string              `json:"log_file,omitempty"`
+	MetricsAddr   string              `json:"metrics_addr,omitempty"`
+	NoDashboard   bool                `json:"no_dashboard,omitempty"`
+	P2PListenPort int                 `json:"p2p_port,omitempty"`
+	P2PIdleTTL    string              `json:"p2p_idle_ttl,omitempty"`
+	STUNServers   []string            `json:"stun_servers,omitempty"`
+	DisableP2P    bool                `json:"disable_p2p,omitempty"`
+	Env           map[string]string   `json:"env,omitempty"`
 }
 
 var capturedEnvKeys = []string{
@@ -140,6 +146,9 @@ func normalizeAgentConfig(cfg agentConfig) (agentConfig, error) {
 			return cfg, c.Errorf(c.CodeInvalidArgument, "resolve key_file: %v", err)
 		}
 		cfg.KeyFile = absKey
+	}
+	if !cfg.NoDashboard && strings.TrimSpace(cfg.MetricsAddr) == "" {
+		cfg.MetricsAddr = "127.0.0.1:18761"
 	}
 	if lf := strings.TrimSpace(cfg.LogFile); lf != "" {
 		absLog, err := filepath.Abs(lf)

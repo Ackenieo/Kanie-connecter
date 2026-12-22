@@ -25,9 +25,10 @@ type Config struct {
 // Scheduler Agent adds NewPostgres(pool, dir, cfg) in P1.
 func NewInMemory(clock c.Clock, dir c.Directory, quota int) c.TaskService {
 	t := fakes.NewTasks(clock, dir)
-	if quota > 0 {
-		t.Quota = quota
+	if quota < 0 {
+		quota = 0
 	}
+	t.Quota = quota
 	return t
 }
 

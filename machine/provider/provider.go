@@ -24,21 +24,23 @@ import (
 
 // SpawnSpec describes one coding-agent CLI invocation.
 type SpawnSpec struct {
-	Task          c.TaskID
-	Prompt        string
-	Brief         string
-	Model         string
-	Effort        string
-	WorkspaceRoot string
-	MCPConfigPath string
-	MCPServers    []MCPServerConfig
-	Env           map[string]string
+	Task            c.TaskID
+	Prompt          string
+	Brief           string
+	ResumeSessionID string
+	Model           string
+	Effort          string
+	WorkspaceRoot   string
+	MCPConfigPath   string
+	MCPServers      []MCPServerConfig
+	Env             map[string]string
 }
 
 // Event is a normalized event emitted by a running coding CLI session.
 type Event struct {
-	Kind      string // "text" | "tool_write" | "tool_call" | "exit"
+	Kind      string // "text" | "tool_write" | "tool_call" | "session_init" | "exit"
 	Text      string
+	SessionID string
 	ExitCode  int
 	WroteFile bool // triggers automatic Workspace.Snapshot in daemon
 }
@@ -305,11 +307,13 @@ func (s *cliSession) emit(ev Event) {
 	}
 }
 
+// buildFullPrompt places the user's prompt first so native CLI auto-titlers
+// name the session from the user's request rather than runtime boilerplate.
 func buildFullPrompt(spec SpawnSpec) string {
 	if spec.Brief == "" {
 		return spec.Prompt
 	}
-	return spec.Brief + "\n\n" + spec.Prompt
+	return spec.Prompt + "\n\n---\n" + spec.Brief
 }
 
 func cloneEnv(extra map[string]string) map[string]string {

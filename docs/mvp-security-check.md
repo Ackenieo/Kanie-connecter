@@ -74,7 +74,7 @@
 | 检查项 | 状态 | 证据 (`file:line`) |
 |---|---|---|
 | `go.mod` 直接依赖白名单 | **PASS** | `go.mod:5-9` 仅包含 `github.com/coder/websocket v1.8.15`、`github.com/jackc/pgx/v5 v5.13.0`、`golang.org/x/sys v0.50.0` |
-| 洁净室实现与许可证合规 | **PASS** | `LICENSE` 为 Apache-2.0；全仓未引入 `multica`、`river`、`coder` 主仓等非宽容协议代码 |
+| 洁净室实现与许可证合规 | **PASS** | `LICENSE` 已迁移为 GNU AGPLv3；现有依赖（`coder/websocket` ISC、`pgx/v5` MIT、`golang.org/x/sys` BSD-3、`quic-go` MIT）均兼容 AGPLv3 |
 | 单向依赖与无全局可变状态 | **PASS** | `cloud/*` 仅依赖 `contracts`（零跨包耦合、零 `machine/*` 引用）；`machine/*` 零生产 `cloud/*` 引用；生产代码零包级可变状态（仅 `cloud/broker/mesh_tools.go:14`、`vcs/promote.go:14`、`wsclient/git.go:13` 含只读正则，`daemon/conn.go:20` 含哨兵错误） |
 | Git 提交身份与 CI/CD 密钥卫生 | **PASS** | `git log` 中 P1 提交均由 `Ackenieo <m13435714563@163.com>` 署名且无 AI 代名；`.github/workflows/ci-deploy.yml:138-177,206-209` 通过 stdin 写 `chmod 600 .env` 并在 `always()` 清理临时 SSH 密钥 |
 | 文件行数与细节加固（非阻断） | **WARN** | `cloud/broker/session.go` (507 行)、`cloud/broker/mesh_tools.go` (427 行)、`cloud/identity/postgres.go` (414 行) 略超 400 行建议目标（均低于 600 行硬上限）；`cmd/meshd/app.go:68` 在 `DSN==""` 且 `-inmemory=false` 时会静默回退内存存储（Admin 鉴权仍 fail-closed）；`machine/wsclient/repo.go:207` 通过 `git -c http.extraHeader` 传入 Bearer Token（建议改用环境配置参数） |

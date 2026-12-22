@@ -89,6 +89,27 @@ func (d *Daemon) toolFilePush(ctx context.Context, at *activeTask, rawArgs json.
 		return c.FileTransferResult{}, c.Errorf(c.CodeInvalidArgument, "src must be a file")
 	}
 
+	// Prefer direct P2P QUIC streaming to bypass cloud disk staging.
+	if mgr := d.getTunnelManager(); mgr != nil {
+		origin := c.OriginLocal
+		var taskID c.TaskID
+		var epoch int64
+		if at != nil {
+			origin = c.OriginTask
+			taskID = at.task.ID
+			epoch = at.epoch
+		}
+		tCtx, cancel := context.WithTimeout(ctx, c.DefaultTunnelPunchTimeout+2*time.Second)
+		pt, tErr := mgr.EnsureTunnel(tCtx, args.Target, origin, taskID, epoch, d.isCloudOnline())
+		cancel()
+		if tErr == nil {
+			if directRes, dErr := mgr.PushFile(ctx, pt, srcPath, args.Dst); dErr == nil {
+				return directRes, nil
+			}
+		}
+	}
+
+	started := d.clock.Now()
 	var created c.CreateTransferResponse
 	if err := d.doXferJSON(ctx, http.MethodPost, c.RouteXferCreate, c.CreateTransferRequest{
 		FileName:    filepath.Base(srcPath),
@@ -124,6 +145,10 @@ func (d *Daemon) toolFilePush(ctx context.Context, at *activeTask, rawArgs json.
 		}
 		return c.FileTransferResult{}, err
 	}
+	if d.cfg.Metrics != nil {
+		d.cfg.Metrics.ObserveLatency(c.MetricCloudXfer, d.clock.Now().Sub(started))
+		d.cfg.Metrics.ObserveThroughput("cloud", 0, rec.Size, 0, 1)
+	}
 	return c.FileTransferResult{
 		Transfer: rec.ID,
 		SHA256:   rec.SHA256,
@@ -147,6 +172,28 @@ func (d *Daemon) toolFilePull(ctx context.Context, at *activeTask, rawArgs json.
 		return c.FileTransferResult{}, err
 	}
 
+	// Prefer direct P2P QUIC streaming to bypass cloud disk staging.
+	if mgr := d.getTunnelManager(); mgr != nil {
+		origin := c.OriginLocal
+		var taskID c.TaskID
+		var epoch int64
+		if at != nil {
+			origin = c.OriginTask
+			taskID = at.task.ID
+			epoch = at.epoch
+		}
+		tCtx, cancel := context.WithTimeout(ctx, c.DefaultTunnelPunchTimeout+2*time.Second)
+		pt, tErr := mgr.EnsureTunnel(tCtx, args.Target, origin, taskID, epoch, d.isCloudOnline())
+		cancel()
+		if tErr == nil {
+			if directRes, dErr := mgr.PullFile(ctx, pt, args.Src, dstPath); dErr == nil {
+				d.snapshotAfterWriteIfInWorkspace(ctx, at, dstPath, "auto: p2p_file_pull")
+				return directRes, nil
+			}
+		}
+	}
+
+	started := d.clock.Now()
 	var created c.CreateTransferResponse
 	if err := d.doXferJSON(ctx, http.MethodPost, c.RouteXferCreate, c.CreateTransferRequest{
 		FileName:    filepath.Base(args.Src),
@@ -172,6 +219,10 @@ func (d *Daemon) toolFilePull(ctx context.Context, at *activeTask, rawArgs json.
 		return c.FileTransferResult{}, err
 	}
 	d.snapshotAfterWriteIfInWorkspace(ctx, at, dstPath, "auto: mesh_file_pull")
+	if d.cfg.Metrics != nil {
+		d.cfg.Metrics.ObserveLatency(c.MetricCloudXfer, d.clock.Now().Sub(started))
+		d.cfg.Metrics.ObserveThroughput("cloud", size, 0, 1, 0)
+	}
 
 	return c.FileTransferResult{
 		Transfer: created.Transfer.ID,

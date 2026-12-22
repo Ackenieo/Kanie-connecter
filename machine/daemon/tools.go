@@ -78,6 +78,11 @@ func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, role c.Caller
 	}
 }
 
+// ToolCallForTest invokes a task tool directly in E2E tests (local origin, team_lead role).
+func (d *Daemon) ToolCallForTest(ctx context.Context, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+	return d.execTaskTool(ctx, nil, c.RoleTeamLead, tool, rawArgs)
+}
+
 func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, role c.CallerRole, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
@@ -275,6 +280,54 @@ func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, role c.Cal
 		timeout = time.Duration(args.TimeoutS) * time.Second
 	}
 	callID := c.NewToolCallID()
+	origin := c.OriginLocal
+	var taskID c.TaskID
+	var epoch int64
+	if at != nil {
+		origin = c.OriginTask
+		taskID = at.task.ID
+		epoch = at.epoch
+	}
+
+	// Fast path: reuse an existing direct P2P QUIC tunnel (zero cloud RTT).
+	// If no tunnel exists and cloud is online, send the first RPC via cloud
+	// immediately and upgrade to P2P asynchronously in the background.
+	if mgr := d.getTunnelManager(); mgr != nil {
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
+		if mgr.HasActiveTunnel(args.Machine) {
+			res, delivered, dErr := mgr.CallRPC(callCtx, args.Machine, callID, args.Tool, args.Arguments)
+			cancel()
+			if dErr == nil {
+				if res == nil {
+					return &c.ToolResult{}, nil
+				}
+				return truncateToolResult(res), nil
+			}
+			if delivered {
+				return nil, dErr
+			}
+		} else if !d.isCloudOnline() {
+			if _, offErr := mgr.EnsureTunnelOffline(callCtx, args.Machine); offErr == nil {
+				res, delivered, dErr := mgr.CallRPC(callCtx, args.Machine, callID, args.Tool, args.Arguments)
+				cancel()
+				if dErr == nil {
+					if res == nil {
+						return &c.ToolResult{}, nil
+					}
+					return truncateToolResult(res), nil
+				}
+				if delivered {
+					return nil, dErr
+				}
+			} else {
+				cancel()
+			}
+		} else {
+			cancel()
+			mgr.AsyncEnsureTunnel(args.Machine, origin, taskID, epoch)
+		}
+	}
+
 	ch := make(chan c.CallResponse, 1)
 	d.mu.Lock()
 	d.pendingCalls[callID] = ch
@@ -287,18 +340,16 @@ func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, role c.Cal
 
 	req := c.CallRequest{
 		Call:      callID,
-		Origin:    c.OriginLocal,
+		Origin:    origin,
 		Role:      role,
+		Task:      taskID,
+		Epoch:     epoch,
 		Target:    args.Machine,
 		Tool:      args.Tool,
 		Arguments: args.Arguments,
 		Deadline:  d.clock.Now().Add(timeout),
 	}
-	if at != nil {
-		req.Origin = c.OriginTask
-		req.Task = at.task.ID
-		req.Epoch = at.epoch
-	}
+	started := d.clock.Now()
 	if err := d.sendEnvelope(ctx, c.MsgCallRequest, req); err != nil {
 		return nil, err
 	}
@@ -307,6 +358,12 @@ func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, role c.Cal
 	defer cancel()
 	select {
 	case resp := <-ch:
+		if d.cfg.Metrics != nil {
+			d.cfg.Metrics.ObserveLatency(c.MetricCloudRPC, d.clock.Now().Sub(started))
+			if resp.Error != nil {
+				d.cfg.Metrics.IncError(string(c.CodeOf(resp.Error)))
+			}
+		}
 		if resp.Error != nil {
 			return nil, resp.Error
 		}

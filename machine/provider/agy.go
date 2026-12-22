@@ -42,6 +42,9 @@ func (p *AgyProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, error
 		"--output-format", "stream-json",
 		"--dangerously-skip-permissions",
 	}
+	if r := strings.TrimSpace(spec.ResumeSessionID); r != "" {
+		args = append(args, "--conversation", r)
+	}
 	if m := strings.TrimSpace(spec.Model); m != "" {
 		args = append(args, "--model", m)
 	}
@@ -58,7 +61,13 @@ func (p *AgyProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, error
 
 func parseAgyLine(line string) []Event {
 	var env struct {
-		Event      string `json:"event"`
+		Event          string `json:"event"`
+		ConversationID string `json:"conversation_id"`
+		SessionID      string `json:"session_id"`
+		Init           *struct {
+			ConversationID string `json:"conversation_id"`
+			SessionID      string `json:"session_id"`
+		} `json:"init"`
 		StepUpdate *struct {
 			State     string `json:"state"`
 			StepType  string `json:"step_type"`
@@ -80,6 +89,19 @@ func parseAgyLine(line string) []Event {
 
 	switch env.Event {
 	case "init":
+		sid := strings.TrimSpace(env.ConversationID)
+		if sid == "" {
+			sid = strings.TrimSpace(env.SessionID)
+		}
+		if sid == "" && env.Init != nil {
+			sid = strings.TrimSpace(env.Init.ConversationID)
+			if sid == "" {
+				sid = strings.TrimSpace(env.Init.SessionID)
+			}
+		}
+		if sid != "" {
+			return []Event{{Kind: "session_init", SessionID: sid}}
+		}
 		return nil
 	case "step_update":
 		if env.StepUpdate == nil {

@@ -87,6 +87,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return err
 	}
 	defer mcpStop()
+	d.wireMetricsProviders()
+	if err := d.startTunnelManager(ctx); err != nil {
+		return err
+	}
+	defer d.stopTunnelManager()
 
 	backoff := d.cfg.ReconnectBase
 	for {
@@ -223,6 +228,7 @@ func (d *Daemon) handleEnvelope(
 		d.setConn(sess)
 		var w c.Welcome
 		if err := env.Decode(&w); err == nil {
+			d.onWelcomeTunnel(runCtx, w)
 			d.abandonTasks(w.Abandon)
 			hbOnce.Do(func() {
 				interval := d.heartbeatInterval(w.HeartbeatSeconds)
@@ -319,6 +325,31 @@ func (d *Daemon) handleEnvelope(
 				defer d.wg.Done()
 				d.handleXferOffer(runCtx, offer)
 			}()
+		}
+	case c.MsgTunnelOffer:
+		var offer c.TunnelOffer
+		if err := env.Decode(&offer); err == nil {
+			if mgr := d.getTunnelManager(); mgr != nil {
+				d.wg.Add(1)
+				go func() {
+					defer d.wg.Done()
+					mgr.HandleOffer(runCtx, offer)
+				}()
+			}
+		}
+	case c.MsgTunnelPunchPlan:
+		var plan c.TunnelPunchPlan
+		if err := env.Decode(&plan); err == nil {
+			if mgr := d.getTunnelManager(); mgr != nil {
+				mgr.HandlePunchPlan(runCtx, plan)
+			}
+		}
+	case c.MsgTunnelClose:
+		var cl c.TunnelClose
+		if err := env.Decode(&cl); err == nil {
+			if mgr := d.getTunnelManager(); mgr != nil {
+				mgr.HandleClose(cl)
+			}
 		}
 	}
 	return nil

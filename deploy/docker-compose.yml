@@ -55,8 +55,11 @@ services:
       DATABASE_URL: postgres://mesh:${POSTGRES_PASSWORD}@postgres:5432/mesh?sslmode=disable
       MESH_ADMIN_TOKEN: ${MESH_ADMIN_TOKEN:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      MESH_STUN_PUBLIC_HOST: ${MESH_STUN_PUBLIC_HOST:-}
     ports:
       - "8080:8080"
+      - "3478:3478/udp"
+      - "3479:3479/udp"
     volumes:
       - gitrepos:/var/lib/mesh/repos
     command: ["-addr", ":8080", "-repos", "/var/lib/mesh/repos", "-max-git-packs", "3"]

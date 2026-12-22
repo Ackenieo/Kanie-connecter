@@ -118,6 +118,7 @@ func (s *Tasks) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, error)
 	t := &c.Task{
 		ID: c.NewTaskID(), ParentID: req.ParentID, RetryOf: req.RetryOf, Depth: depth,
 		Source: source, WorkflowRunID: req.WorkflowRunID, WorkflowStepID: req.WorkflowStepID,
+		IMSessionID: req.IMSessionID, ResumeSessionID: req.ResumeSessionID, InjectedContext: req.InjectedContext,
 		CreatedBy: req.CreatedBy, Project: req.Project, Prompt: req.Prompt,
 		TargetMachine: req.TargetMachine, RequiredCaps: slices.Clone(req.RequiredCaps),
 		Client: req.Client, Model: req.Model, Effort: req.Effort,
@@ -404,4 +405,22 @@ func (s *Tasks) ExpireLeases(context.Context) ([]c.TaskID, error) {
 		out = append(out, id)
 	}
 	return out, nil
+}
+
+// QueueStats implements contracts.QueueStatsProvider.
+func (s *Tasks) QueueStats() c.QueueSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var q c.QueueSnapshot
+	for _, t := range s.tasks {
+		switch t.State {
+		case c.TaskQueued:
+			q.QueuedTasks++
+		case c.TaskLeased:
+			q.LeasedTasks++
+		case c.TaskRunning:
+			q.RunningTasks++
+		}
+	}
+	return q
 }

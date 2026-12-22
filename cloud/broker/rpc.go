@@ -23,6 +23,7 @@ func (r *Router) Call(ctx context.Context, caller c.MachineID, req c.CallRequest
 // CallWithHop executes a cross-machine tool call with an explicit hop count
 // so callers/tests can verify transitive (hop > 0) rejection.
 func (r *Router) CallWithHop(ctx context.Context, callerID c.MachineID, req c.CallRequest, hop int) (*c.ToolResult, error) {
+	startedAt := r.deps.Clock.Now()
 	callCtx, cancel, err := r.withCallDeadline(ctx, req.Deadline)
 	if err != nil {
 		return nil, err
@@ -129,6 +130,12 @@ func (r *Router) CallWithHop(ctx context.Context, callerID c.MachineID, req c.Ca
 	// Any subsequent disconnect or timeout MUST return CodeOutcomeUnknown.
 	select {
 	case reply := <-pc.replyCh:
+		if r.deps.Metrics != nil {
+			r.deps.Metrics.ObserveLatency(c.MetricCloudRPC, r.deps.Clock.Now().Sub(startedAt))
+			if reply.Error != nil {
+				r.deps.Metrics.IncError(string(c.CodeOf(reply.Error)))
+			}
+		}
 		if reply.Error != nil {
 			r.recordCallAudit(ctx, callerID, user.ID, req, c.CodeOf(reply.Error), reply.Error.Message)
 			return reply.Result, reply.Error

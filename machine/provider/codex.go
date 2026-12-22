@@ -32,7 +32,11 @@ func (p *CodexProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, err
 	if e := strings.TrimSpace(spec.Effort); e != "" {
 		args = append(args, "-c", "model_reasoning_effort="+tomlString(e))
 	}
-	args = append(args, "exec", "--json", "--full-auto", "-")
+	if r := strings.TrimSpace(spec.ResumeSessionID); r != "" {
+		args = append(args, "exec", "resume", r, "--json", "--full-auto", "-")
+	} else {
+		args = append(args, "exec", "--json", "--full-auto", "-")
+	}
 	if spec.MCPConfigPath != "" {
 		env := cloneEnv(spec.Env)
 		env["MESH_MCP_CONFIG"] = spec.MCPConfigPath
@@ -43,10 +47,11 @@ func (p *CodexProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, err
 
 func parseCodexLine(line string) []Event {
 	var msg struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-		Name string `json:"name"`
-		Item struct {
+		Type     string `json:"type"`
+		ThreadID string `json:"thread_id"`
+		Text     string `json:"text"`
+		Name     string `json:"name"`
+		Item     struct {
 			Type    string `json:"type"`
 			Text    string `json:"text"`
 			Command string `json:"command"`
@@ -61,6 +66,10 @@ func parseCodexLine(line string) []Event {
 	}
 
 	switch msg.Type {
+	case "thread.started":
+		if sid := strings.TrimSpace(msg.ThreadID); sid != "" {
+			return []Event{{Kind: "session_init", SessionID: sid}}
+		}
 	case "item.completed", "item.started":
 		switch strings.ToLower(msg.Item.Type) {
 		case "file_change", "patch":

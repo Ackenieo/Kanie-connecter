@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>meshagent · 本地实时面板</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b1020; --card:#131b31; --line:#24304f; --text:#e5ecff; --muted:#8fa0c7; --ok:#34d399; --p2p:#22d3ee; --accent:#60a5fa; --bad:#f87171; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:12px 18px; border-bottom:1px solid var(--line); background:#0f1629; }
+  h1 { margin:0; font-size:15px; }
+  .pill { padding:2px 10px; border-radius:999px; font-size:12px; background:#1e2a4a; color:var(--ok); }
+  .pill.off { color:var(--bad); }
+  main { max-width:1160px; margin:0 auto; padding:16px 18px 28px; display:grid; gap:14px; }
+  .grid4 { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; }
+  .grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .label { color:var(--muted); font-size:12px; margin-bottom:4px; }
+  .val { font-size:22px; font-weight:700; }
+  .sub { font-size:12px; color:var(--muted); }
+  canvas { width:100%; height:120px; display:block; margin-top:6px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  .tag-p2p { color:var(--p2p); font-weight:600; }
+  .tag-cloud { color:var(--accent); font-weight:600; }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>meshagent 本地面板 <span id="node" class="muted"></span></h1>
+  <span id="state" class="pill">连接中</span>
+</header>
+<main>
+  <section class="grid4">
+    <div class="card"><div class="label">活跃 P2P 隧道</div><div id="m-tunnels" class="val tag-p2p">0</div><div id="m-up" class="sub">运行 0s</div></div>
+    <div class="card"><div class="label">运行任务 / 发送队列</div><div id="m-queue" class="val">0 / 0</div><div id="m-qcap" class="sub">容量: 0</div></div>
+    <div class="card"><div class="label">活跃会话 (Agent / Console)</div><div id="m-sess" class="val">0 / 0</div><div id="m-err" class="sub">错误累计: 0</div></div>
+    <div class="card"><div class="label">P2P RPC P95 / Cloud P95</div><div id="m-p95" class="val">0 / 0 ms</div><div id="m-upd" class="sub">—</div></div>
+  </section>
+  <section class="grid2">
+    <div class="card"><div class="label">P95 延迟 (ms) — <span class="tag-p2p">P2P</span> vs <span class="tag-cloud">Cloud</span></div><canvas id="latChart" width="520" height="120"></canvas></div>
+    <div class="card"><div class="label">吞吐 (B/s) — <span class="tag-p2p">P2P</span> vs <span class="tag-cloud">Cloud</span></div><canvas id="tpChart" width="520" height="120"></canvas></div>
+  </section>
+  <section class="card">
+    <div class="label">延迟分位数 (P50 / P95 / P99 / Avg ms)</div>
+    <table><thead><tr><th>指标</th><th>样本</th><th>P50</th><th>P95</th><th>P99</th><th>Avg</th></tr></thead><tbody id="latBody"></tbody></table>
+  </section>
+  <section class="card">
+    <div class="label">活跃 P2P 隧道 (空闲超时自动关闭)</div>
+    <table><thead><tr><th>对端</th><th>模式 / 策略</th><th>地址</th><th>RTT</th><th>空闲倒计时</th><th>收 / 发</th></tr></thead><tbody id="tunBody"><tr><td colspan="6" class="muted">暂无活跃隧道</td></tr></tbody></table>
+  </section>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const hist = { p2pLat: [], cloudLat: [], p2pTp: [], cloudTp: [] };
+const MAX_PTS = 40;
+function push(a,v){ a.push(v); if(a.length>MAX_PTS) a.shift(); }
+function fmt(n){ if(n>=1<<20) return (n/(1<<20)).toFixed(2)+" MiB"; if(n>=1<<10) return (n/(1<<10)).toFixed(1)+" KiB"; return n+" B"; }
+function draw(cv,s1,c1,s2,c2){
+  const ctx=cv.getContext("2d"),w=cv.width,h=cv.height; ctx.clearRect(0,0,w,h);
+  const maxV=Math.max(1,...s1,...s2);
+  const line=(a,c)=>{ if(a.length<2)return; ctx.strokeStyle=c; ctx.lineWidth=2; ctx.beginPath(); a.forEach((v,i)=>{ const x=(i/(MAX_PTS-1))*(w-8)+4,y=h-8-(v/maxV)*(h-18); i?ctx.lineTo(x,y):ctx.moveTo(x,y); }); ctx.stroke(); };
+  line(s1,c1); line(s2,c2); ctx.fillStyle="#8fa0c7"; ctx.font="11px monospace"; ctx.fillText("max "+maxV.toFixed(1),6,13);
+}
+async function tick(){
+  try {
+    const r = await fetch("/api/metrics", { signal: AbortSignal.timeout(2500) });
+    const d = await r.json();
+    el("node").textContent = d.node_name || d.node_id || "";
+    const st = el("state"); st.textContent = "云端: " + (d.cloud_state || "unknown"); st.className = "pill" + (d.cloud_state==="online"?"":" off");
+    el("m-tunnels").textContent = d.sessions.active_p2p_tunnels;
+    el("m-up").textContent = "运行 " + d.uptime_seconds + "s";
+    el("m-queue").textContent = d.queue.running_tasks + " / " + d.queue.outbound_queue_depth;
+    el("m-qcap").textContent = "发送队列容量: " + d.queue.outbound_queue_cap;
+    el("m-sess").textContent = d.sessions.active_agent_sessions + " / " + d.sessions.active_consoles;
+    el("m-err").textContent = "错误累计: " + Object.values(d.error_counts||{}).reduce((a,b)=>a+b,0);
+    el("m-upd").textContent = new Date().toLocaleTimeString("zh-CN",{hour12:false});
+    const lm={};
+    el("latBody").innerHTML=(d.latency||[]).map(l=>{ lm[l.series]=l; return `<tr><td class="${l.series.startsWith("p2p")?"tag-p2p":"tag-cloud"}">${l.series}</td><td>${l.count}</td><td>${l.p50_ms.toFixed(2)}</td><td>${l.p95_ms.toFixed(2)}</td><td>${l.p99_ms.toFixed(2)}</td><td>${l.avg_ms.toFixed(2)}</td></tr>`; }).join("");
+    el("m-p95").textContent = ((lm.p2p_rpc||{}).p95_ms||0).toFixed(1)+" / "+((lm.cloud_rpc||{}).p95_ms||0).toFixed(1)+" ms";
+    const tm={}; (d.throughput||[]).forEach(t=>tm[t.channel]=t);
+    const ts=d.sessions.tunnels||[];
+    el("tunBody").innerHTML=ts.length===0?`<tr><td colspan="6" class="muted">暂无活跃隧道</td></tr>`:ts.map(t=>`<tr><td>${t.peer_machine}</td><td>${t.mode} / ${t.strategy||"—"}</td><td>${t.peer_addr||"—"}</td><td>${t.last_rtt_ms.toFixed(1)}ms</td><td>${t.idle_left_seconds}s / ${t.idle_seconds}s</td><td>${fmt(t.bytes_recv)} / ${fmt(t.bytes_sent)}</td></tr>`).join("");
+    push(hist.p2pLat,(lm.p2p_rpc||{}).p95_ms||0); push(hist.cloudLat,(lm.cloud_rpc||{}).p95_ms||0);
+    push(hist.p2pTp,((tm.p2p||{}).in_bytes_per_sec||0)+((tm.p2p||{}).out_bytes_per_sec||0));
+    push(hist.cloudTp,((tm.cloud||{}).in_bytes_per_sec||0)+((tm.cloud||{}).out_bytes_per_sec||0));
+    draw(el("latChart"),hist.p2pLat,"#22d3ee",hist.cloudLat,"#60a5fa");
+    draw(el("tpChart"),hist.p2pTp,"#22d3ee",hist.cloudTp,"#60a5fa");
+  } catch { el("state").textContent="代理不可用"; el("state").className="pill off"; }
+}
+tick(); setInterval(tick, 1500);
+</script>
+</body>
+</html>

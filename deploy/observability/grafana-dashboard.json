@@ -1,0 +1,38 @@
+{
+  "title": "Machine Mesh Observability",
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Message Latency Quantiles (P50 / P95 / P99 ms)",
+      "targets": [
+        { "expr": "mesh_latency_ms{series=~\"p2p_rpc|cloud_rpc\"}" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Throughput (Bytes/s P2P vs Cloud)",
+      "targets": [
+        { "expr": "mesh_throughput_bytes_per_sec" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Queue Depth (Tasks & Outbound)",
+      "targets": [
+        { "expr": "mesh_queue_depth" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Active Sessions & P2P Tunnels",
+      "targets": [
+        { "expr": "mesh_active_sessions" }
+      ]
+    }
+  ]
+}

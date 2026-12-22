@@ -136,6 +136,19 @@ func TestPostgresSubmitQuotaAndDelegation(t *testing.T) {
 	}
 }
 
+func TestPostgresUnlimitedQuotaWhenZero(t *testing.T) {
+	ctx := context.Background()
+	tasks, dir, _ := newTestEnv(t, 0)
+
+	alice, _ := dir.CreateUser(ctx, "alice", c.RoleMember)
+	proj := c.NewProjectID()
+	for i := range c.DefaultUserQuota + 2 {
+		if _, err := tasks.Submit(ctx, c.SubmitRequest{CreatedBy: alice.ID, Project: proj, Prompt: "unlimited"}); err != nil {
+			t.Fatalf("task %d rejected under unlimited quota: %v", i+1, err)
+		}
+	}
+}
+
 func TestPostgresOffersAffinityAndCaps(t *testing.T) {
 	ctx := context.Background()
 	tasks, dir, clk := newTestEnv(t, 10)

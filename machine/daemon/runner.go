@@ -83,20 +83,38 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	mcpURL := d.taskMCPURL(at.task.ID)
 	mcpServers := d.buildTaskMCPServers(mcpURL)
 
-	briefText := d.buildAuthorityBrief(brief)
-	sess, err := d.spawnTaskProvider(ctx, at, provider.SpawnSpec{
-		Task:          at.task.ID,
-		Prompt:        at.task.Prompt,
-		Brief:         briefText,
-		Model:         at.task.Model,
-		Effort:        at.task.Effort,
-		WorkspaceRoot: wsHandle.Root,
-		MCPServers:    mcpServers,
+	effBackend := d.prov.Name()
+	if req := strings.TrimSpace(at.task.Client); req != "" {
+		effBackend = c.LogicalClientBackend(req)
+	}
+	resumeID := strings.TrimSpace(at.task.ResumeSessionID)
+	adoptedResume, mountedTexts := d.consumePendingInjections(effBackend, resumeID)
+	if resumeID == "" && adoptedResume != "" {
+		resumeID = adoptedResume
+	}
+
+	var extraCtx []string
+	if t := strings.TrimSpace(at.task.InjectedContext); t != "" {
+		extraCtx = append(extraCtx, t)
+	}
+	extraCtx = append(extraCtx, mountedTexts...)
+
+	briefText := d.buildAuthorityBriefForTurn(brief, resumeID != "", extraCtx)
+	spec := provider.SpawnSpec{
+		Task:            at.task.ID,
+		Prompt:          at.task.Prompt,
+		Brief:           briefText,
+		ResumeSessionID: resumeID,
+		Model:           at.task.Model,
+		Effort:          at.task.Effort,
+		WorkspaceRoot:   wsHandle.Root,
+		MCPServers:      mcpServers,
 		Env: map[string]string{
 			"MESH_MCP_URL": mcpURL,
 			"MESH_TASK_ID": string(at.task.ID),
 		},
-	})
+	}
+	sess, err := d.spawnTaskProvider(ctx, at, spec)
 	if err != nil {
 		d.sendTaskResult(at, c.TaskFailed, c.TaskResult{
 			Summary: "failed to spawn provider",
@@ -112,16 +130,28 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	})
 	defer stopCancelWatch()
 
-	lastSummary, exitCode, sawExit := d.streamTaskEvents(ctx, at, sess)
+	lastSummary, provSessID, ctxBytes, exitCode, sawExit := d.streamTaskEvents(ctx, at, sess)
 	if ctx.Err() != nil {
 		cancelWaitCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = sess.Cancel(cancelWaitCtx)
 		cancel()
 		d.sendTaskResult(at, c.TaskCancelled, c.TaskResult{
-			Summary:   "task cancelled",
-			Changeset: at.getHead(),
+			Summary:           "task cancelled",
+			Changeset:         at.getHead(),
+			ProviderSessionID: provSessID,
+			ContextBytes:      ctxBytes,
 		})
 		return
+	}
+	// If resuming a stale local session failed with no output, retry once fresh.
+	if resumeID != "" && (!sawExit || exitCode != 0) && strings.TrimSpace(lastSummary) == "" {
+		d.emitTaskEvent(ctx, at, c.EventProgress, fmt.Sprintf("resume session %s failed; retrying fresh session", resumeID), nil)
+		spec.ResumeSessionID = ""
+		spec.Brief = d.buildAuthorityBriefForTurn(brief, false, extraCtx)
+		if freshSess, fErr := d.spawnTaskProvider(ctx, at, spec); fErr == nil {
+			at.setSession(freshSess)
+			lastSummary, provSessID, ctxBytes, exitCode, sawExit = d.streamTaskEvents(ctx, at, freshSess)
+		}
 	}
 
 	snapCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -140,10 +170,15 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 	if len(lastSummary) > c.MaxSummaryBytes {
 		lastSummary = lastSummary[:c.MaxSummaryBytes]
 	}
+	if provSessID == "" {
+		provSessID = resumeID
+	}
 	d.sendTaskResult(at, state, c.TaskResult{
-		Summary:   lastSummary,
-		Changeset: at.getHead(),
-		Error:     resErr,
+		Summary:           lastSummary,
+		Changeset:         at.getHead(),
+		ProviderSessionID: provSessID,
+		ContextBytes:      ctxBytes,
+		Error:             resErr,
 	})
 }
 
@@ -193,14 +228,19 @@ func (d *Daemon) spawnTaskProvider(ctx context.Context, at *activeTask, spec pro
 	return nil, primaryErr
 }
 
-func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess provider.Session) (lastSummary string, exitCode int, sawExit bool) {
+func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess provider.Session) (lastSummary, providerSessionID string, ctxBytes, exitCode int, sawExit bool) {
 	for ev := range sess.Events() {
 		if ctx.Err() != nil {
 			break
 		}
 		switch ev.Kind {
+		case "session_init":
+			if sid := strings.TrimSpace(ev.SessionID); sid != "" && providerSessionID == "" {
+				providerSessionID = sid
+			}
 		case "text":
 			if ev.Text != "" {
+				ctxBytes += len(ev.Text)
 				lastSummary = ev.Text
 				d.emitTaskEvent(ctx, at, c.EventProgress, ev.Text, nil)
 			}
@@ -216,7 +256,7 @@ func (d *Daemon) streamTaskEvents(ctx context.Context, at *activeTask, sess prov
 			sawExit = true
 		}
 	}
-	return lastSummary, exitCode, sawExit
+	return lastSummary, providerSessionID, ctxBytes, exitCode, sawExit
 }
 
 func (d *Daemon) buildTaskMCPServers(mcpURL string) []provider.MCPServerConfig {
@@ -232,18 +272,29 @@ func (d *Daemon) buildTaskMCPServers(mcpURL string) []provider.MCPServerConfig {
 }
 
 func (d *Daemon) buildAuthorityBrief(brief *c.Brief) string {
+	return d.buildAuthorityBriefForTurn(brief, false, nil)
+}
+
+func (d *Daemon) buildAuthorityBriefForTurn(brief *c.Brief, resumed bool, extraCtx []string) string {
 	var parts []string
-	cliList := strings.Join(d.cfg.AvailableCLIs, ", ")
-	if cliList == "" {
-		cliList = d.prov.Name()
+	if !resumed {
+		cliList := strings.Join(d.cfg.AvailableCLIs, ", ")
+		if cliList == "" {
+			cliList = d.prov.Name()
+		}
+		parts = append(parts, fmt.Sprintf(
+			"[Mesh Authority Runtime] Machine=%s, authority=%s, local CLIs=[%s]. "+
+				"You have the `mesh` MCP server connected: use `mesh_machine_list` to inspect machines in the mesh, "+
+				"`mesh_delegate` / `mesh_machine_call` to work across machines, and `agent_spawn(provider, prompt)` to run another local CLI. "+
+				"Answer the user request below directly.",
+			d.cfg.MachineID, d.prov.Name(), cliList,
+		))
 	}
-	parts = append(parts, fmt.Sprintf(
-		"[Mesh Authority Runtime] Machine=%s, authority=%s, local CLIs=[%s]. "+
-			"You have the `mesh` MCP server connected: use `mesh_machine_list` to inspect machines in the mesh, "+
-			"`mesh_delegate` / `mesh_machine_call` to work across machines, and `agent_spawn(provider, prompt)` to run another local CLI. "+
-			"Answer the user request below directly.",
-		d.cfg.MachineID, d.prov.Name(), cliList,
-	))
+	for _, x := range extraCtx {
+		if t := strings.TrimSpace(x); t != "" {
+			parts = append(parts, "[Injected History Context]\n"+t)
+		}
+	}
 	if brief != nil && strings.TrimSpace(brief.Text) != "" {
 		parts = append(parts, brief.Text)
 	}

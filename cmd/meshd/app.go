@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/machine-mesh/mesh/cloud/imgw"
 	"github.com/machine-mesh/mesh/cloud/memory"
 	"github.com/machine-mesh/mesh/cloud/scheduler"
+	"github.com/machine-mesh/mesh/cloud/stun"
 	"github.com/machine-mesh/mesh/cloud/vcs"
 	"github.com/machine-mesh/mesh/cloud/workflow"
 	"github.com/machine-mesh/mesh/cloud/xfer"
@@ -36,24 +39,32 @@ type appConfig struct {
 	InMemory            bool
 	DisableOpenRegister bool
 	SweepInterval       time.Duration
+	STUNAddr            string
+	STUNAddr2           string
+	STUNPublicHost      string
+	UserQuota           int
+	MetricsPublic       bool
 }
 
 type meshApp struct {
-	mux       *http.ServeMux
-	pool      *pgxpool.Pool
-	dir       identity.Service
-	tasks     c.TaskService
-	mem       c.Memory
-	snippets  c.SnippetStore
-	audit     c.AuditSink
-	grants    c.GrantStore
-	bootKey   *bootKeyManager
-	brokerSrv *broker.Server
-	vcsSrv    *vcs.Server
-	xferSrv   *xfer.Server
-	gateway   *imgw.Gateway
-	imEnabled bool
-	sweepInt  time.Duration
+	mux        *http.ServeMux
+	pool       *pgxpool.Pool
+	dir        identity.Service
+	tasks      c.TaskService
+	mem        c.Memory
+	snippets   c.SnippetStore
+	imSessions c.IMSessionStore
+	metrics    *c.MetricsRegistry
+	stunSrv    *stun.Server
+	audit      c.AuditSink
+	grants     c.GrantStore
+	bootKey    *bootKeyManager
+	brokerSrv  *broker.Server
+	vcsSrv     *vcs.Server
+	xferSrv    *xfer.Server
+	gateway    *imgw.Gateway
+	imEnabled  bool
+	sweepInt   time.Duration
 
 	bgCancel context.CancelFunc
 	wg       sync.WaitGroup
@@ -93,7 +104,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 			return nil, err
 		}
 		dir = identity.NewPostgres(pool, clock, onRevoke)
-		tasks = scheduler.NewPostgres(pool, clock, dir, scheduler.Config{UserQuota: c.DefaultUserQuota})
+		tasks = scheduler.NewPostgres(pool, clock, dir, scheduler.Config{UserQuota: cfg.UserQuota})
 		mem = memory.NewPostgres(pool, clock)
 		var snpErr error
 		snippets, snpErr = memory.NewPostgresSnippets(pool, clock)
@@ -105,7 +116,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		grants = newPGGrants(pool, clock)
 	} else {
 		dir = identity.NewInMemory()
-		tasks = scheduler.NewInMemory(clock, dir, c.DefaultUserQuota)
+		tasks = scheduler.NewInMemory(clock, dir, cfg.UserQuota)
 		mem = memory.NewInMemory(clock)
 		snippets = memory.NewInMemorySnippets(clock)
 		audit = fakes.NewAudit(clock)
@@ -186,17 +197,26 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 	} else {
 		wfSrv = workflow.NewInMemory(wfDeps)
 	}
+	var imSessions c.IMSessionStore
+	if pool != nil {
+		imSessions = identity.NewPostgresIMSessions(pool, clock)
+	} else {
+		imSessions = fakes.NewIMSessions()
+	}
+
 	gw = imgw.NewGateway(imgw.Config{TelegramBotToken: cfg.TelegramBotToken}, imgw.Deps{
-		IM:        imAdapter,
-		Dir:       dir,
-		Tasks:     tasks,
-		Audit:     audit,
-		Clock:     clock,
-		Grants:    grants,
-		BootKey:   bootKey,
-		Routing:   dir,
-		Workflows: wfSrv,
-		OnlineFn:  func(id c.MachineID) bool { return brokerSrv != nil && brokerSrv.Broker().Online(id) },
+		IM:         imAdapter,
+		Dir:        dir,
+		Tasks:      tasks,
+		Mem:        mem,
+		IMSessions: imSessions,
+		Audit:      audit,
+		Clock:      clock,
+		Grants:     grants,
+		BootKey:    bootKey,
+		Routing:    dir,
+		Workflows:  wfSrv,
+		OnlineFn:   func(id c.MachineID) bool { return brokerSrv != nil && brokerSrv.Broker().Online(id) },
 		OnTaskSubmitted: func(ctx context.Context, task c.Task) {
 			if brokerSrv != nil {
 				brokerSrv.NotifyOffer(ctx, task)
@@ -231,7 +251,28 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		}
 	}
 
-	router := broker.NewRouter(broker.Deps{
+	metrics := c.NewMetricsRegistry("meshd", "cloud", "meshd", clock)
+
+	var stunSrv *stun.Server
+	var advertisedSTUN []string
+	if cfg.STUNAddr != "" || cfg.STUNAddr2 != "" {
+		if s, sErr := stun.Start(ctx, stun.Config{PrimaryAddr: cfg.STUNAddr, SecondaryAddr: cfg.STUNAddr2}); sErr != nil {
+			log.Printf("warning: STUN server disabled (%v)", sErr)
+		} else {
+			stunSrv = s
+			for _, a := range stunSrv.Addrs() {
+				if cfg.STUNPublicHost != "" {
+					if _, port, err := net.SplitHostPort(a); err == nil {
+						advertisedSTUN = append(advertisedSTUN, net.JoinHostPort(cfg.STUNPublicHost, port))
+						continue
+					}
+				}
+				advertisedSTUN = append(advertisedSTUN, a)
+			}
+		}
+	}
+
+	bDeps := broker.Deps{
 		Dir:            dir,
 		Tasks:          tasks,
 		Mem:            mem,
@@ -244,23 +285,13 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		Xfer:           xferSrv,
 		Workflows:      wfSrv,
 		Snippets:       snippets,
+		Metrics:        metrics,
+		STUNServers:    advertisedSTUN,
 		OnTaskProgress: onProgress,
-	})
-	brokerSrv = broker.NewServer(broker.Deps{
-		Dir:            dir,
-		Tasks:          tasks,
-		Mem:            mem,
-		Audit:          audit,
-		Clock:          clock,
-		Grants:         grants,
-		Confirm:        gw,
-		VCS:            vcsSrv,
-		BootKey:        bootKey,
-		Xfer:           xferSrv,
-		Workflows:      wfSrv,
-		Snippets:       snippets,
-		OnTaskProgress: onProgress,
-	}, router)
+		OnTaskTerminal: gw.RecordTaskTerminal,
+	}
+	router := broker.NewRouter(bDeps)
+	brokerSrv = broker.NewServer(bDeps, router)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+c.RouteHealthz, func(w http.ResponseWriter, _ *http.Request) {
@@ -270,6 +301,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 			"protocol":    c.ProtocolVersion,
 			"postgres":    pool != nil,
 			"boot_key_id": bootKey.KeyID(),
+			"stun_addrs":  advertisedSTUN,
 		})
 	})
 	brokerSrv.RegisterRoutes(mux)
@@ -287,33 +319,68 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		clock:             clock,
 		bootKey:           bootKey,
 		gateway:           gw,
+		metrics:           metrics,
 		adminToken:        cfg.AdminToken,
 		devNoAuth:         cfg.InMemory && cfg.AdminToken == "",
 		allowOpenRegister: !cfg.DisableOpenRegister,
+		metricsPublic:     cfg.MetricsPublic,
 	}
 	api.registerRoutes(mux)
+	api.registerObservabilityRoutes(mux)
 
 	sweep := cfg.SweepInterval
 	if sweep <= 0 {
 		sweep = 5 * time.Second
 	}
-	return &meshApp{
-		mux:       mux,
-		pool:      pool,
-		dir:       dir,
-		tasks:     tasks,
-		mem:       mem,
-		snippets:  snippets,
-		audit:     audit,
-		grants:    grants,
-		bootKey:   bootKey,
-		brokerSrv: brokerSrv,
-		vcsSrv:    vcsSrv,
-		xferSrv:   xferSrv,
-		gateway:   gw,
-		imEnabled: imEnabled,
-		sweepInt:  sweep,
-	}, nil
+	app := &meshApp{
+		mux:        mux,
+		pool:       pool,
+		dir:        dir,
+		tasks:      tasks,
+		mem:        mem,
+		snippets:   snippets,
+		imSessions: imSessions,
+		metrics:    metrics,
+		stunSrv:    stunSrv,
+		audit:      audit,
+		grants:     grants,
+		bootKey:    bootKey,
+		brokerSrv:  brokerSrv,
+		vcsSrv:     vcsSrv,
+		xferSrv:    xferSrv,
+		gateway:    gw,
+		imEnabled:  imEnabled,
+		sweepInt:   sweep,
+	}
+	var qCache cachedQueueStats
+	metrics.SetProviders(
+		func() c.QueueSnapshot {
+			qCtx, qCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer qCancel()
+			qs := qCache.get(qCtx, app.queryTaskQueueStats)
+			outD, outC, _, _ := router.QueueAndSessionStats()
+			qs.OutboundQueueDepth = outD
+			qs.OutboundQueueCap = outC
+			return qs
+		},
+		func() c.ActiveSessionsSnapshot {
+			_, _, onlineM, consoles := router.QueueAndSessionStats()
+			tunnels := router.ActiveTunnelSnapshots()
+			sCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer sCancel()
+			imCount := app.countActiveIMSessions(sCtx)
+			return c.ActiveSessionsSnapshot{
+				OnlineMachines:   onlineM,
+				ActiveP2PTunnels: len(tunnels),
+				ActiveConsoles:   consoles,
+				ActiveIMSessions: imCount,
+				Tunnels:          tunnels,
+			}
+		},
+		func() string { return "online" },
+	)
+	_ = strconv.Itoa
+	return app, nil
 }
 
 func resolveMachineByRef(ctx context.Context, dir c.Directory, ref string) (c.Machine, error) {
@@ -429,6 +496,9 @@ func (a *meshApp) close() {
 		a.bgCancel()
 	}
 	a.brokerSrv.Close()
+	if a.stunSrv != nil {
+		_ = a.stunSrv.Close()
+	}
 	a.wg.Wait()
 	if a.pool != nil {
 		a.pool.Close()
