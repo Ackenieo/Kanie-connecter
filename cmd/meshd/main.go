@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,6 +33,13 @@ func main() {
 	stunAddr := flag.String("stun-addr", envOr("MESH_STUN_ADDR", ":3478"), "primary UDP STUN reflector listen address (empty to disable)")
 	stunAddr2 := flag.String("stun-addr2", envOr("MESH_STUN_ADDR2", ":3479"), "secondary UDP STUN reflector listen address (empty to disable)")
 	stunPublicHost := flag.String("stun-public-host", envOr("MESH_STUN_PUBLIC_HOST", ""), "optional public host/IP advertised in Welcome.STUNServers")
+	defaultUserQuota := 0
+	if raw := strings.TrimSpace(os.Getenv("MESH_USER_QUOTA")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
+			defaultUserQuota = parsed
+		}
+	}
+	userQuota := flag.Int("user-quota", defaultUserQuota, "max concurrent non-terminal top-level tasks per user (0 = unlimited)")
 	metricsPublic := flag.Bool("metrics-public", strings.EqualFold(strings.TrimSpace(os.Getenv("MESH_METRICS_PUBLIC")), "true"), "expose /metrics and /v1/metrics/snapshot without bearer auth")
 	flag.Parse()
 
@@ -51,6 +59,7 @@ func main() {
 		STUNAddr:            *stunAddr,
 		STUNAddr2:           *stunAddr2,
 		STUNPublicHost:      *stunPublicHost,
+		UserQuota:           *userQuota,
 		MetricsPublic:       *metricsPublic,
 	})
 	if err != nil {

@@ -35,8 +35,8 @@ func NewPostgres(pool *pgxpool.Pool, clock c.Clock, dir c.Directory, cfg Config)
 		clock = c.SystemClock{}
 	}
 	quota := cfg.UserQuota
-	if quota <= 0 {
-		quota = c.DefaultUserQuota
+	if quota < 0 {
+		quota = 0
 	}
 	return &pgStore{
 		pool:  pool,
@@ -99,16 +99,18 @@ func (s *pgStore) Submit(ctx context.Context, req c.SubmitRequest) (c.Task, erro
 			return c.Task{}, err
 		}
 	} else {
-		var active int
-		err := tx.QueryRow(ctx, `
-			SELECT COUNT(*) FROM tasks
-			WHERE created_by = $1
-			  AND depth = 0
-			  AND source <> 'hook_worker'
-			  AND state NOT IN ('succeeded','failed','cancelled','outcome_unknown')`,
-			string(creator.ID)).Scan(&active)
-		if err != nil {
-			return c.Task{}, toContractErr(err)
+		active := 0
+		if s.quota > 0 {
+			err := tx.QueryRow(ctx, `
+				SELECT COUNT(*) FROM tasks
+				WHERE created_by = $1
+				  AND depth = 0
+				  AND source <> 'hook_worker'
+				  AND state NOT IN ('succeeded','failed','cancelled','outcome_unknown')`,
+				string(creator.ID)).Scan(&active)
+			if err != nil {
+				return c.Task{}, toContractErr(err)
+			}
 		}
 		if err := c.CheckSubmit(creator, target, active, s.quota); err != nil {
 			return c.Task{}, err

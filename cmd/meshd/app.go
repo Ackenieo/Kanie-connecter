@@ -42,6 +42,7 @@ type appConfig struct {
 	STUNAddr            string
 	STUNAddr2           string
 	STUNPublicHost      string
+	UserQuota           int
 	MetricsPublic       bool
 }
 
@@ -103,7 +104,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 			return nil, err
 		}
 		dir = identity.NewPostgres(pool, clock, onRevoke)
-		tasks = scheduler.NewPostgres(pool, clock, dir, scheduler.Config{UserQuota: c.DefaultUserQuota})
+		tasks = scheduler.NewPostgres(pool, clock, dir, scheduler.Config{UserQuota: cfg.UserQuota})
 		mem = memory.NewPostgres(pool, clock)
 		var snpErr error
 		snippets, snpErr = memory.NewPostgresSnippets(pool, clock)
@@ -115,7 +116,7 @@ func buildMeshApp(ctx context.Context, cfg appConfig) (*meshApp, error) {
 		grants = newPGGrants(pool, clock)
 	} else {
 		dir = identity.NewInMemory()
-		tasks = scheduler.NewInMemory(clock, dir, c.DefaultUserQuota)
+		tasks = scheduler.NewInMemory(clock, dir, cfg.UserQuota)
 		mem = memory.NewInMemory(clock)
 		snippets = memory.NewInMemorySnippets(clock)
 		audit = fakes.NewAudit(clock)
