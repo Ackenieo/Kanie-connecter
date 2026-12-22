@@ -57,7 +57,8 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       MESH_STUN_PUBLIC_HOST: ${MESH_STUN_PUBLIC_HOST:-}
     ports:
-      - "8080:8080"
+      # Bind HTTP/WS to loopback only; terminate TLS (wss:// / https://) at the reverse proxy.
+      - "127.0.0.1:8080:8080"
       - "3478:3478/udp"
       - "3479:3479/udp"
     volumes:
