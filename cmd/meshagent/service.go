@@ -277,7 +277,7 @@ func psSingleQuote(s string) string {
 }
 
 func windowsHiddenStartScript(bin, cfg, wd string) string {
-	return fmt.Sprintf("Start-Process -WindowStyle Hidden -FilePath '%s' -ArgumentList '-config','%s' -WorkingDirectory '%s'",
+	return fmt.Sprintf("Start-Process -WindowStyle Hidden -FilePath '%s' -ArgumentList 'watchdog','-config','%s' -WorkingDirectory '%s'",
 		psSingleQuote(bin), psSingleQuote(cfg), psSingleQuote(wd))
 }
 
@@ -309,7 +309,12 @@ func extractWindowsStartScript(cmdLine string) string {
 }
 
 func stopOtherWindowsAgentProcesses(ctx context.Context, runner cmdRunner) ([]byte, error) {
-	cmd := fmt.Sprintf("Get-Process -Name meshagent -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne %d } | Stop-Process -Force", os.Getpid())
+	// Kill watchdog processes before daemon processes so they cannot race-respawn,
+	// and never touch IDE mcp-stdio helper processes.
+	cmd := fmt.Sprintf(
+		"$self = %d; $procs = @(Get-CimInstance Win32_Process -Filter \"Name='meshagent.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $self -and $_.CommandLine -notmatch 'mcp-stdio' -and ($_.CommandLine -match '\\bwatchdog\\b' -or $_.CommandLine -match '-config') }); $procs | Where-Object { $_.CommandLine -match '\\bwatchdog\\b' } | ForEach-Object { Stop-Process -Force -Id $_.ProcessId -ErrorAction SilentlyContinue }; $procs | Where-Object { $_.CommandLine -notmatch '\\bwatchdog\\b' } | ForEach-Object { Stop-Process -Force -Id $_.ProcessId -ErrorAction SilentlyContinue }",
+		os.Getpid(),
+	)
 	return runner(ctx, "powershell.exe", "-NoProfile", "-Command", cmd)
 }
 
@@ -571,7 +576,7 @@ func renderWindowsTaskXML(spec serviceSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cfgArg, err := xmlEscape(fmt.Sprintf(`-config "%s"`, spec.ConfigPath))
+	cfgArg, err := xmlEscape(fmt.Sprintf(`watchdog -config "%s"`, spec.ConfigPath))
 	if err != nil {
 		return "", err
 	}
