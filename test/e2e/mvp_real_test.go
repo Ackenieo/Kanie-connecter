@@ -55,8 +55,12 @@ func TestMVPRealStack(t *testing.T) {
 		t.Fatalf("expected shared=false denial for eve, got %v", err)
 	}
 
-	runMeshctlJSON[c.OKResponse](t, stack.httpSrv.URL, stack.adminToken,
-		"machine", "grant-peer", "--from", string(regA.Machine.ID), "--to", string(regB.Machine.ID), "--tools", c.ToolConsoleExec)
+	// Admin grant-peer is disabled; same-owner machines A and B default to allowed
+	// under B's self-signed PeerPolicyManifest published automatically on connect.
+	if err := runMeshctlErr(stack.httpSrv.URL, stack.adminToken,
+		"machine", "grant-peer", "--from", string(regA.Machine.ID), "--to", string(regB.Machine.ID), "--tools", c.ToolConsoleExec); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected admin grant-peer CodeDenied, got %v", err)
+	}
 
 	wsA, err := wsclient.NewGit(wsclient.Config{
 		RemoteBaseURL: stack.vcsURL(), Token: regA.Token,
@@ -77,10 +81,12 @@ func TestMVPRealStack(t *testing.T) {
 	provA := newBriefSpyProvider()
 	dA := daemon.New(daemon.Config{
 		CloudURL: stack.wsURL(), Token: regA.Token, WorkDir: t.TempDir(),
+		MachineID: regA.Machine.ID, Owner: alice.ID,
 		ProviderImpl: provA, Clock: stack.clk, HeartbeatInterval: 5 * time.Minute,
 	}, wsA)
 	dB := daemon.New(daemon.Config{
 		CloudURL: stack.wsURL(), Token: regB.Token, WorkDir: t.TempDir(),
+		MachineID: regB.Machine.ID, Owner: alice.ID,
 		Provider: "script", ExtraCaps: []string{"gpu"}, Clock: stack.clk, HeartbeatInterval: 5 * time.Minute,
 	}, wsB)
 
@@ -350,8 +356,6 @@ func verifyTransitiveAndDroppedCall(t *testing.T, ctx context.Context, stack *re
 
 	regC := runMeshctlJSON[c.RegisterMachineResponse](t, stack.httpSrv.URL, stack.adminToken,
 		"machine", "register", "--name", "mach-c-drop", "--owner", string(uid))
-	runMeshctlJSON[c.OKResponse](t, stack.httpSrv.URL, stack.adminToken,
-		"machine", "grant-peer", "--from", string(mA), "--to", string(regC.Machine.ID), "--tools", c.ToolConsoleExec)
 
 	connC, _, err := websocket.Dial(ctx, stack.wsURL(), &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + regC.Token}},

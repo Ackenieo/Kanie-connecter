@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,5 +79,41 @@ func TestMeshagentPeerCLIAndTamperVerify(t *testing.T) {
 	}
 	if err := runPeerCmd(ctx, []string{"verify", "-workdir", wd, "-machine", string(selfID)}, &out); !c.IsCode(err, c.CodeUnauthenticated) {
 		t.Fatalf("expected CodeUnauthenticated after tampering, got %v", err)
+	}
+}
+
+func TestMeshagentPeerLiveReload(t *testing.T) {
+	ctx := context.Background()
+	wd := t.TempDir()
+	selfID := c.NewMachineID()
+	peerA := c.NewMachineID()
+
+	const wantSecret = "local_sec_test_123"
+	var gotAuth string
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	if err := os.WriteFile(filepath.Join(wd, "local.endpoint"), []byte(srv.URL+"/mcp/local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wd, "local.secret"), []byte(wantSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := runPeerCmd(ctx, []string{"grant", "-workdir", wd, "-machine", string(selfID), "-from", string(peerA), "-tools", "console_exec"}, &out); err != nil {
+		t.Fatalf("peer grant live reload: %v", err)
+	}
+	if !strings.Contains(out.String(), "synced=live") {
+		t.Fatalf("expected synced=live, got %s", out.String())
+	}
+	if gotPath != "/local/peer-policy/reload" || gotAuth != "Bearer "+wantSecret {
+		t.Fatalf("unexpected reload request path=%q auth=%q", gotPath, gotAuth)
 	}
 }

@@ -2,6 +2,8 @@ package e2e_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -44,9 +46,13 @@ func TestP0EndToEndMeshFlow(t *testing.T) {
 	mB.Capabilities = []string{"gpu"}
 	mB.Dispatchers = []c.UserID{alice.ID}
 	_ = dir.UpdateMachine(ctx, mB)
-	_ = dir.SetPeerRule(ctx, c.PeerRule{
-		From: mA.ID, To: mB.ID, Tools: []string{c.ToolConsoleExec},
+	_, privB, _ := ed25519.GenerateKey(rand.Reader)
+	pB, _ := c.SignPeerPolicy(privB, c.PeerPolicyManifest{
+		Machine: mB.ID, Revision: 1, AllowSameOwner: true,
+		Rules:    []c.PeerPolicyEntry{{From: mA.ID, Tools: []string{c.ToolConsoleExec}}},
+		IssuedAt: clk.Now(),
 	})
+	_ = dir.UpsertPeerPolicy(ctx, pB)
 
 	broker.Connect(mA.ID, nil)
 	broker.Connect(mB.ID, func(ctx context.Context, inv c.CallInvoke) (*c.ToolResult, error) {
