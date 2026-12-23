@@ -151,7 +151,11 @@ func runPeerList(args []string, out io.Writer) error {
 		if len(r.DeniedCommands) > 0 {
 			denied = " denied_commands=" + strings.Join(r.DeniedCommands, ",")
 		}
-		fmt.Fprintf(out, "  from=%s tools=%s%s%s\n", r.From, tools, denied, exp)
+		allowCLI := ""
+		if r.AllowAgentCLI {
+			allowCLI = " allow_agent_cli=true"
+		}
+		fmt.Fprintf(out, "  from=%s tools=%s%s%s%s\n", r.From, tools, allowCLI, denied, exp)
 	}
 	return nil
 }
@@ -163,15 +167,20 @@ func runPeerGrant(ctx context.Context, args []string, out io.Writer) error {
 	from := fs.String("from", "", "caller machine id to authorize")
 	tools := fs.String("tools", "", "comma-separated tools (e.g. console_exec,file_transfer or *)")
 	denyCmds := fs.String("deny-cmds", "", "optional comma-separated command prefix blacklist for this caller")
+	allowAgentCLI := fs.Bool("allow-agent-cli", false, "allow this cross-owner caller to invoke agent CLIs directly in terminal tools")
 	expires := fs.String("expires", "", "optional expiry duration (e.g. 24h)")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	var setDenyCmds bool
+	var setAllowAgentCLI bool
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "deny-cmds" {
 			setDenyCmds = true
+		}
+		if f.Name == "allow-agent-cli" {
+			setAllowAgentCLI = true
 		}
 	})
 	fromID := c.MachineID(strings.TrimSpace(*from))
@@ -198,6 +207,9 @@ func runPeerGrant(ctx context.Context, args []string, out io.Writer) error {
 				if setDenyCmds {
 					m.Rules[i].DeniedCommands = slices.Clone(denyList)
 				}
+				if setAllowAgentCLI {
+					m.Rules[i].AllowAgentCLI = *allowAgentCLI
+				}
 				found = true
 				break
 			}
@@ -207,6 +219,7 @@ func runPeerGrant(ctx context.Context, args []string, out io.Writer) error {
 				From:           fromID,
 				Tools:          slices.Clone(toolList),
 				DeniedCommands: slices.Clone(denyList),
+				AllowAgentCLI:  *allowAgentCLI,
 				ExpiresAt:      expPtr,
 			})
 		}

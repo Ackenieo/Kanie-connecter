@@ -437,6 +437,8 @@ func (d *Daemon) authorizeInboundPeerCommand(caller c.MachineID, command string)
 	}
 	local := d.localPolicy
 	tampered := d.localPolicyTampered
+	myOwner := d.ownerID
+	callerOwner := d.peerOwners[caller]
 	d.mu.Unlock()
 
 	if tampered {
@@ -445,8 +447,10 @@ func (d *Daemon) authorizeInboundPeerCommand(caller c.MachineID, command string)
 	if caller == "" || (myID != "" && caller == myID) {
 		return nil
 	}
-	if prefix, blocked := c.EvaluatePeerCommand(caller, myID, local, command); blocked {
-		return c.Errorf(c.CodeDenied, "command blocked by local peer blacklist prefix %q", prefix)
+	callerM := c.Machine{ID: caller, Owner: callerOwner}
+	target := c.Machine{ID: myID, Owner: myOwner}
+	if reason, blocked := c.EvaluatePeerTerminalCommand(callerM, target, local, command, d.cfg.AvailableCLIs); blocked {
+		return c.Errorf(c.CodeDenied, "%s", reason)
 	}
 	return nil
 }

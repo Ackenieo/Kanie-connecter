@@ -323,4 +323,18 @@ func TestDaemonCommandBlacklistEnforcement(t *testing.T) {
 	if err := dc.filterCommandInput([]byte("shutdownx\x7f\n"), check); !c.IsCode(err, c.CodeDenied) {
 		t.Fatalf("backspace yielding blocked prefix must be denied, got: %v", err)
 	}
+
+	// Default cross-owner agent CLI restriction: bob cannot run agy/codex in terminal,
+	// while alice's own same-owner machine can.
+	mSameOwner := c.NewMachineID()
+	d.applyRemotePeerPolicies(nil, map[c.MachineID]c.UserID{mSameOwner: alice}, nil)
+	if err := d.authorizeInboundPeerCommand(mPeer, `agy -p "hi"`); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected cross-owner agy blocked by default, got: %v", err)
+	}
+	if err := d.authorizeInboundPeerCommand(mPeer, `codex exec "test"`); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected cross-owner codex blocked by default, got: %v", err)
+	}
+	if err := d.authorizeInboundPeerCommand(mSameOwner, `agy -p "hi"`); err != nil {
+		t.Fatalf("expected same-owner agy allowed by default, got: %v", err)
+	}
 }

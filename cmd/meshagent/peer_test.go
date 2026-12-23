@@ -125,7 +125,7 @@ func TestMeshagentPeerDeniedCommandsCLI(t *testing.T) {
 	peerA := c.NewMachineID()
 
 	var out bytes.Buffer
-	if err := runPeerCmd(ctx, []string{"grant", "-workdir", wd, "-machine", string(selfID), "-from", string(peerA), "-tools", "console_exec", "-deny-cmds", "git push --force"}, &out); err != nil {
+	if err := runPeerCmd(ctx, []string{"grant", "-workdir", wd, "-machine", string(selfID), "-from", string(peerA), "-tools", "console_exec", "-deny-cmds", "git push --force", "-allow-agent-cli"}, &out); err != nil {
 		t.Fatalf("peer grant with -deny-cmds: %v", err)
 	}
 	out.Reset()
@@ -148,8 +148,8 @@ func TestMeshagentPeerDeniedCommandsCLI(t *testing.T) {
 	if !strings.Contains(got, "denied_commands=rm -rf") || strings.Contains(got, "shutdown") {
 		t.Fatalf("unexpected global denied_commands in list: %s", got)
 	}
-	if !strings.Contains(got, "denied_commands=git push --force,remove-item") {
-		t.Fatalf("unexpected per-peer denied_commands in list: %s", got)
+	if !strings.Contains(got, "denied_commands=git push --force,remove-item") || !strings.Contains(got, "allow_agent_cli=true") {
+		t.Fatalf("unexpected per-peer denied_commands/allow_agent_cli in list: %s", got)
 	}
 	out.Reset()
 	if err := runPeerCmd(ctx, []string{"verify", "-workdir", wd, "-machine", string(selfID)}, &out); err != nil {
