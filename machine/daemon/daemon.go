@@ -9,6 +9,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"strings"
@@ -54,6 +57,7 @@ type Config struct {
 	P2PIdleTTL        time.Duration
 	STUNServers       []string
 	Metrics           *c.MetricsRegistry
+	Logger            *slog.Logger
 }
 
 // Daemon owns the control loop and local MCP server for one machine.
@@ -64,6 +68,7 @@ type Daemon struct {
 	clock    c.Clock
 	mcpBin   string
 	keys     *KeyStore
+	connLog  *reconnectLogger
 	identity tunnel.EphemeralCert
 
 	mu                  sync.Mutex
@@ -184,6 +189,7 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		clock:          clk,
 		mcpBin:         mcpBin,
 		keys:           NewKeyStore(cfg.WorkDir, cfg.KeyFile),
+		connLog:        newReconnectLogger(defaultReconnectLogInterval),
 		identity:       loadOrCreateIdentity(cfg),
 		machineID:      cfg.MachineID,
 		ownerID:        cfg.Owner,
@@ -231,4 +237,26 @@ func resolveProvider(name, bin string) provider.Provider {
 // authority agent.
 func (d *Daemon) ToolSpecs() []c.ToolSpec {
 	return c.ToolSpecs
+}
+
+func jitteredBackoff(base time.Duration) time.Duration {
+	if base <= 0 {
+		return time.Second
+	}
+	half := base / 2
+	if half <= 0 {
+		return base
+	}
+	return half + time.Duration(rand.Int64N(int64(base)))
+}
+
+func asContractErr(err error) *c.Error {
+	if err == nil {
+		return nil
+	}
+	var ce *c.Error
+	if errors.As(err, &ce) {
+		return ce
+	}
+	return c.Errorf(c.CodeInternal, "%v", err)
 }

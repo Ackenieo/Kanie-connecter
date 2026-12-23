@@ -108,6 +108,7 @@ func (d *Daemon) initPeerPolicyState() {
 			d.mu.Lock()
 			d.localPolicyTampered = true
 			d.mu.Unlock()
+			d.logPeerPolicyTampered(err)
 		}
 	}
 	if cPath := d.peerPolicyCachePath(); cPath != "" {
@@ -293,7 +294,9 @@ func (d *Daemon) applyNewLocalPolicy(ctx context.Context, signed c.PeerPolicyMan
 	}
 	if d.isCloudOnline() {
 		pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_ = d.sendEnvelope(pCtx, c.MsgPeerPolicyPublish, c.PeerPolicyPublish{Manifest: signed})
+		if err := d.sendEnvelope(pCtx, c.MsgPeerPolicyPublish, c.PeerPolicyPublish{Manifest: signed}); err != nil {
+			d.logPeerPolicyPublishErr(signed.Revision, err)
+		}
 		cancel()
 	}
 }
@@ -506,6 +509,7 @@ func (d *Daemon) onWelcomeIdentity(w c.Welcome) {
 	}
 	local, err := d.ensureLocalPeerPolicy()
 	if err != nil {
+		d.logPeerPolicyEnsureErr(err)
 		return
 	}
 	var cloudRev uint64
@@ -517,7 +521,9 @@ func (d *Daemon) onWelcomeIdentity(w c.Welcome) {
 	}
 	if local.Revision > cloudRev {
 		pCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = d.sendEnvelope(pCtx, c.MsgPeerPolicyPublish, c.PeerPolicyPublish{Manifest: local})
+		if err := d.sendEnvelope(pCtx, c.MsgPeerPolicyPublish, c.PeerPolicyPublish{Manifest: local}); err != nil {
+			d.logPeerPolicyPublishErr(local.Revision, err)
+		}
 		cancel()
 	}
 }
