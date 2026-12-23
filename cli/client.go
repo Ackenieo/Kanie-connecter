@@ -131,6 +131,12 @@ func (cl *Client) ListMachines(ctx context.Context) (c.ListMachinesResponse, err
 	return out, err
 }
 
+func (cl *Client) ListPeerPolicies(ctx context.Context) (c.ListPeerPoliciesResponse, error) {
+	var out c.ListPeerPoliciesResponse
+	err := cl.doJSON(ctx, http.MethodGet, c.RouteAdminPeerRules, nil, &out)
+	return out, err
+}
+
 func (cl *Client) GrantPeer(ctx context.Context, rule c.PeerRule) (c.OKResponse, error) {
 	var out c.OKResponse
 	err := cl.doJSON(ctx, http.MethodPost, c.RouteAdminPeerRules, rule, &out)

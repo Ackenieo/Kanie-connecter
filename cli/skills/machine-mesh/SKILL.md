@@ -69,7 +69,13 @@ Machine Mesh connects your registered workstations (`meshagent`) to the cloud co
 
 ## 5. Authorization & Safety Rules
 
-- **Same-owner vs cross-owner access**: Machines under the same owner can reach each other directly via `/mcp/local`; cross-owner machine calls and file transfers require an explicit `PeerRule` and permission checks.
+- **Edge-sovereign signed peer policy**: Machines under the same owner can reach each other with full permissions by default (`allow_same_owner=true`), while cross-owner access is denied by default. Only the target machine itself may grant, restrict, or deny inbound access by signing `peer_policy.json` with its local Ed25519 key (`p2p_identity.pem`); admins cannot mutate peer rules centrally.
+  - Manage locally on the target machine (not via AI Agent MCP tools):
+    - `meshagent peer grant -from <MACHINE_ID> -tools console_exec,file_transfer [-expires 24h]`
+    - `meshagent peer revoke -from <MACHINE_ID> [-deny]` (`-deny` explicitly blocks even a same-owner peer)
+    - `meshagent peer set-default -same-owner=<true|false>`
+    - `meshagent peer list` / `peers` / `verify`
+  - Read-only cloud inspection: `meshctl machine peer-rules`.
 - **No blind retries on unknown outcome**: Never automatically re-submit a command or write that returned `outcome_unknown`; inspect target state first.
 - **Keep secrets out of configs, logs, and prompts**: Never paste Bearer tokens, `ut_...` user tokens, `machine.json`, `mesh.key`, private keys, or personal endpoints into repositories, skills, or task prompts.
 

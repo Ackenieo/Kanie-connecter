@@ -18,6 +18,7 @@ import (
 
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/machine/daemon"
+	"github.com/machine-mesh/mesh/machine/tunnel"
 )
 
 const identityFileName = "machine.json"
@@ -153,6 +154,13 @@ func attemptSelfRegister(ctx context.Context, opts registerOpts, ks *daemon.KeyS
 		return savedIdentity{}, err
 	}
 
+	var authPub, authProof []byte
+	if wd := strings.TrimSpace(opts.WorkDir); wd != "" {
+		if ec, cErr := tunnel.LoadOrCreateCert(filepath.Join(wd, daemon.PeerIdentityFileName)); cErr == nil {
+			authPub = ec.PublicKey()
+			authProof = c.SignMachineKeyProof(ec.PrivateKey())
+		}
+	}
 	reqBody := c.SelfRegisterMachineRequest{
 		Name:               resolveMachineName(opts.Name),
 		Owner:              opts.Owner,
@@ -160,6 +168,8 @@ func attemptSelfRegister(ctx context.Context, opts registerOpts, ks *daemon.KeyS
 		Capabilities:       mergeCapabilities(opts.ExtraCaps),
 		ChallengeID:        ch.ChallengeID,
 		ChallengePlaintext: plain,
+		AuthPubKey:         authPub,
+		AuthKeyProof:       authProof,
 	}
 	regResp, err := postSelfRegister(ctx, opts.HTTPClient, regURL, reqBody)
 	if err != nil {
