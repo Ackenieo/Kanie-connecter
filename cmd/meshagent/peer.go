@@ -22,7 +22,7 @@ import (
 
 func runPeerCmd(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return c.Errorf(c.CodeInvalidArgument, "usage: meshagent peer <list|grant|revoke|set-default|peers|verify> [flags]")
+		return c.Errorf(c.CodeInvalidArgument, "usage: meshagent peer <list|grant|revoke|set-default|deny-cmd|allow-cmd|peers|verify> [flags]")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -34,12 +34,16 @@ func runPeerCmd(ctx context.Context, args []string, out io.Writer) error {
 		return runPeerRevoke(ctx, rest, out)
 	case "set-default":
 		return runPeerSetDefault(ctx, rest, out)
+	case "deny-cmd":
+		return runPeerDenyCmd(ctx, rest, out)
+	case "allow-cmd":
+		return runPeerAllowCmd(ctx, rest, out)
 	case "peers":
 		return runPeerCacheList(rest, out)
 	case "verify":
 		return runPeerVerify(rest, out)
 	default:
-		return c.Errorf(c.CodeInvalidArgument, "unknown peer subcommand %q (expected list|grant|revoke|set-default|peers|verify)", sub)
+		return c.Errorf(c.CodeInvalidArgument, "unknown peer subcommand %q (expected list|grant|revoke|set-default|deny-cmd|allow-cmd|peers|verify)", sub)
 	}
 }
 
@@ -131,6 +135,9 @@ func runPeerList(args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "machine=%s fingerprint=%s rev=%d allow_same_owner=%v\n",
 		existing.Machine, c.PubKeyFingerprint(ec.PublicKey()), existing.Revision, existing.AllowSameOwner)
+	if len(existing.DeniedCommands) > 0 {
+		fmt.Fprintf(out, "  denied_commands=%s\n", strings.Join(existing.DeniedCommands, ","))
+	}
 	for _, r := range existing.Rules {
 		tools := strings.Join(r.Tools, ",")
 		if len(r.Tools) == 0 {
@@ -140,7 +147,15 @@ func runPeerList(args []string, out io.Writer) error {
 		if r.ExpiresAt != nil {
 			exp = " expires=" + r.ExpiresAt.UTC().Format(time.RFC3339)
 		}
-		fmt.Fprintf(out, "  from=%s tools=%s%s\n", r.From, tools, exp)
+		denied := ""
+		if len(r.DeniedCommands) > 0 {
+			denied = " denied_commands=" + strings.Join(r.DeniedCommands, ",")
+		}
+		allowCLI := ""
+		if r.AllowAgentCLI {
+			allowCLI = " allow_agent_cli=true"
+		}
+		fmt.Fprintf(out, "  from=%s tools=%s%s%s%s\n", r.From, tools, allowCLI, denied, exp)
 	}
 	return nil
 }
@@ -151,13 +166,26 @@ func runPeerGrant(ctx context.Context, args []string, out io.Writer) error {
 	mid := fs.String("machine", "", "optional machine id override")
 	from := fs.String("from", "", "caller machine id to authorize")
 	tools := fs.String("tools", "", "comma-separated tools (e.g. console_exec,file_transfer or *)")
+	denyCmds := fs.String("deny-cmds", "", "optional comma-separated command prefix blacklist for this caller")
+	allowAgentCLI := fs.Bool("allow-agent-cli", false, "allow this cross-owner caller to invoke agent CLIs directly in terminal tools")
 	expires := fs.String("expires", "", "optional expiry duration (e.g. 24h)")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	var setDenyCmds bool
+	var setAllowAgentCLI bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "deny-cmds" {
+			setDenyCmds = true
+		}
+		if f.Name == "allow-agent-cli" {
+			setAllowAgentCLI = true
+		}
+	})
 	fromID := c.MachineID(strings.TrimSpace(*from))
 	toolList := splitCaps(*tools)
+	denyList := splitCaps(*denyCmds)
 	if fromID == "" || len(toolList) == 0 {
 		return c.Errorf(c.CodeInvalidArgument, "-from and -tools are required")
 	}
@@ -176,15 +204,23 @@ func runPeerGrant(ctx context.Context, args []string, out io.Writer) error {
 			if m.Rules[i].From == fromID {
 				m.Rules[i].Tools = slices.Clone(toolList)
 				m.Rules[i].ExpiresAt = expPtr
+				if setDenyCmds {
+					m.Rules[i].DeniedCommands = slices.Clone(denyList)
+				}
+				if setAllowAgentCLI {
+					m.Rules[i].AllowAgentCLI = *allowAgentCLI
+				}
 				found = true
 				break
 			}
 		}
 		if !found {
 			m.Rules = append(m.Rules, c.PeerPolicyEntry{
-				From:      fromID,
-				Tools:     slices.Clone(toolList),
-				ExpiresAt: expPtr,
+				From:           fromID,
+				Tools:          slices.Clone(toolList),
+				DeniedCommands: slices.Clone(denyList),
+				AllowAgentCLI:  *allowAgentCLI,
+				ExpiresAt:      expPtr,
 			})
 		}
 		return nil
@@ -277,6 +313,83 @@ func runPeerSetDefault(ctx context.Context, args []string, out io.Writer) error 
 		return writePrettyJSON(out, signed)
 	}
 	fmt.Fprintf(out, "ok=true rev=%d allow_same_owner=%v synced=%s\n", signed.Revision, signed.AllowSameOwner, syncState)
+	return nil
+}
+
+func runPeerDenyCmd(ctx context.Context, args []string, out io.Writer) error {
+	return updatePeerDeniedCommands(ctx, "deny-cmd", args, true, out)
+}
+
+func runPeerAllowCmd(ctx context.Context, args []string, out io.Writer) error {
+	return updatePeerDeniedCommands(ctx, "allow-cmd", args, false, out)
+}
+
+func updatePeerDeniedCommands(ctx context.Context, sub string, args []string, add bool, out io.Writer) error {
+	fs := flag.NewFlagSet("peer "+sub, flag.ContinueOnError)
+	wd := fs.String("workdir", "./data/agent", "meshagent workdir")
+	mid := fs.String("machine", "", "optional machine id override")
+	from := fs.String("from", "", "optional caller machine id (defaults to global blacklist)")
+	cmds := fs.String("cmd", "", "comma-separated command prefixes (e.g. rm -rf,sudo,shutdown)")
+	jsonOut := fs.Bool("json", false, "emit JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	prefixes := splitCaps(*cmds)
+	if len(prefixes) == 0 {
+		return c.Errorf(c.CodeInvalidArgument, "-cmd is required")
+	}
+	normTargets := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		if n := strings.ToLower(strings.Join(strings.Fields(p), " ")); n != "" {
+			normTargets = append(normTargets, n)
+		}
+	}
+	if len(normTargets) == 0 {
+		return c.Errorf(c.CodeInvalidArgument, "-cmd contains no valid command prefixes")
+	}
+	fromID := c.MachineID(strings.TrimSpace(*from))
+	signed, syncState, err := mutateAndSavePeerPolicy(ctx, *wd, *mid, func(m *c.PeerPolicyManifest) error {
+		apply := func(cur []string) []string {
+			if add {
+				return append(slices.Clone(cur), normTargets...)
+			}
+			var kept []string
+			for _, item := range cur {
+				normItem := strings.ToLower(strings.Join(strings.Fields(item), " "))
+				if !slices.Contains(normTargets, normItem) {
+					kept = append(kept, item)
+				}
+			}
+			return kept
+		}
+		if fromID == "" {
+			m.DeniedCommands = apply(m.DeniedCommands)
+			return nil
+		}
+		for i := range m.Rules {
+			if m.Rules[i].From == fromID {
+				m.Rules[i].DeniedCommands = apply(m.Rules[i].DeniedCommands)
+				return nil
+			}
+		}
+		return c.Errorf(c.CodeNotFound, "peer rule for %s not found; grant it first or omit -from for global blacklist", fromID)
+	})
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return writePrettyJSON(out, signed)
+	}
+	scope := "global"
+	if fromID != "" {
+		scope = string(fromID)
+	}
+	action := "removed"
+	if add {
+		action = "added"
+	}
+	fmt.Fprintf(out, "ok=true rev=%d scope=%s action=%s cmds=%s synced=%s\n",
+		signed.Revision, scope, action, strings.Join(normTargets, ","), syncState)
 	return nil
 }
 

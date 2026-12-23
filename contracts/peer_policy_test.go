@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"strings"
 	"testing"
 	"time"
 )
@@ -203,5 +204,189 @@ func TestEvaluatePeerPolicyAndDualAuth(t *testing.T) {
 	}
 	if err := AuthorizeTransferWithPolicy(mA1, mB, alice, &wildcardB, nil, now); err != nil {
 		t.Fatalf("expected wildcard transfer allowed on shared machine: %v", err)
+	}
+}
+
+func TestPeerPolicyDeniedCommandsPrefixAndTamper(t *testing.T) {
+	pubA, privA, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	midA := NewMachineID()
+	midB := NewMachineID()
+	midC := NewMachineID()
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+
+	// Signed manifest with global + per-peer denied prefixes.
+	m, err := SignPeerPolicy(privA, PeerPolicyManifest{
+		Machine:        midA,
+		Revision:       2,
+		AllowSameOwner: true,
+		DeniedCommands: []string{"  RM  -rf ", "Shutdown", "rm -rf"},
+		Rules: []PeerPolicyEntry{
+			{
+				From:           midB,
+				Tools:          []string{ToolConsoleExec, ToolConsoleWrite},
+				DeniedCommands: []string{"Git Push --Force", "Remove-Item"},
+			},
+		},
+		IssuedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("SignPeerPolicy: %v", err)
+	}
+	if err := VerifyPeerPolicy(m, midA, pubA, 2); err != nil {
+		t.Fatalf("VerifyPeerPolicy: %v", err)
+	}
+	if len(m.DeniedCommands) != 2 || m.DeniedCommands[0] != "rm -rf" || m.DeniedCommands[1] != "shutdown" {
+		t.Fatalf("unexpected normalized global denied commands: %v", m.DeniedCommands)
+	}
+
+	// Tampering with DeniedCommands invalidates signature.
+	tampered := ClonePeerPolicy(m)
+	tampered.DeniedCommands = nil
+	if !IsCode(VerifyPeerPolicy(tampered, midA, pubA, 1), CodeUnauthenticated) {
+		t.Fatal("clearing DeniedCommands must break signature")
+	}
+
+	// Prefix matching cases.
+	for _, tc := range []struct {
+		caller  MachineID
+		cmd     string
+		blocked bool
+		prefix  string
+	}{
+		{midB, "rm -rf /tmp/foo", true, "rm -rf"},
+		{midB, "RM   -RF /", true, "rm -rf"},
+		{midB, "echo ok && rm -rf /tmp", true, "rm -rf"},
+		{midB, "ls; shutdown -h now", true, "shutdown"},
+		{midB, "git push --force origin main", true, "git push --force"},
+		{midB, "Remove-Item -Recurse C:\\temp", true, "remove-item"},
+		{midC, "git push --force origin main", false, ""}, // per-peer rule only applies to midB
+		{midC, "rm -rf /tmp", true, "rm -rf"},             // global applies to midC
+		{midC, "shutdown2 status", false, ""},             // word boundary prevents false positive
+		{midA, "rm -rf /tmp/local", false, ""},            // self-call never blocked
+	} {
+		prefix, blocked := EvaluatePeerCommand(tc.caller, midA, &m, tc.cmd)
+		if blocked != tc.blocked || prefix != tc.prefix {
+			t.Errorf("EvaluatePeerCommand(%s, %q) = (%q, %v), want (%q, %v)",
+				tc.caller, tc.cmd, prefix, blocked, tc.prefix, tc.blocked)
+		}
+	}
+
+	// Single-word prefix "rm" matches "rm foo" and "rm" but NOT "rmdir foo".
+	if p, blocked := MatchDeniedCommandPrefix("rm foo", []string{"rm"}); !blocked || p != "rm" {
+		t.Fatalf("expected rm blocked, got (%q, %v)", p, blocked)
+	}
+	if _, blocked := MatchDeniedCommandPrefix("rmdir foo", []string{"rm"}); blocked {
+		t.Fatal("rm prefix must not falsely block rmdir")
+	}
+
+	// Validation: empty prefix rejected.
+	if _, err := SignPeerPolicy(privA, PeerPolicyManifest{
+		Machine:        midA,
+		Revision:       1,
+		DeniedCommands: []string{"   "},
+		IssuedAt:       now,
+	}); !IsCode(err, CodeInvalidArgument) {
+		t.Fatalf("expected CodeInvalidArgument for blank prefix, got %v", err)
+	}
+}
+
+func TestPeerPolicyCrossOwnerAgentCLIRestriction(t *testing.T) {
+	pubA, privA, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := UserID("usr_alice")
+	bob := UserID("usr_bob")
+	target := Machine{ID: NewMachineID(), Owner: alice}
+	sameOwner := Machine{ID: NewMachineID(), Owner: alice}
+	crossDefault := Machine{ID: NewMachineID(), Owner: bob}
+	crossAllowed := Machine{ID: NewMachineID(), Owner: bob}
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+
+	m, err := SignPeerPolicy(privA, PeerPolicyManifest{
+		Machine:        target.ID,
+		Revision:       1,
+		AllowSameOwner: true,
+		DeniedCommands: []string{"gemini"},
+		Rules: []PeerPolicyEntry{
+			{From: crossDefault.ID, Tools: []string{ToolConsoleExec}},
+			{From: crossAllowed.ID, Tools: []string{ToolConsoleExec}, AllowAgentCLI: true},
+		},
+		IssuedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("SignPeerPolicy: %v", err)
+	}
+	if err := VerifyPeerPolicy(m, target.ID, pubA, 1); err != nil {
+		t.Fatalf("VerifyPeerPolicy: %v", err)
+	}
+
+	// Tampering with AllowAgentCLI breaks signature.
+	tampered := ClonePeerPolicy(m)
+	tampered.Rules[0].AllowAgentCLI = !tampered.Rules[0].AllowAgentCLI
+	if !IsCode(VerifyPeerPolicy(tampered, target.ID, pubA, 1), CodeUnauthenticated) {
+		t.Fatal("flipping AllowAgentCLI must invalidate signature")
+	}
+
+	// Cross-owner peer without AllowAgentCLI is blocked from direct/path/wrapped agent CLIs.
+	for _, cmd := range []string{
+		`agy -p "hi"`,
+		`codex exec "fix bug"`,
+		`C:\Users\alice\AppData\Local\Programs\claude.exe -p hi`,
+		`& 'C:\Tools\opencode.cmd' run test`,
+		`echo ok && "/usr/local/bin/claude" --version`,
+		`powershell -Command "agy -p hi"`,
+		`cmd /c codex`,
+		`bash -c 'env FOO=1 claude -p hi'`,
+		`my-custom-agent -p hi`,
+	} {
+		reason, blocked := EvaluatePeerTerminalCommand(crossDefault, target, &m, cmd, []string{"my-custom-agent"})
+		if !blocked || !strings.Contains(reason, "cross-owner") {
+			t.Errorf("cross-owner command %q should be blocked, got (%q, %v)", cmd, reason, blocked)
+		}
+	}
+
+	// Non-invocation mentions must NOT false-positive.
+	for _, cmd := range []string{
+		`echo agy`,
+		`git log --grep=claude`,
+		`ls ~/.codex`,
+	} {
+		if reason, blocked := EvaluatePeerTerminalCommand(crossDefault, target, &m, cmd, nil); blocked {
+			t.Errorf("safe command %q falsely blocked: %s", cmd, reason)
+		}
+	}
+
+	// Same-owner peer is allowed to invoke agent CLIs by default (unless explicitly blacklisted).
+	if reason, blocked := EvaluatePeerTerminalCommand(sameOwner, target, &m, `agy -p "hi"`, nil); blocked {
+		t.Errorf("same-owner agy should be allowed, got: %s", reason)
+	}
+	if _, blocked := EvaluatePeerTerminalCommand(sameOwner, target, &m, `gemini -p "hi"`, nil); !blocked {
+		t.Error("explicit DeniedCommands must still block same-owner peer")
+	}
+
+	// Cross-owner peer with explicit AllowAgentCLI can invoke agy, but DeniedCommands still wins.
+	if reason, blocked := EvaluatePeerTerminalCommand(crossAllowed, target, &m, `agy -p "hi"`, nil); blocked {
+		t.Errorf("cross-owner with AllowAgentCLI should allow agy, got: %s", reason)
+	}
+	if _, blocked := EvaluatePeerTerminalCommand(crossAllowed, target, &m, `gemini -p "hi"`, nil); !blocked {
+		t.Error("explicit DeniedCommands must override AllowAgentCLI")
+	}
+
+	// Even with nil manifest, cross-owner agent CLI is blocked by default.
+	if _, blocked := EvaluatePeerTerminalCommand(crossDefault, target, nil, `codex -p hi`, nil); !blocked {
+		t.Error("cross-owner agent CLI must be blocked even with nil manifest")
+	}
+	// Unknown owner fails closed as cross-owner.
+	unknownOwner := Machine{ID: NewMachineID()}
+	if _, blocked := EvaluatePeerTerminalCommand(unknownOwner, target, nil, `claude -p hi`, nil); !blocked {
+		t.Error("unknown-owner caller must be treated as cross-owner for agent CLI guard")
+	}
+	// Self-call is never blocked.
+	if _, blocked := EvaluatePeerTerminalCommand(target, target, &m, `gemini -p hi`, nil); blocked {
+		t.Error("self-call must never be blocked")
 	}
 }

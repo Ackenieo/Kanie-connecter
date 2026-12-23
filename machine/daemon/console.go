@@ -11,22 +11,59 @@ import (
 )
 
 const (
-	maxLocalConsoles = 4
-	consoleIdleTTL   = 10 * time.Minute
+	maxLocalConsoles   = 4
+	consoleIdleTTL     = 10 * time.Minute
+	maxPendingCmdBytes = 4096
 )
 
 type daemonConsole struct {
-	id          c.ConsoleID
-	sess        *provider.ConsoleSession
-	remoteRelay bool
-	cancel      context.CancelFunc
+	id           c.ConsoleID
+	sess         *provider.ConsoleSession
+	remoteRelay  bool
+	remoteCaller c.MachineID
+	cancel       context.CancelFunc
 
-	mu         sync.Mutex
-	lastActive time.Time
+	mu          sync.Mutex
+	lastActive  time.Time
+	pendingLine []byte
 
 	creditMu sync.Mutex
 	credit   int
 	creditCh chan struct{}
+}
+
+// filterCommandInput tracks line-buffered terminal input for remote callers and
+// checks every submitted command line against check before forwarding to the PTY.
+func (dc *daemonConsole) filterCommandInput(data []byte, check func(cmd string) error) error {
+	if check == nil || len(data) == 0 {
+		return nil
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+
+	for _, b := range data {
+		switch b {
+		case '\r', '\n':
+			line := string(dc.pendingLine)
+			dc.pendingLine = dc.pendingLine[:0]
+			if line != "" {
+				if err := check(line); err != nil {
+					return err
+				}
+			}
+		case 0x03, 0x15: // Ctrl+C / Ctrl+U clears the active shell line
+			dc.pendingLine = dc.pendingLine[:0]
+		case 0x08, 0x7f: // Backspace / DEL
+			if len(dc.pendingLine) > 0 {
+				dc.pendingLine = dc.pendingLine[:len(dc.pendingLine)-1]
+			}
+		default:
+			if len(dc.pendingLine) < maxPendingCmdBytes {
+				dc.pendingLine = append(dc.pendingLine, b)
+			}
+		}
+	}
+	return nil
 }
 
 func (dc *daemonConsole) touch(now time.Time) {
@@ -136,10 +173,15 @@ func (d *Daemon) defaultConsoleCwd(at *activeTask, explicit string) string {
 	return d.cfg.WorkDir
 }
 
-func (d *Daemon) toolConsoleOpen(ctx context.Context, at *activeTask, rawArgs json.RawMessage) (c.ConsoleOpenResult, error) {
+func (d *Daemon) toolConsoleOpen(ctx context.Context, at *activeTask, caller c.MachineID, rawArgs json.RawMessage) (c.ConsoleOpenResult, error) {
 	var args c.ConsoleOpenArgs
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return c.ConsoleOpenResult{}, c.Errorf(c.CodeInvalidArgument, "console_open args: %v", err)
+	}
+	if args.Shell != "" {
+		if err := d.authorizeInboundPeerCommand(caller, args.Shell); err != nil {
+			return c.ConsoleOpenResult{}, err
+		}
 	}
 	d.evictIdleConsoles()
 	d.mu.Lock()
@@ -161,9 +203,10 @@ func (d *Daemon) toolConsoleOpen(ctx context.Context, at *activeTask, rawArgs js
 	}
 	id := c.NewConsoleID()
 	dc := &daemonConsole{
-		id:         id,
-		sess:       sess,
-		lastActive: d.clock.Now(),
+		id:           id,
+		sess:         sess,
+		remoteCaller: caller,
+		lastActive:   d.clock.Now(),
 	}
 	if err := d.registerConsole(id, dc); err != nil {
 		_ = sess.Close()
@@ -172,7 +215,7 @@ func (d *Daemon) toolConsoleOpen(ctx context.Context, at *activeTask, rawArgs js
 	return c.ConsoleOpenResult{Session: id}, nil
 }
 
-func (d *Daemon) toolConsoleWrite(rawArgs json.RawMessage) (c.ConsoleWriteResult, error) {
+func (d *Daemon) toolConsoleWrite(caller c.MachineID, rawArgs json.RawMessage) (c.ConsoleWriteResult, error) {
 	var args c.ConsoleWriteArgs
 	if err := json.Unmarshal(rawArgs, &args); err != nil || args.Session == "" {
 		return c.ConsoleWriteResult{}, c.Errorf(c.CodeInvalidArgument, "session and data required")
@@ -183,6 +226,17 @@ func (d *Daemon) toolConsoleWrite(rawArgs json.RawMessage) (c.ConsoleWriteResult
 	dc := d.getConsole(args.Session)
 	if dc == nil {
 		return c.ConsoleWriteResult{}, c.Errorf(c.CodeNotFound, "console session %s", args.Session)
+	}
+	effectiveCaller := caller
+	if effectiveCaller == "" {
+		effectiveCaller = dc.remoteCaller
+	}
+	if effectiveCaller != "" {
+		if err := dc.filterCommandInput([]byte(args.Data), func(cmd string) error {
+			return d.authorizeInboundPeerCommand(effectiveCaller, cmd)
+		}); err != nil {
+			return c.ConsoleWriteResult{}, err
+		}
 	}
 	n, err := dc.sess.Write([]byte(args.Data))
 	if err != nil {

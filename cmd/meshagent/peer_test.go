@@ -117,3 +117,45 @@ func TestMeshagentPeerLiveReload(t *testing.T) {
 		t.Fatalf("unexpected reload request path=%q auth=%q", gotPath, gotAuth)
 	}
 }
+
+func TestMeshagentPeerDeniedCommandsCLI(t *testing.T) {
+	ctx := context.Background()
+	wd := t.TempDir()
+	selfID := c.NewMachineID()
+	peerA := c.NewMachineID()
+
+	var out bytes.Buffer
+	if err := runPeerCmd(ctx, []string{"grant", "-workdir", wd, "-machine", string(selfID), "-from", string(peerA), "-tools", "console_exec", "-deny-cmds", "git push --force", "-allow-agent-cli"}, &out); err != nil {
+		t.Fatalf("peer grant with -deny-cmds: %v", err)
+	}
+	out.Reset()
+	if err := runPeerCmd(ctx, []string{"deny-cmd", "-workdir", wd, "-machine", string(selfID), "-cmd", "RM -RF,shutdown"}, &out); err != nil {
+		t.Fatalf("peer deny-cmd global: %v", err)
+	}
+	out.Reset()
+	if err := runPeerCmd(ctx, []string{"deny-cmd", "-workdir", wd, "-machine", string(selfID), "-from", string(peerA), "-cmd", "remove-item"}, &out); err != nil {
+		t.Fatalf("peer deny-cmd per-peer: %v", err)
+	}
+	out.Reset()
+	if err := runPeerCmd(ctx, []string{"allow-cmd", "-workdir", wd, "-machine", string(selfID), "-cmd", "shutdown"}, &out); err != nil {
+		t.Fatalf("peer allow-cmd global: %v", err)
+	}
+	out.Reset()
+	if err := runPeerCmd(ctx, []string{"list", "-workdir", wd, "-machine", string(selfID)}, &out); err != nil {
+		t.Fatalf("peer list: %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "denied_commands=rm -rf") || strings.Contains(got, "shutdown") {
+		t.Fatalf("unexpected global denied_commands in list: %s", got)
+	}
+	if !strings.Contains(got, "denied_commands=git push --force,remove-item") || !strings.Contains(got, "allow_agent_cli=true") {
+		t.Fatalf("unexpected per-peer denied_commands/allow_agent_cli in list: %s", got)
+	}
+	out.Reset()
+	if err := runPeerCmd(ctx, []string{"verify", "-workdir", wd, "-machine", string(selfID)}, &out); err != nil {
+		t.Fatalf("peer verify: %v", err)
+	}
+	if !strings.Contains(out.String(), "local=ok") {
+		t.Fatalf("unexpected verify output: %s", out.String())
+	}
+}

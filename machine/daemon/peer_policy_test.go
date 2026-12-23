@@ -253,3 +253,88 @@ func TestDaemonTamperedStartupPolicyFailsClosedWithoutOverwrite(t *testing.T) {
 		t.Fatal("peerHasAnyAccess must return false when local policy is tampered")
 	}
 }
+
+func TestDaemonCommandBlacklistEnforcement(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewClock()
+	wd := t.TempDir()
+	alice := c.NewUserID()
+	bob := c.NewUserID()
+	mSelf := c.NewMachineID()
+	mPeer := c.NewMachineID()
+
+	d := New(Config{
+		WorkDir:   wd,
+		MachineID: mSelf,
+		Owner:     alice,
+		Clock:     clk,
+		Provider:  "script",
+	}, wsclient.NewInMemory(clk))
+	d.applyRemotePeerPolicies(nil, map[c.MachineID]c.UserID{mPeer: bob}, nil)
+
+	if _, err := d.UpdateLocalPeerPolicy(ctx, func(m *c.PeerPolicyManifest) {
+		m.DeniedCommands = []string{"rm -rf", "shutdown"}
+		m.Rules = []c.PeerPolicyEntry{
+			{
+				From:           mPeer,
+				Tools:          []string{c.ToolConsoleExec, c.ToolConsoleOpen, c.ToolConsoleWrite},
+				DeniedCommands: []string{"git push --force"},
+			},
+		}
+	}); err != nil {
+		t.Fatalf("UpdateLocalPeerPolicy: %v", err)
+	}
+
+	// Authorized peer can run safe command via console_exec.
+	if _, err := d.execLocalTool(ctx, nil, c.RoleSubagent, mPeer, c.ToolConsoleExec, json.RawMessage(`{"command":"echo ok"}`)); err != nil {
+		t.Fatalf("expected safe console_exec allowed, got: %v", err)
+	}
+	// Authorized peer is STILL blocked by global and per-peer command prefix blacklists.
+	for _, cmd := range []string{
+		"rm -rf /tmp/nonexistent",
+		"echo hi && shutdown -h now",
+		"GIT PUSH --FORCE origin main",
+	} {
+		raw, _ := json.Marshal(c.ConsoleExecArgs{Command: cmd})
+		if _, err := d.execLocalTool(ctx, nil, c.RoleSubagent, mPeer, c.ToolConsoleExec, raw); !c.IsCode(err, c.CodeDenied) {
+			t.Fatalf("expected CodeDenied for %q, got: %v", cmd, err)
+		}
+	}
+	// Self-call is NOT blocked by peer command blacklist.
+	if err := d.authorizeInboundPeerCommand(mSelf, "rm -rf /tmp/self"); err != nil {
+		t.Fatalf("self-call must not be blocked: %v", err)
+	}
+	// console_open shell check blocks denied shell prefix.
+	if _, err := d.toolConsoleOpen(ctx, nil, mPeer, json.RawMessage(`{"shell":"shutdown"}`)); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected CodeDenied for blocked console_open shell, got: %v", err)
+	}
+	// Line-buffered console filter catches split-chunk commands and handles backspace/Ctrl+C.
+	dc := &daemonConsole{}
+	check := func(cmd string) error { return d.authorizeInboundPeerCommand(mPeer, cmd) }
+	if err := dc.filterCommandInput([]byte("rm "), check); err != nil {
+		t.Fatalf("partial prefix before newline should buffer: %v", err)
+	}
+	if err := dc.filterCommandInput([]byte("-rf /tmp\n"), check); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("split-chunk denied command must be blocked on newline, got: %v", err)
+	}
+	if err := dc.filterCommandInput([]byte("rm -rf\x03echo safe\n"), check); err != nil {
+		t.Fatalf("Ctrl+C should clear pending line before safe command: %v", err)
+	}
+	if err := dc.filterCommandInput([]byte("shutdownx\x7f\n"), check); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("backspace yielding blocked prefix must be denied, got: %v", err)
+	}
+
+	// Default cross-owner agent CLI restriction: bob cannot run agy/codex in terminal,
+	// while alice's own same-owner machine can.
+	mSameOwner := c.NewMachineID()
+	d.applyRemotePeerPolicies(nil, map[c.MachineID]c.UserID{mSameOwner: alice}, nil)
+	if err := d.authorizeInboundPeerCommand(mPeer, `agy -p "hi"`); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected cross-owner agy blocked by default, got: %v", err)
+	}
+	if err := d.authorizeInboundPeerCommand(mPeer, `codex exec "test"`); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected cross-owner codex blocked by default, got: %v", err)
+	}
+	if err := d.authorizeInboundPeerCommand(mSameOwner, `agy -p "hi"`); err != nil {
+		t.Fatalf("expected same-owner agy allowed by default, got: %v", err)
+	}
+}

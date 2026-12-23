@@ -432,6 +432,32 @@ func (d *Daemon) authorizeInboundPeer(caller c.MachineID, tool string) error {
 	return nil
 }
 
+func (d *Daemon) authorizeInboundPeerCommand(caller c.MachineID, command string) error {
+	d.mu.Lock()
+	myID := d.machineID
+	if myID == "" {
+		myID = d.cfg.MachineID
+	}
+	local := d.localPolicy
+	tampered := d.localPolicyTampered
+	myOwner := d.ownerID
+	callerOwner := d.peerOwners[caller]
+	d.mu.Unlock()
+
+	if tampered {
+		return c.Errorf(c.CodeDenied, "local peer policy tampered; failing closed")
+	}
+	if caller == "" || (myID != "" && caller == myID) {
+		return nil
+	}
+	callerM := c.Machine{ID: caller, Owner: callerOwner}
+	target := c.Machine{ID: myID, Owner: myOwner}
+	if reason, blocked := c.EvaluatePeerTerminalCommand(callerM, target, local, command, d.cfg.AvailableCLIs); blocked {
+		return c.Errorf(c.CodeDenied, "%s", reason)
+	}
+	return nil
+}
+
 func (d *Daemon) peerHasAnyAccess(caller c.MachineID) (bool, string) {
 	d.mu.Lock()
 	myID := d.machineID
