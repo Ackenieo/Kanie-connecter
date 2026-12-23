@@ -157,20 +157,24 @@ func TestDaemonAutoSnapshotAfterConsoleExecAndCallInvoke(t *testing.T) {
 		}
 
 		// Send Welcome with PendingOffers + invoke remote CallInvoke concurrently.
+		peerCaller := c.NewMachineID()
 		sendFrame(ctx, conn, c.MsgWelcome, c.Welcome{
 			Session:          "sess_1",
+			Machine:          mid,
+			Owner:            uid,
 			HeartbeatSeconds: 60,
 			LeaseSeconds:     60,
 			PendingOffers:    []c.TaskOffer{{Task: tid, Project: pid, Summary: "run"}},
+			MachineOwners:    map[c.MachineID]c.UserID{peerCaller: uid},
 		})
 		execArgs, _ := json.Marshal(c.ConsoleExecArgs{Command: "echo peer-ok"})
 		sendFrame(ctx, conn, c.MsgCallInvoke, c.CallInvoke{
-			Call: c.NewToolCallID(), Caller: c.NewMachineID(), OnBehalfOf: uid,
+			Call: c.NewToolCallID(), Caller: peerCaller, OnBehalfOf: uid,
 			Task: tid, Tool: c.ToolConsoleExec, Arguments: execArgs, Hop: 1,
 		})
 		// Disallowed non-local tool invoke must be rejected.
 		sendFrame(ctx, conn, c.MsgCallInvoke, c.CallInvoke{
-			Call: c.NewToolCallID(), Caller: c.NewMachineID(), OnBehalfOf: uid,
+			Call: c.NewToolCallID(), Caller: peerCaller, OnBehalfOf: uid,
 			Task: tid, Tool: c.ToolPromote, Arguments: json.RawMessage(`{}`), Hop: 1,
 		})
 

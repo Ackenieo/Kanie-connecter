@@ -43,6 +43,7 @@ func (a *restAPI) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+c.RouteAdminUserBindCode, a.authAdmin(a.createBindCode))
 	mux.HandleFunc("POST "+c.RouteAdminMachines, a.authAdmin(a.registerMachine))
 	mux.HandleFunc("GET "+c.RouteAdminMachines, a.authAdmin(a.listMachines))
+	mux.HandleFunc("GET "+c.RouteAdminPeerRules, a.authAdmin(a.listPeerPolicies))
 	mux.HandleFunc("POST "+c.RouteAdminPeerRules, a.authAdmin(a.setPeerRule))
 	mux.HandleFunc("POST "+c.RouteAdminMachineRev, a.authAdmin(a.revokeMachine))
 	mux.HandleFunc("POST "+c.RouteTasks, a.authAdmin(a.submitTask))
@@ -132,17 +133,17 @@ func (a *restAPI) listMachines(w http.ResponseWriter, r *http.Request) {
 	writeRESTJSON(w, http.StatusOK, c.ListMachinesResponse{Machines: out})
 }
 
-func (a *restAPI) setPeerRule(w http.ResponseWriter, r *http.Request) {
-	var rule c.PeerRule
-	if err := decodeRESTJSON(r, &rule); err != nil {
+func (a *restAPI) listPeerPolicies(w http.ResponseWriter, r *http.Request) {
+	policies, err := a.dir.ListPeerPolicies(r.Context())
+	if err != nil {
 		writeRESTErr(w, err)
 		return
 	}
-	if err := a.dir.SetPeerRule(r.Context(), rule); err != nil {
-		writeRESTErr(w, err)
-		return
-	}
-	writeRESTJSON(w, http.StatusOK, c.OKResponse{OK: true})
+	writeRESTJSON(w, http.StatusOK, c.ListPeerPoliciesResponse{Policies: policies})
+}
+
+func (a *restAPI) setPeerRule(w http.ResponseWriter, _ *http.Request) {
+	writeRESTErr(w, c.Errorf(c.CodeDenied, "admin peer rule mutation is disabled; configure locally via meshagent peer grant"))
 }
 
 func (a *restAPI) revokeMachine(w http.ResponseWriter, r *http.Request) {
@@ -441,11 +442,18 @@ func (a *restAPI) checkXferAccess(ctx context.Context, actor c.User, caller *c.M
 		return c.Errorf(c.CodeDenied, "machine %s is revoked", target.ID)
 	}
 	if caller != nil {
+		var targetPolicy *c.PeerPolicyManifest
+		p, pErr := a.dir.PeerPolicy(ctx, target.ID)
+		if pErr == nil {
+			targetPolicy = &p
+		} else if !c.IsCode(pErr, c.CodeNotFound) {
+			return pErr
+		}
 		rules, err := a.dir.PeerRules(ctx)
 		if err != nil {
 			return err
 		}
-		return c.AuthorizeTransfer(*caller, target, actor, rules)
+		return c.AuthorizeTransferWithPolicy(*caller, target, actor, targetPolicy, rules, a.clock.Now())
 	}
 	if !isAdmin && !c.CanDispatch(actor, target) {
 		return c.Errorf(c.CodeDenied, "user %s may not access machine %s", actor.ID, target.ID)
@@ -566,6 +574,10 @@ func (a *restAPI) xferDeliver(w http.ResponseWriter, r *http.Request) {
 	if dst == "" {
 		dst = rec.FileName
 	}
+	var callerID c.MachineID
+	if caller != nil {
+		callerID = caller.ID
+	}
 	done, err := a.broker.DispatchXferOffer(r.Context(), targetID, c.XferOffer{
 		Transfer:       id,
 		Direction:      "download",
@@ -573,6 +585,8 @@ func (a *restAPI) xferDeliver(w http.ResponseWriter, r *http.Request) {
 		Grant:          grant,
 		ExpectedSHA256: rec.SHA256,
 		ExpectedSize:   rec.Size,
+		Caller:         callerID,
+		OnBehalfOf:     actor.ID,
 	})
 	if err != nil {
 		writeRESTErr(w, err)
@@ -623,11 +637,17 @@ func (a *restAPI) xferFetch(w http.ResponseWriter, r *http.Request) {
 		writeRESTErr(w, err)
 		return
 	}
+	var callerID c.MachineID
+	if caller != nil {
+		callerID = caller.ID
+	}
 	done, err := a.broker.DispatchXferOffer(r.Context(), srcID, c.XferOffer{
-		Transfer:  id,
-		Direction: "upload",
-		Path:      req.SrcPath,
-		Grant:     grant,
+		Transfer:   id,
+		Direction:  "upload",
+		Path:       req.SrcPath,
+		Grant:      grant,
+		Caller:     callerID,
+		OnBehalfOf: actor.ID,
 	})
 	if err != nil {
 		writeRESTErr(w, err)

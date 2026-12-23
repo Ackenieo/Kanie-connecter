@@ -2,6 +2,8 @@ package broker_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -310,7 +312,12 @@ func TestBrokerCallSuccessAuthAndOutcomeUnknown(t *testing.T) {
 	u, _ := env.dir.CreateUser(ctx, "alice", c.RoleMember)
 	mA, tokA, _ := env.dir.RegisterMachine(ctx, "mA", u.ID)
 	mB, tokB, _ := env.dir.RegisterMachine(ctx, "mB", u.ID)
-	_ = env.dir.SetPeerRule(ctx, c.PeerRule{From: mA.ID, To: mB.ID, Tools: []string{c.ToolWorkspaceDiff}})
+	_, privB, _ := ed25519.GenerateKey(rand.Reader)
+	pB, _ := c.SignPeerPolicy(privB, c.PeerPolicyManifest{
+		Machine: mB.ID, Revision: 1, AllowSameOwner: true,
+		Rules: []c.PeerPolicyEntry{{From: mA.ID, Tools: []string{c.ToolWorkspaceDiff}}}, IssuedAt: env.clk.Now(),
+	})
+	_ = env.dir.UpsertPeerPolicy(ctx, pB)
 
 	cA, _ := dialMachine(t, env.httpSrv.URL, tokA, c.Hello{Machine: mA.ID})
 	cB, _ := dialMachine(t, env.httpSrv.URL, tokB, c.Hello{Machine: mB.ID})
@@ -448,7 +455,12 @@ func TestMeshToolsAndConfirmRequest(t *testing.T) {
 	u, _ := env.dir.CreateUser(ctx, "alice", c.RoleMember)
 	m1, tok1, _ := env.dir.RegisterMachine(ctx, "m1", u.ID)
 	m2, tok2, _ := env.dir.RegisterMachine(ctx, "m2", u.ID)
-	_ = env.dir.SetPeerRule(ctx, c.PeerRule{From: m1.ID, To: m2.ID, Tools: []string{c.ToolWorkspaceDiff}})
+	_, priv2, _ := ed25519.GenerateKey(rand.Reader)
+	p2, _ := c.SignPeerPolicy(priv2, c.PeerPolicyManifest{
+		Machine: m2.ID, Revision: 1, AllowSameOwner: true,
+		Rules: []c.PeerPolicyEntry{{From: m1.ID, Tools: []string{c.ToolWorkspaceDiff}}}, IssuedAt: env.clk.Now(),
+	})
+	_ = env.dir.UpsertPeerPolicy(ctx, p2)
 
 	c1, _ := dialMachine(t, env.httpSrv.URL, tok1, c.Hello{Machine: m1.ID, Capabilities: []string{"cpu"}})
 	c2, _ := dialMachine(t, env.httpSrv.URL, tok2, c.Hello{Machine: m2.ID, Capabilities: []string{"gpu"}})

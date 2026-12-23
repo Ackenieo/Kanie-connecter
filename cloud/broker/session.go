@@ -228,7 +228,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.syncMachineMeta(r.Context(), m, hello)
+	publishedPolicy, pErr := s.syncHelloIdentityAndPolicy(r.Context(), m, hello)
+	if pErr != nil {
+		_ = conn.Close(websocket.StatusPolicyViolation, "peer policy or identity key rejected")
+		return
+	}
 	abandon, offers := s.loadHandshakeState(r.Context(), m.ID, hello.Running)
+	welcomePolicies, welcomeOwners := s.loadWelcomePeerPolicies(r.Context())
 
 	sess := newSession(m, hello, conn)
 	s.core.mu.Lock()
@@ -255,6 +261,8 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	welcome := c.Welcome{
 		Session:           sess.sessionID,
+		Machine:           m.ID,
+		Owner:             m.Owner,
 		ServerTime:        s.deps.Clock.Now(),
 		HeartbeatSeconds:  int(c.HeartbeatInterval.Seconds()),
 		LeaseSeconds:      int(c.LeaseDuration.Seconds()),
@@ -262,10 +270,16 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		STUNServers:       slices.Clone(s.deps.STUNServers),
 		TicketVerifyPub:   s.core.TicketVerifyPub(),
 		TunnelIdleSeconds: int(s.core.tunnelIdleTTL().Seconds()),
+		PeerPolicies:      welcomePolicies,
+		MachineOwners:     welcomeOwners,
 		Abandon:           abandon,
 	}
 	if wEnv, err := c.NewEnvelope(c.MsgWelcome, welcome); err == nil {
 		_ = sess.enqueue(sess.ctx, wEnv)
+	}
+	if publishedPolicy != nil {
+		s.core.broadcastPeerPolicy(*publishedPolicy, m.Owner, m.ID)
+		s.core.OnPeerRulesChanged(sess.ctx)
 	}
 	if s.deps.Audit != nil {
 		_ = s.deps.Audit.Append(sess.ctx, c.AuditEvent{
@@ -401,6 +415,10 @@ func (s *Server) dispatchFrame(sess *session, env c.Envelope) {
 		s.handleTunnelClose(sess, env)
 	case c.MsgTunnelAudit:
 		s.handleTunnelAudit(sess, env)
+	case c.MsgPeerPolicyPublish:
+		s.spawnSessionWork(sess, func() { s.handlePeerPolicyPublish(sess, env) })
+	case c.MsgPeerPolicySyncReq:
+		s.spawnSessionWork(sess, func() { s.handlePeerPolicySyncReq(sess, env) })
 	default:
 		s.sendReplyError(sess, env.ID, c.Errorf(c.CodeInvalidArgument, "unsupported message type %q", env.Type))
 	}

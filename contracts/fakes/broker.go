@@ -3,6 +3,7 @@ package fakes
 import (
 	"context"
 	"sync"
+	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
 )
@@ -113,17 +114,28 @@ func (b *Broker) CallWithHop(ctx context.Context, callerID c.MachineID, req c.Ca
 	if err != nil {
 		return nil, err
 	}
+	var targetPolicy *c.PeerPolicyManifest
+	if ps, ok := b.dir.(c.PeerPolicyStore); ok {
+		p, pErr := ps.PeerPolicy(ctx, target.ID)
+		if pErr == nil {
+			targetPolicy = &p
+		} else if !c.IsCode(pErr, c.CodeNotFound) {
+			return nil, pErr
+		}
+	}
 	rules, err := b.dir.PeerRules(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := c.AuthorizeCall(c.CallContext{
-		OnBehalfOf: user,
-		Caller:     caller,
-		Target:     target,
-		Tool:       req.Tool,
-		Hop:        hop,
-		Peers:      rules,
+		OnBehalfOf:   user,
+		Caller:       caller,
+		Target:       target,
+		Tool:         req.Tool,
+		Hop:          hop,
+		Peers:        rules,
+		TargetPolicy: targetPolicy,
+		Now:          time.Now().UTC(),
 	}); err != nil {
 		_ = b.audit.Append(ctx, c.AuditEvent{
 			Kind:       c.AuditAuthDenied,

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/ed25519"
 	"io"
 	"net"
 	"net/url"
@@ -35,15 +36,24 @@ func (d *Daemon) startTunnelManager(ctx context.Context) error {
 		ListenPort:  d.cfg.P2PListenPort,
 		PeersPath:   peersPath,
 		CertPath:    certPath,
+		Cert:        &d.identity,
 		IdleTTL:     d.cfg.P2PIdleTTL,
 		STUNServers: slices.Clone(d.cfg.STUNServers),
 		Clock:       d.clock,
 		Metrics:     d.cfg.Metrics,
 		Handlers: tunnel.Handlers{
-			OnRPC:      d.handleDirectRPC,
-			OnFilePush: d.handleDirectFilePush,
-			OnFilePull: d.handleDirectFilePull,
-			OnConsole:  d.handleDirectConsole,
+			OnRPC:              d.handleDirectRPC,
+			OnFilePush:         d.handleDirectFilePush,
+			OnFilePull:         d.handleDirectFilePull,
+			OnConsole:          d.handleDirectConsole,
+			AuthorizePeerOffer: d.peerHasAnyAccess,
+			OnPeerPolicy: func(peer c.MachineID, peerCertPub ed25519.PublicKey, manifest c.PeerPolicyManifest) {
+				var keys map[c.MachineID]ed25519.PublicKey
+				if len(peerCertPub) == ed25519.PublicKeySize {
+					keys = map[c.MachineID]ed25519.PublicKey{peer: peerCertPub}
+				}
+				d.applyRemotePeerPolicies([]c.PeerPolicyManifest{manifest}, nil, keys)
+			},
 			SendSignal: func(sCtx context.Context, typ c.MsgType, payload any) error {
 				return d.sendEnvelope(sCtx, typ, payload)
 			},
@@ -217,7 +227,13 @@ func deriveDefaultSTUNServers(cloudURL string) []string {
 	}
 }
 
-func (d *Daemon) handleDirectRPC(ctx context.Context, _ c.MachineID, req tunnel.RPCPacket) tunnel.RPCPacket {
+func (d *Daemon) handleDirectRPC(ctx context.Context, peer c.MachineID, req tunnel.RPCPacket) tunnel.RPCPacket {
+	if err := d.authorizeInboundPeer(peer, req.Tool); err != nil {
+		return tunnel.RPCPacket{
+			Call:  req.Call,
+			Error: asContractErr(err),
+		}
+	}
 	if !slices.Contains(c.LocalTools, req.Tool) {
 		return tunnel.RPCPacket{
 			Call:  req.Call,
@@ -240,7 +256,10 @@ func (d *Daemon) handleDirectRPC(ctx context.Context, _ c.MachineID, req tunnel.
 	return reply
 }
 
-func (d *Daemon) handleDirectFilePush(ctx context.Context, _ c.MachineID, hdr tunnel.FileHeader, stream *quic.Stream) tunnel.FileHeader {
+func (d *Daemon) handleDirectFilePush(ctx context.Context, peer c.MachineID, hdr tunnel.FileHeader, stream *quic.Stream) tunnel.FileHeader {
+	if err := d.authorizeInboundPeer(peer, "file_transfer"); err != nil {
+		return tunnel.FileHeader{Error: asContractErr(err)}
+	}
 	resolved, err := wsclient.ResolveAllowedPath(hdr.Path, d.allowedFSRoots(nil))
 	if err != nil {
 		return tunnel.FileHeader{Error: asContractErr(err)}
@@ -271,7 +290,11 @@ func (d *Daemon) handleDirectFilePush(ctx context.Context, _ c.MachineID, hdr tu
 	return tunnel.FileHeader{Path: resolved, Size: n, SHA256: shaHex}
 }
 
-func (d *Daemon) handleDirectFilePull(_ context.Context, _ c.MachineID, hdr tunnel.FileHeader, stream *quic.Stream) {
+func (d *Daemon) handleDirectFilePull(_ context.Context, peer c.MachineID, hdr tunnel.FileHeader, stream *quic.Stream) {
+	if err := d.authorizeInboundPeer(peer, "file_transfer"); err != nil {
+		_ = tunnel.WriteFileHeader(stream, tunnel.FileHeader{Error: asContractErr(err)})
+		return
+	}
 	resolved, err := wsclient.ResolveAllowedPath(hdr.Path, d.allowedFSRoots(nil))
 	if err != nil {
 		_ = tunnel.WriteFileHeader(stream, tunnel.FileHeader{Error: asContractErr(err)})
@@ -294,7 +317,11 @@ func (d *Daemon) handleDirectFilePull(_ context.Context, _ c.MachineID, hdr tunn
 	_, _ = io.Copy(stream, f)
 }
 
-func (d *Daemon) handleDirectConsole(ctx context.Context, _ c.MachineID, hdr tunnel.ConsoleHeader, stream *quic.Stream) {
+func (d *Daemon) handleDirectConsole(ctx context.Context, peer c.MachineID, hdr tunnel.ConsoleHeader, stream *quic.Stream) {
+	if err := d.authorizeInboundPeer(peer, "console_attach"); err != nil {
+		_ = tunnel.WriteConsoleHeader(stream, tunnel.ConsoleHeader{Session: hdr.Session, Error: asContractErr(err)})
+		return
+	}
 	d.evictIdleConsoles()
 	d.mu.Lock()
 	full := len(d.consoles) >= maxLocalConsoles

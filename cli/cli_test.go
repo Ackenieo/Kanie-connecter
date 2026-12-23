@@ -59,15 +59,16 @@ func TestCLIAllCommands(t *testing.T) {
 				}},
 			})
 
-		case r.Method == http.MethodPost && r.URL.Path == c.RouteAdminPeerRules:
-			var req c.PeerRule
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Fatal(err)
-			}
-			if req.From != mid1 || req.To != mid2 || len(req.Tools) != 2 {
-				t.Fatalf("unexpected peer rule: %+v", req)
-			}
-			_ = json.NewEncoder(w).Encode(c.OKResponse{OK: true})
+		case r.Method == http.MethodGet && r.URL.Path == c.RouteAdminPeerRules:
+			_ = json.NewEncoder(w).Encode(c.ListPeerPoliciesResponse{
+				Policies: []c.PeerPolicyManifest{{
+					Version:        c.PeerPolicyVersion,
+					Machine:        mid2,
+					Revision:       2,
+					AllowSameOwner: true,
+					Rules:          []c.PeerPolicyEntry{{From: mid1, Tools: []string{c.ToolConsoleExec}}},
+				}},
+			})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/machines/"+string(mid1)+"/revoke":
 			_ = json.NewEncoder(w).Encode(c.OKResponse{OK: true})
@@ -161,7 +162,7 @@ func TestCLIAllCommands(t *testing.T) {
 		{"user_token_revoke", []string{"user", "token", "revoke", "--id", "utk_123"}, "ok=true"},
 		{"machine_register", []string{"--json", "machine", "register", "--name", "rig-1", "--owner", string(uid), "--shared", "--caps", "gpu,win"}, "mch_secret_tok"},
 		{"machine_list", []string{"machine", "list"}, "rig-1"},
-		{"machine_grant_peer", []string{"machine", "grant-peer", "--from", string(mid1), "--to", string(mid2), "--tools", "console_exec,workspace_diff"}, "ok=true"},
+		{"machine_peer_rules", []string{"machine", "peer-rules"}, string(mid2)},
 		{"machine_revoke", []string{"machine", "revoke", "--machine", string(mid1)}, "revoked=" + string(mid1)},
 		{"task_submit", []string{"task", "submit", "--user", string(uid), "--project", string(pid), "--prompt", "hi", "--machine", string(mid1), "--caps", "gpu", "--base", string(chg)}, string(tid)},
 		{"task_status_wait", []string{"task", "status", "--task", string(tid), "--wait", "2"}, "state=succeeded"},
@@ -202,5 +203,10 @@ func TestCLIErrorsAndValidation(t *testing.T) {
 	err = Run([]string{"user", "create"}, &out)
 	if !c.IsCode(err, c.CodeInvalidArgument) {
 		t.Fatalf("expected CodeInvalidArgument, got %v", err)
+	}
+
+	err = Run([]string{"machine", "grant-peer", "--from", "a", "--to", "b", "--tools", "console_exec"}, &out)
+	if !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected CodeDenied for admin grant-peer, got %v", err)
 	}
 }

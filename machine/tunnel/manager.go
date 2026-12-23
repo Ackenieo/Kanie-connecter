@@ -17,12 +17,14 @@ import (
 // Handlers receives inbound direct peer-to-peer requests authenticated by mTLS
 // fingerprint pinning and a broker-signed Ed25519 PeerTicket.
 type Handlers struct {
-	OnRPC          func(ctx context.Context, peer c.MachineID, req RPCPacket) RPCPacket
-	OnFilePush     func(ctx context.Context, peer c.MachineID, hdr FileHeader, stream *quic.Stream) FileHeader
-	OnFilePull     func(ctx context.Context, peer c.MachineID, hdr FileHeader, stream *quic.Stream)
-	OnConsole      func(ctx context.Context, peer c.MachineID, hdr ConsoleHeader, stream *quic.Stream)
-	SendSignal     func(ctx context.Context, msgType c.MsgType, payload any) error
-	OnTunnelClosed func(peer c.MachineID, tid c.TunnelID, reason string)
+	OnRPC              func(ctx context.Context, peer c.MachineID, req RPCPacket) RPCPacket
+	OnFilePush         func(ctx context.Context, peer c.MachineID, hdr FileHeader, stream *quic.Stream) FileHeader
+	OnFilePull         func(ctx context.Context, peer c.MachineID, hdr FileHeader, stream *quic.Stream)
+	OnConsole          func(ctx context.Context, peer c.MachineID, hdr ConsoleHeader, stream *quic.Stream)
+	SendSignal         func(ctx context.Context, msgType c.MsgType, payload any) error
+	OnTunnelClosed     func(peer c.MachineID, tid c.TunnelID, reason string)
+	AuthorizePeerOffer func(peer c.MachineID) (bool, string)
+	OnPeerPolicy       func(peer c.MachineID, peerCertPub ed25519.PublicKey, manifest c.PeerPolicyManifest)
 }
 
 // Config configures a machine's P2P tunnel Manager.
@@ -32,6 +34,7 @@ type Config struct {
 	ListenPort      int
 	PeersPath       string
 	CertPath        string
+	Cert            *EphemeralCert
 	IdleTTL         time.Duration
 	PunchTimeout    time.Duration
 	FailureCooldown time.Duration
@@ -49,6 +52,7 @@ type peerTunnel struct {
 	strategy      c.PunchStrategy
 	mode          string // "direct" | "offline_direct"
 	peerAddr      string
+	peerPub       ed25519.PublicKey
 	ticket        c.PeerTicket
 	establishedAt time.Time
 
@@ -152,9 +156,15 @@ func Start(parent context.Context, cfg Config) (*Manager, error) {
 		listenPort = store.ListenPort()
 	}
 
-	cert, err := LoadOrCreateCert(cfg.CertPath)
-	if err != nil {
-		return nil, err
+	var cert EphemeralCert
+	var err error
+	if cfg.Cert != nil && len(cfg.Cert.TLSCert.Certificate) > 0 {
+		cert = *cfg.Cert
+	} else {
+		cert, err = LoadOrCreateCert(cfg.CertPath)
+		if err != nil {
+			return nil, err
+		}
 	}
 	rawConn, err := net.ListenPacket("udp4", fmt.Sprintf("0.0.0.0:%d", listenPort))
 	if err != nil && listenPort != 0 {
@@ -430,6 +440,12 @@ func (m *Manager) isAllowedIncomingCert(fp string) bool {
 }
 
 func (m *Manager) registerTunnel(peer c.MachineID, tid c.TunnelID, conn *quic.Conn, strategy c.PunchStrategy, mode string, tk c.PeerTicket) *peerTunnel {
+	var peerPub ed25519.PublicKey
+	if state := conn.ConnectionState(); len(state.TLS.PeerCertificates) > 0 {
+		if pub, err := ExtractCertEd25519PubKey(state.TLS.PeerCertificates[0].Raw); err == nil {
+			peerPub = pub
+		}
+	}
 	now := m.clock.Now()
 	pt := &peerTunnel{
 		id:            tid,
@@ -438,6 +454,7 @@ func (m *Manager) registerTunnel(peer c.MachineID, tid c.TunnelID, conn *quic.Co
 		strategy:      strategy,
 		mode:          mode,
 		peerAddr:      conn.RemoteAddr().String(),
+		peerPub:       peerPub,
 		ticket:        tk,
 		establishedAt: now,
 		lastBizActive: now,
@@ -480,6 +497,25 @@ func (m *Manager) registerTunnel(peer c.MachineID, tid c.TunnelID, conn *quic.Co
 	return pt
 }
 
+// ClosePeerTunnel closes any active tunnel to peer and clears pending incoming allowances.
+func (m *Manager) ClosePeerTunnel(peer c.MachineID, reason string) {
+	m.mu.Lock()
+	var victim *peerTunnel
+	if pt := m.tunnels[peer]; pt != nil {
+		victim = pt
+		delete(m.tunnels, peer)
+	}
+	for fp, ai := range m.allowedPeers {
+		if ai.peer == peer {
+			delete(m.allowedPeers, fp)
+		}
+	}
+	m.mu.Unlock()
+	if victim != nil {
+		victim.close(reason)
+	}
+}
+
 // HandleClose closes any active direct tunnel matching TunnelID or Peer.
 func (m *Manager) HandleClose(msg c.TunnelClose) {
 	m.mu.Lock()
@@ -488,6 +524,13 @@ func (m *Manager) HandleClose(msg c.TunnelClose) {
 		if (msg.TunnelID != "" && pt.id == msg.TunnelID) || (msg.Peer != "" && peer == msg.Peer) {
 			victims = append(victims, pt)
 			delete(m.tunnels, peer)
+		}
+	}
+	if msg.Peer != "" {
+		for fp, ai := range m.allowedPeers {
+			if ai.peer == msg.Peer {
+				delete(m.allowedPeers, fp)
+			}
 		}
 	}
 	m.mu.Unlock()

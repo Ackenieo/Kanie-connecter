@@ -18,6 +18,7 @@ type CachedPeer struct {
 	LANAddrs       []string     `json:"lan_addrs,omitempty"`
 	LastPublicAddr string       `json:"last_public_addr,omitempty"`
 	CertSHA256     string       `json:"cert_sha256"`
+	AuthPubKey     []byte       `json:"auth_pub_key,omitempty"`
 	NatType        c.NatType    `json:"nat_type,omitempty"`
 	Ticket         c.PeerTicket `json:"ticket"`
 	UpdatedAt      time.Time    `json:"updated_at"`

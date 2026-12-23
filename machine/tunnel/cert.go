@@ -26,6 +26,40 @@ type EphemeralCert struct {
 	Fingerprint string
 }
 
+// PrivateKey returns the underlying Ed25519 private key if present.
+func (e EphemeralCert) PrivateKey() ed25519.PrivateKey {
+	if priv, ok := e.TLSCert.PrivateKey.(ed25519.PrivateKey); ok {
+		return priv
+	}
+	return nil
+}
+
+// PublicKey returns the underlying Ed25519 public key if present.
+func (e EphemeralCert) PublicKey() ed25519.PublicKey {
+	if priv := e.PrivateKey(); len(priv) == ed25519.PrivateKeySize {
+		return priv.Public().(ed25519.PublicKey)
+	}
+	if len(e.TLSCert.Certificate) > 0 {
+		if pub, err := ExtractCertEd25519PubKey(e.TLSCert.Certificate[0]); err == nil {
+			return pub
+		}
+	}
+	return nil
+}
+
+// ExtractCertEd25519PubKey extracts the Ed25519 public key from a DER X.509 certificate.
+func ExtractCertEd25519PubKey(rawCert []byte) (ed25519.PublicKey, error) {
+	parsed, err := x509.ParseCertificate(rawCert)
+	if err != nil {
+		return nil, err
+	}
+	pub, ok := parsed.PublicKey.(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("peer certificate does not use ed25519")
+	}
+	return pub, nil
+}
+
 // GenerateEphemeralCert generates an Ed25519 self-signed certificate.
 func GenerateEphemeralCert() (EphemeralCert, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)

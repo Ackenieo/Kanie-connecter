@@ -46,6 +46,15 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "peer":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			err := runPeerCmd(ctx, os.Args[2:], os.Stdout)
+			stop()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "peer:", err)
+				os.Exit(1)
+			}
+			return
 		}
 	}
 

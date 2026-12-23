@@ -100,6 +100,13 @@ type SelfRegisterMachineRequest struct {
 	Capabilities       []string `json:"capabilities,omitempty"`
 	ChallengeID        string   `json:"challenge_id,omitempty"`
 	ChallengePlaintext string   `json:"challenge_plaintext,omitempty"`
+	AuthPubKey         []byte   `json:"auth_pub_key,omitempty"`
+	AuthKeyProof       []byte   `json:"auth_key_proof,omitempty"`
+}
+
+// ListPeerPoliciesResponse lists verified edge-signed machine peer policies (read-only).
+type ListPeerPoliciesResponse struct {
+	Policies []PeerPolicyManifest `json:"policies"`
 }
 
 // RegisterMachineResponse returns the machine and its one-time bearer token.

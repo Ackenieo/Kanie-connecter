@@ -12,6 +12,18 @@ import (
 
 // HandleOffer caches the peer's cert/ticket authorization and replies with TunnelAnswer.
 func (m *Manager) HandleOffer(ctx context.Context, offer c.TunnelOffer) {
+	if m.cfg.Handlers.AuthorizePeerOffer != nil {
+		if ok, reason := m.cfg.Handlers.AuthorizePeerOffer(offer.Caller); !ok {
+			if m.cfg.Handlers.SendSignal != nil {
+				_ = m.cfg.Handlers.SendSignal(ctx, c.MsgTunnelAnswer, c.TunnelAnswer{
+					TunnelID: offer.TunnelID,
+					Accepted: false,
+					Reason:   reason,
+				})
+			}
+			return
+		}
+	}
 	now := m.clock.Now()
 	m.mu.Lock()
 	nat := m.natType

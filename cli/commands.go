@@ -200,7 +200,7 @@ func runUserBootKey(ctx context.Context, cl *Client, opts *globalOpts, args []st
 
 func runMachine(ctx context.Context, cl *Client, opts *globalOpts, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl machine <register|list|grant-peer|revoke> [flags]")
+		return c.Errorf(c.CodeInvalidArgument, "usage: meshctl machine <register|list|peer-rules|grant-peer|revoke> [flags]")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -250,31 +250,33 @@ func runMachine(ctx context.Context, cl *Client, opts *globalOpts, args []string
 		}
 		return nil
 
-	case "grant-peer":
-		fs := newSubFlagSet("machine grant-peer", opts)
-		from := fs.String("from", "", "caller machine id")
-		to := fs.String("to", "", "target machine id")
-		tools := fs.String("tools", "", "comma-separated tool names")
+	case "peer-rules":
+		fs := newSubFlagSet("machine peer-rules", opts)
 		if err := fs.Parse(rest); err != nil {
 			return c.Errorf(c.CodeInvalidArgument, "%v", err)
 		}
-		toolList := splitCSV(*tools)
-		if *from == "" || *to == "" || len(toolList) == 0 {
-			return c.Errorf(c.CodeInvalidArgument, "--from, --to, and --tools are required")
-		}
-		resp, err := cl.GrantPeer(ctx, c.PeerRule{
-			From:  c.MachineID(*from),
-			To:    c.MachineID(*to),
-			Tools: toolList,
-		})
+		resp, err := cl.ListPeerPolicies(ctx)
 		if err != nil {
 			return err
 		}
 		if opts.jsonOut {
 			return writeJSON(out, resp)
 		}
-		fmt.Fprintf(out, "ok=%v peer %s -> %s tools=%s\n", resp.OK, *from, *to, strings.Join(toolList, ","))
+		for _, p := range resp.Policies {
+			fmt.Fprintf(out, "%s\trev=%d\tallow_same_owner=%v\tfp=%s\trules=%d\n",
+				p.Machine, p.Revision, p.AllowSameOwner, c.PubKeyFingerprint(p.PubKey), len(p.Rules))
+			for _, r := range p.Rules {
+				tools := strings.Join(r.Tools, ",")
+				if len(r.Tools) == 0 {
+					tools = "(denied)"
+				}
+				fmt.Fprintf(out, "  from=%s tools=%s\n", r.From, tools)
+			}
+		}
 		return nil
+
+	case "grant-peer":
+		return c.Errorf(c.CodeDenied, "admin grant-peer is disabled; run 'meshagent peer grant -from <caller_machine_id> -tools <tools>' locally on the target machine")
 
 	case "revoke":
 		fs := newSubFlagSet("machine revoke", opts)

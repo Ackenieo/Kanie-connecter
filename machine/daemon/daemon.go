@@ -37,6 +37,8 @@ type Config struct {
 	ExtraCaps         []string
 	AgentVersion      string
 	MachineID         c.MachineID
+	Owner             c.UserID
+	IdentityCert      *tunnel.EphemeralCert
 	Clock             c.Clock
 	ProviderImpl      provider.Provider
 	ProviderResolver  func(name, bin string) provider.Provider
@@ -56,28 +58,36 @@ type Config struct {
 
 // Daemon owns the control loop and local MCP server for one machine.
 type Daemon struct {
-	cfg    Config
-	ws     c.Workspace
-	prov   provider.Provider
-	clock  c.Clock
-	mcpBin string
-	keys   *KeyStore
+	cfg      Config
+	ws       c.Workspace
+	prov     provider.Provider
+	clock    c.Clock
+	mcpBin   string
+	keys     *KeyStore
+	identity tunnel.EphemeralCert
 
-	mu                sync.Mutex
-	tasks             map[c.TaskID]*activeTask
-	agents            map[string]*subAgent
-	subagentMCP       map[string]subagentEntry
-	consoles          map[c.ConsoleID]*daemonConsole
-	pendingCalls      map[c.ToolCallID]chan c.CallResponse
-	pendingMesh       map[c.MessageID]chan c.MeshResponse
-	pendingConfirm    map[c.ConfirmID]chan c.ConfirmResult
-	cachedProjs       map[c.ProjectID]bool
-	conn              *wsSession
-	tunnelMgr         *tunnel.Manager
-	pendingInjections []pendingInjection
-	mcpBaseURL        string
-	localSecret       string
-	killed            bool
+	mu                  sync.Mutex
+	policyOpMu          sync.Mutex // serializes local read-modify-sign-write without holding mu
+	machineID           c.MachineID
+	ownerID             c.UserID
+	localPolicy         *c.PeerPolicyManifest
+	localPolicyTampered bool
+	policyCache         map[c.MachineID]CachedPeerPolicy
+	peerOwners          map[c.MachineID]c.UserID
+	tasks               map[c.TaskID]*activeTask
+	agents              map[string]*subAgent
+	subagentMCP         map[string]subagentEntry
+	consoles            map[c.ConsoleID]*daemonConsole
+	pendingCalls        map[c.ToolCallID]chan c.CallResponse
+	pendingMesh         map[c.MessageID]chan c.MeshResponse
+	pendingConfirm      map[c.ConfirmID]chan c.ConfirmResult
+	cachedProjs         map[c.ProjectID]bool
+	conn                *wsSession
+	tunnelMgr           *tunnel.Manager
+	pendingInjections   []pendingInjection
+	mcpBaseURL          string
+	localSecret         string
+	killed              bool
 
 	wg sync.WaitGroup
 }
@@ -167,13 +177,18 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 			mcpBin = exe
 		}
 	}
-	return &Daemon{
+	d := &Daemon{
 		cfg:            cfg,
 		ws:             ws,
 		prov:           prov,
 		clock:          clk,
 		mcpBin:         mcpBin,
 		keys:           NewKeyStore(cfg.WorkDir, cfg.KeyFile),
+		identity:       loadOrCreateIdentity(cfg),
+		machineID:      cfg.MachineID,
+		ownerID:        cfg.Owner,
+		policyCache:    make(map[c.MachineID]CachedPeerPolicy),
+		peerOwners:     make(map[c.MachineID]c.UserID),
 		tasks:          make(map[c.TaskID]*activeTask),
 		agents:         make(map[string]*subAgent),
 		subagentMCP:    make(map[string]subagentEntry),
@@ -183,6 +198,8 @@ func New(cfg Config, ws c.Workspace) *Daemon {
 		pendingConfirm: make(map[c.ConfirmID]chan c.ConfirmResult),
 		cachedProjs:    make(map[c.ProjectID]bool),
 	}
+	d.initPeerPolicyState()
+	return d
 }
 
 func (d *Daemon) providerByName(name string) provider.Provider {

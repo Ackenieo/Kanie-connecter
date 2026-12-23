@@ -27,6 +27,8 @@ const (
 	AuditTunnelCall        AuditKind = "tunnel.call"
 	AuditTunnelXfer        AuditKind = "tunnel.xfer"
 	AuditIMSessionRotate   AuditKind = "im.session.rotate"
+	AuditPeerPolicyUpdate  AuditKind = "peer_policy.update"
+	AuditPeerPolicyTamper  AuditKind = "peer_policy.tamper"
 )
 
 type AuditEvent struct {

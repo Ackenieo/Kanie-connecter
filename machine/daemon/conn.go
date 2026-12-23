@@ -228,6 +228,7 @@ func (d *Daemon) handleEnvelope(
 		d.setConn(sess)
 		var w c.Welcome
 		if err := env.Decode(&w); err == nil {
+			d.onWelcomeIdentity(w)
 			d.onWelcomeTunnel(runCtx, w)
 			d.abandonTasks(w.Abandon)
 			hbOnce.Do(func() {
@@ -351,6 +352,13 @@ func (d *Daemon) handleEnvelope(
 				mgr.HandleClose(cl)
 			}
 		}
+	case c.MsgPeerPolicySync:
+		var syncMsg c.PeerPolicySync
+		if err := env.Decode(&syncMsg); err == nil {
+			d.applyRemotePeerPolicies(syncMsg.Manifests, syncMsg.MachineOwners, nil)
+		}
+	case c.MsgPeerPolicyAck:
+		// Ack handled best-effort; cloud rejects surface in audit logs.
 	}
 	return nil
 }
@@ -419,6 +427,7 @@ func (d *Daemon) sendHello(ctx context.Context, sess *wsSession) error {
 	}
 	d.mu.Unlock()
 
+	mid, pub, proof, localPol := d.helloIdentityFields()
 	env, err := c.NewEnvelope(c.MsgHello, c.Hello{
 		Machine:        mid,
 		AgentVersion:   d.cfg.AgentVersion,
@@ -430,6 +439,9 @@ func (d *Daemon) sendHello(ctx context.Context, sess *wsSession) error {
 		MaxTasks:       d.cfg.MaxTasks,
 		CachedProjects: projs,
 		Running:        d.runningTasks(),
+		AuthPubKey:     pub,
+		AuthKeyProof:   proof,
+		PeerPolicy:     localPol,
 	})
 	if err != nil {
 		return err

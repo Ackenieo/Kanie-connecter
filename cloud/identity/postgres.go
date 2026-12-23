@@ -24,6 +24,7 @@ type postgresStore struct {
 var (
 	_ c.Directory                = (*postgresStore)(nil)
 	_ c.DirectoryAdmin           = (*postgresStore)(nil)
+	_ c.PeerPolicyStore          = (*postgresStore)(nil)
 	_ c.MachineConnectionTracker = (*postgresStore)(nil)
 	_ c.IMChatStore              = (*postgresStore)(nil)
 )
@@ -95,11 +96,12 @@ func scanMachine(row pgx.Row) (c.Machine, error) {
 		caps        []string
 		tools       []string
 		catalogRaw  []byte
+		authPubKey  []byte
 		createdAt   time.Time
 	)
 	err := row.Scan(
 		&m.ID, &m.Name, &m.Owner, &m.Shared,
-		&dispatchers, &caps, &tools, &catalogRaw, &m.Revoked, &createdAt,
+		&dispatchers, &caps, &tools, &catalogRaw, &authPubKey, &m.Revoked, &createdAt,
 	)
 	if err != nil {
 		return c.Machine{}, err
@@ -110,6 +112,9 @@ func scanMachine(row pgx.Row) (c.Machine, error) {
 	}
 	if len(tools) > 0 {
 		m.Tools = tools
+	}
+	if len(authPubKey) > 0 {
+		m.AuthPubKey = authPubKey
 	}
 	m.ClientCatalog = unmarshalClientCatalog(catalogRaw)
 	m.CreatedAt = createdAt.UTC()
@@ -133,7 +138,7 @@ func (s *postgresStore) User(ctx context.Context, id c.UserID) (c.User, error) {
 
 func (s *postgresStore) Machine(ctx context.Context, id c.MachineID) (c.Machine, error) {
 	m, err := scanMachine(s.pool.QueryRow(ctx,
-		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, client_catalog, revoked, created_at
+		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, client_catalog, auth_pub_key, revoked, created_at
 		 FROM machines WHERE id = $1`,
 		string(id),
 	))
@@ -148,7 +153,7 @@ func (s *postgresStore) Machine(ctx context.Context, id c.MachineID) (c.Machine,
 
 func (s *postgresStore) Machines(ctx context.Context) ([]c.Machine, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, client_catalog, revoked, created_at
+		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, client_catalog, auth_pub_key, revoked, created_at
 		 FROM machines ORDER BY created_at ASC, id ASC`,
 	)
 	if err != nil {
@@ -166,30 +171,6 @@ func (s *postgresStore) Machines(ctx context.Context) ([]c.Machine, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, c.Errorf(c.CodeInternal, "iterate machines failed")
-	}
-	return out, nil
-}
-
-func (s *postgresStore) PeerRules(ctx context.Context) ([]c.PeerRule, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT from_machine, to_machine, tools
-		 FROM peer_rules ORDER BY from_machine ASC, to_machine ASC`,
-	)
-	if err != nil {
-		return nil, c.Errorf(c.CodeInternal, "list peer rules failed")
-	}
-	defer rows.Close()
-
-	var out []c.PeerRule
-	for rows.Next() {
-		var r c.PeerRule
-		if err := rows.Scan(&r.From, &r.To, &r.Tools); err != nil {
-			return nil, c.Errorf(c.CodeInternal, "scan peer rule failed")
-		}
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, c.Errorf(c.CodeInternal, "iterate peer rules failed")
 	}
 	return out, nil
 }
@@ -220,7 +201,7 @@ func (s *postgresStore) AuthenticateMachine(ctx context.Context, token string) (
 		return c.Machine{}, c.Errorf(c.CodeUnauthenticated, "invalid machine token")
 	}
 	m, err := scanMachine(s.pool.QueryRow(ctx,
-		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, client_catalog, revoked, created_at
+		`SELECT id, name, owner_id, shared, dispatchers, capabilities, tools, client_catalog, auth_pub_key, revoked, created_at
 		 FROM machines
 		 WHERE token_hash = $1 AND revoked = FALSE`,
 		sha256Sum(token),
@@ -385,26 +366,6 @@ func (s *postgresStore) UpdateMachine(ctx context.Context, m c.Machine) error {
 	}
 	if tag.RowsAffected() == 0 {
 		return c.Errorf(c.CodeNotFound, "machine %s", m.ID)
-	}
-	return nil
-}
-
-func (s *postgresStore) SetPeerRule(ctx context.Context, r c.PeerRule) error {
-	if r.From == "" || r.To == "" {
-		return c.Errorf(c.CodeInvalidArgument, "from and to machine required")
-	}
-	_, err := s.pool.Exec(ctx,
-		`INSERT INTO peer_rules (from_machine, to_machine, tools)
-		 VALUES ($1, $2, $3)
-		 ON CONFLICT (from_machine, to_machine) DO UPDATE
-		 SET tools = EXCLUDED.tools`,
-		string(r.From), string(r.To), nonNilStrings(r.Tools),
-	)
-	if err != nil {
-		if isForeignKeyViolation(err) {
-			return c.Errorf(c.CodeNotFound, "machine not found for peer rule")
-		}
-		return c.Errorf(c.CodeInternal, "set peer rule failed")
 	}
 	return nil
 }

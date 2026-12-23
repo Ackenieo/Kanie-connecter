@@ -33,8 +33,9 @@ type Machine struct {
 	Dispatchers   []UserID           `json:"dispatchers,omitempty"`
 	Capabilities  []string           `json:"capabilities,omitempty"` // e.g. "os:windows", "gpu", "provider:claude"
 	ClientCatalog []ClientCapability `json:"client_catalog,omitempty"`
-	Tools         []string           `json:"tools,omitempty"`   // local tool names it exposes
-	Revoked       bool               `json:"revoked,omitempty"` // kill switch
+	Tools         []string           `json:"tools,omitempty"`        // local tool names it exposes
+	AuthPubKey    []byte             `json:"auth_pub_key,omitempty"` // pinned Ed25519 identity key (write-once)
+	Revoked       bool               `json:"revoked,omitempty"`      // kill switch
 	CreatedAt     time.Time          `json:"created_at,omitempty"`
 }
 
@@ -98,12 +99,14 @@ type CallContext struct {
 	Tool       string
 	// Hop is 0 when the call originates from an agent running a task, 1 when
 	// it originates from inside a remotely invoked tool. Hop>0 is always denied.
-	Hop   int
-	Peers []PeerRule
+	Hop          int
+	Peers        []PeerRule
+	TargetPolicy *PeerPolicyManifest
+	Now          time.Time
 }
 
 // AuthorizeCall is the normative machine_call policy. All three must hold:
-// peer rule allows Caller->Target:Tool, the human may dispatch to Target,
+// peer policy allows Caller->Target:Tool, the human may dispatch to Target,
 // and the call is not transitive.
 func AuthorizeCall(c CallContext) error {
 	if c.Hop > 0 {
@@ -115,7 +118,11 @@ func AuthorizeCall(c CallContext) error {
 	if !slices.Contains(c.Target.Tools, c.Tool) {
 		return Errorf(CodeNotFound, "machine %s does not expose tool %q", c.Target.ID, c.Tool)
 	}
-	if !PeerReachable(c.Caller, c.Target, c.Peers, c.Tool) {
+	now := c.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if !PeerReachableWithPolicy(c.Caller, c.Target, c.TargetPolicy, c.Peers, c.Tool, now) {
 		return Errorf(CodeDenied, "no peer rule %s -> %s for %q", c.Caller.ID, c.Target.ID, c.Tool)
 	}
 	if !CanDispatch(c.OnBehalfOf, c.Target) {
@@ -156,18 +163,27 @@ func CanConfirm(approver User, t Task, m Machine) bool {
 	return approver.ID == t.CreatedBy || approver.ID == m.Owner
 }
 
-// AuthorizeTransfer enforces cross-machine file transfer authorization:
-// neither machine may be revoked, peer reachability must hold for
-// "file_transfer" (self, same owner, or explicit PeerRule), and onBehalfOf
-// must be allowed to use target.
+// AuthorizeTransfer enforces cross-machine file transfer authorization using
+// legacy fallback rules when no signed target policy is supplied.
 func AuthorizeTransfer(caller, target Machine, onBehalfOf User, rules []PeerRule) error {
+	return AuthorizeTransferWithPolicy(caller, target, onBehalfOf, nil, rules, time.Now().UTC())
+}
+
+// AuthorizeTransferWithPolicy enforces cross-machine file transfer authorization:
+// neither machine may be revoked, peer reachability must hold for "file_transfer"
+// under targetPolicy (or fallbackRules when nil), and onBehalfOf must be allowed
+// to use target.
+func AuthorizeTransferWithPolicy(caller, target Machine, onBehalfOf User, targetPolicy *PeerPolicyManifest, fallbackRules []PeerRule, now time.Time) error {
 	if caller.Revoked {
 		return Errorf(CodeDenied, "caller machine %s is revoked", caller.ID)
 	}
 	if target.Revoked {
 		return Errorf(CodeDenied, "target machine %s is revoked", target.ID)
 	}
-	if !PeerReachable(caller, target, rules, "file_transfer") {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if !PeerReachableWithPolicy(caller, target, targetPolicy, fallbackRules, "file_transfer", now) {
 		return Errorf(CodeDenied, "no peer rule %s -> %s for file_transfer", caller.ID, target.ID)
 	}
 	if !CanDispatch(onBehalfOf, target) {

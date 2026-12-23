@@ -6,6 +6,8 @@ package contracttest
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"sync"
 	"testing"
@@ -52,12 +54,125 @@ func RunDirectory(t *testing.T, dir interface {
 	if err != nil || authM.ID != m.ID {
 		t.Fatalf("AuthenticateMachine: %v", err)
 	}
+	if ps, ok := any(dir).(c.PeerPolicyStore); ok {
+		runPeerPolicyStoreSuite(t, dir, ps, alice.ID)
+	}
+
 	// Kill switch must immediately invalidate token.
 	if err := dir.RevokeMachine(ctx, m.ID); err != nil {
 		t.Fatalf("RevokeMachine: %v", err)
 	}
 	if _, err := dir.AuthenticateMachine(ctx, tok); !c.IsCode(err, c.CodeUnauthenticated) {
 		t.Fatalf("revoked machine token still authenticated: %v", err)
+	}
+}
+
+func runPeerPolicyStoreSuite(t *testing.T, dir interface {
+	c.Directory
+	c.DirectoryAdmin
+}, ps c.PeerPolicyStore, owner c.UserID) {
+	t.Helper()
+	ctx := context.Background()
+	caller, _, err := dir.RegisterMachine(ctx, "pp-caller", owner)
+	if err != nil {
+		t.Fatalf("RegisterMachine caller: %v", err)
+	}
+	target, _, err := dir.RegisterMachine(ctx, "pp-target", owner)
+	if err != nil {
+		t.Fatalf("RegisterMachine target: %v", err)
+	}
+	pub1, priv1, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, priv2, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.BindMachinePubKey(ctx, target.ID, pub1); err != nil {
+		t.Fatalf("BindMachinePubKey: %v", err)
+	}
+	// Idempotent re-bind with same key must succeed.
+	if err := ps.BindMachinePubKey(ctx, target.ID, pub1); err != nil {
+		t.Fatalf("BindMachinePubKey idempotent: %v", err)
+	}
+	// Replacing pinned key must fail with conflict.
+	if err := ps.BindMachinePubKey(ctx, target.ID, priv2.Public().(ed25519.PublicKey)); !c.IsCode(err, c.CodeConflict) {
+		t.Fatalf("expected CodeConflict replacing pinned key, got %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	m1, err := c.SignPeerPolicy(priv1, c.PeerPolicyManifest{
+		Machine:        target.ID,
+		Revision:       1,
+		AllowSameOwner: true,
+		Rules:          []c.PeerPolicyEntry{{From: caller.ID, Tools: []string{c.ToolConsoleExec}}},
+		IssuedAt:       now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.UpsertPeerPolicy(ctx, m1); err != nil {
+		t.Fatalf("UpsertPeerPolicy rev1: %v", err)
+	}
+	// Idempotent re-submit must succeed.
+	if err := ps.UpsertPeerPolicy(ctx, m1); err != nil {
+		t.Fatalf("UpsertPeerPolicy rev1 idempotent: %v", err)
+	}
+	// Forged signature must fail.
+	bad := c.ClonePeerPolicy(m1)
+	bad.Revision = 2
+	bad.Signature[0] ^= 0xff
+	if err := ps.UpsertPeerPolicy(ctx, bad); !c.IsCode(err, c.CodeUnauthenticated) {
+		t.Fatalf("expected CodeUnauthenticated for forged signature, got %v", err)
+	}
+	// Wrong key must fail.
+	wrongKey, err := c.SignPeerPolicy(priv2, c.PeerPolicyManifest{
+		Machine: target.ID, Revision: 2, AllowSameOwner: false, IssuedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.UpsertPeerPolicy(ctx, wrongKey); !c.IsCode(err, c.CodeUnauthenticated) {
+		t.Fatalf("expected CodeUnauthenticated for wrong key, got %v", err)
+	}
+	// Equivocation at same revision must fail.
+	eq, err := c.SignPeerPolicy(priv1, c.PeerPolicyManifest{
+		Machine: target.ID, Revision: 1, AllowSameOwner: false, IssuedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.UpsertPeerPolicy(ctx, eq); !c.IsCode(err, c.CodeConflict) {
+		t.Fatalf("expected CodeConflict for equivocation, got %v", err)
+	}
+	// Advance to rev2, then reject rollback to rev1.
+	m2, err := c.SignPeerPolicy(priv1, c.PeerPolicyManifest{
+		Machine: target.ID, Revision: 2, AllowSameOwner: false,
+		Rules:    []c.PeerPolicyEntry{{From: caller.ID, Tools: []string{c.ToolWorkspaceDiff}}},
+		IssuedAt: now.Add(time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.UpsertPeerPolicy(ctx, m2); err != nil {
+		t.Fatalf("UpsertPeerPolicy rev2: %v", err)
+	}
+	if err := ps.UpsertPeerPolicy(ctx, m1); !c.IsCode(err, c.CodeConflict) {
+		t.Fatalf("expected CodeConflict for rollback, got %v", err)
+	}
+
+	got, err := ps.PeerPolicy(ctx, target.ID)
+	if err != nil || got.Revision != 2 || got.AllowSameOwner {
+		t.Fatalf("PeerPolicy: %+v err=%v", got, err)
+	}
+	list, err := ps.ListPeerPolicies(ctx)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("ListPeerPolicies: %+v err=%v", list, err)
+	}
+	rules, err := dir.PeerRules(ctx)
+	if err != nil || len(rules) == 0 {
+		t.Fatalf("PeerRules derived: %+v err=%v", rules, err)
 	}
 }
 

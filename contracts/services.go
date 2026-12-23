@@ -33,9 +33,17 @@ type DirectoryAdmin interface {
 	// RegisterMachine returns the machine and its bearer token (shown once).
 	RegisterMachine(ctx context.Context, name string, owner UserID) (Machine, string, error)
 	UpdateMachine(ctx context.Context, m Machine) error
-	SetPeerRule(ctx context.Context, r PeerRule) error
 	// RevokeMachine is the kill switch: token invalid, broker sends MsgKill.
 	RevokeMachine(ctx context.Context, id MachineID) error
+}
+
+// PeerPolicyStore manages write-once machine Ed25519 identity keys and
+// target-signed PeerPolicyManifests. Admins cannot mutate policies here.
+type PeerPolicyStore interface {
+	BindMachinePubKey(ctx context.Context, id MachineID, pubKey []byte) error
+	UpsertPeerPolicy(ctx context.Context, manifest PeerPolicyManifest) error
+	PeerPolicy(ctx context.Context, target MachineID) (PeerPolicyManifest, error)
+	ListPeerPolicies(ctx context.Context) ([]PeerPolicyManifest, error)
 }
 
 // TaskService is the scheduler. Implemented by cloud/scheduler.

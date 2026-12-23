@@ -21,10 +21,11 @@ type Config struct {
 	DSN string
 }
 
-// Service combines read and admin directory contracts.
+// Service combines read, admin, and edge peer-policy directory contracts.
 type Service interface {
 	c.Directory
 	c.DirectoryAdmin
+	c.PeerPolicyStore
 	c.UserTokenStore
 	c.RoutingStore
 }
