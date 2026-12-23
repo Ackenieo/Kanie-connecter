@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"strings"
 	"testing"
 	"time"
 )
@@ -289,5 +290,103 @@ func TestPeerPolicyDeniedCommandsPrefixAndTamper(t *testing.T) {
 		IssuedAt:       now,
 	}); !IsCode(err, CodeInvalidArgument) {
 		t.Fatalf("expected CodeInvalidArgument for blank prefix, got %v", err)
+	}
+}
+
+func TestPeerPolicyCrossOwnerAgentCLIRestriction(t *testing.T) {
+	pubA, privA, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := UserID("usr_alice")
+	bob := UserID("usr_bob")
+	target := Machine{ID: NewMachineID(), Owner: alice}
+	sameOwner := Machine{ID: NewMachineID(), Owner: alice}
+	crossDefault := Machine{ID: NewMachineID(), Owner: bob}
+	crossAllowed := Machine{ID: NewMachineID(), Owner: bob}
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+
+	m, err := SignPeerPolicy(privA, PeerPolicyManifest{
+		Machine:        target.ID,
+		Revision:       1,
+		AllowSameOwner: true,
+		DeniedCommands: []string{"gemini"},
+		Rules: []PeerPolicyEntry{
+			{From: crossDefault.ID, Tools: []string{ToolConsoleExec}},
+			{From: crossAllowed.ID, Tools: []string{ToolConsoleExec}, AllowAgentCLI: true},
+		},
+		IssuedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("SignPeerPolicy: %v", err)
+	}
+	if err := VerifyPeerPolicy(m, target.ID, pubA, 1); err != nil {
+		t.Fatalf("VerifyPeerPolicy: %v", err)
+	}
+
+	// Tampering with AllowAgentCLI breaks signature.
+	tampered := ClonePeerPolicy(m)
+	tampered.Rules[0].AllowAgentCLI = !tampered.Rules[0].AllowAgentCLI
+	if !IsCode(VerifyPeerPolicy(tampered, target.ID, pubA, 1), CodeUnauthenticated) {
+		t.Fatal("flipping AllowAgentCLI must invalidate signature")
+	}
+
+	// Cross-owner peer without AllowAgentCLI is blocked from direct/path/wrapped agent CLIs.
+	for _, cmd := range []string{
+		`agy -p "hi"`,
+		`codex exec "fix bug"`,
+		`C:\Users\alice\AppData\Local\Programs\claude.exe -p hi`,
+		`& 'C:\Tools\opencode.cmd' run test`,
+		`echo ok && "/usr/local/bin/claude" --version`,
+		`powershell -Command "agy -p hi"`,
+		`cmd /c codex`,
+		`bash -c 'env FOO=1 claude -p hi'`,
+		`my-custom-agent -p hi`,
+	} {
+		reason, blocked := EvaluatePeerTerminalCommand(crossDefault, target, &m, cmd, []string{"my-custom-agent"})
+		if !blocked || !strings.Contains(reason, "cross-owner") {
+			t.Errorf("cross-owner command %q should be blocked, got (%q, %v)", cmd, reason, blocked)
+		}
+	}
+
+	// Non-invocation mentions must NOT false-positive.
+	for _, cmd := range []string{
+		`echo agy`,
+		`git log --grep=claude`,
+		`ls ~/.codex`,
+	} {
+		if reason, blocked := EvaluatePeerTerminalCommand(crossDefault, target, &m, cmd, nil); blocked {
+			t.Errorf("safe command %q falsely blocked: %s", cmd, reason)
+		}
+	}
+
+	// Same-owner peer is allowed to invoke agent CLIs by default (unless explicitly blacklisted).
+	if reason, blocked := EvaluatePeerTerminalCommand(sameOwner, target, &m, `agy -p "hi"`, nil); blocked {
+		t.Errorf("same-owner agy should be allowed, got: %s", reason)
+	}
+	if _, blocked := EvaluatePeerTerminalCommand(sameOwner, target, &m, `gemini -p "hi"`, nil); !blocked {
+		t.Error("explicit DeniedCommands must still block same-owner peer")
+	}
+
+	// Cross-owner peer with explicit AllowAgentCLI can invoke agy, but DeniedCommands still wins.
+	if reason, blocked := EvaluatePeerTerminalCommand(crossAllowed, target, &m, `agy -p "hi"`, nil); blocked {
+		t.Errorf("cross-owner with AllowAgentCLI should allow agy, got: %s", reason)
+	}
+	if _, blocked := EvaluatePeerTerminalCommand(crossAllowed, target, &m, `gemini -p "hi"`, nil); !blocked {
+		t.Error("explicit DeniedCommands must override AllowAgentCLI")
+	}
+
+	// Even with nil manifest, cross-owner agent CLI is blocked by default.
+	if _, blocked := EvaluatePeerTerminalCommand(crossDefault, target, nil, `codex -p hi`, nil); !blocked {
+		t.Error("cross-owner agent CLI must be blocked even with nil manifest")
+	}
+	// Unknown owner fails closed as cross-owner.
+	unknownOwner := Machine{ID: NewMachineID()}
+	if _, blocked := EvaluatePeerTerminalCommand(unknownOwner, target, nil, `claude -p hi`, nil); !blocked {
+		t.Error("unknown-owner caller must be treated as cross-owner for agent CLI guard")
+	}
+	// Self-call is never blocked.
+	if _, blocked := EvaluatePeerTerminalCommand(target, target, &m, `gemini -p hi`, nil); blocked {
+		t.Error("self-call must never be blocked")
 	}
 }

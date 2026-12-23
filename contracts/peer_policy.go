@@ -31,6 +31,7 @@ type PeerPolicyEntry struct {
 	From           MachineID  `json:"from"`
 	Tools          []string   `json:"tools"`
 	DeniedCommands []string   `json:"denied_commands,omitempty"`
+	AllowAgentCLI  bool       `json:"allow_agent_cli,omitempty"`
 	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
 }
 
@@ -52,6 +53,7 @@ type canonicalPeerPolicyEntry struct {
 	From           MachineID `json:"from"`
 	Tools          []string  `json:"tools"`
 	DeniedCommands []string  `json:"denied_commands,omitempty"`
+	AllowAgentCLI  bool      `json:"allow_agent_cli,omitempty"`
 	ExpiresAt      *int64    `json:"expires_at,omitempty"`
 }
 
@@ -173,6 +175,7 @@ func normalizePeerPolicyRules(in []PeerPolicyEntry) ([]PeerPolicyEntry, error) {
 			From:           from,
 			Tools:          tools,
 			DeniedCommands: denied,
+			AllowAgentCLI:  entry.AllowAgentCLI,
 			ExpiresAt:      exp,
 		})
 	}
@@ -219,6 +222,7 @@ func (m PeerPolicyManifest) CanonicalBytes() ([]byte, error) {
 			From:           r.From,
 			Tools:          tools,
 			DeniedCommands: r.DeniedCommands,
+			AllowAgentCLI:  r.AllowAgentCLI,
 			ExpiresAt:      expUnix,
 		})
 	}
@@ -332,6 +336,7 @@ func ClonePeerPolicy(m PeerPolicyManifest) PeerPolicyManifest {
 			From:           r.From,
 			Tools:          slices.Clone(r.Tools),
 			DeniedCommands: slices.Clone(r.DeniedCommands),
+			AllowAgentCLI:  r.AllowAgentCLI,
 			ExpiresAt:      exp,
 		}
 	}
@@ -413,99 +418,4 @@ func (m PeerPolicyManifest) AllowsPeerAny(caller MachineID, sameOwner bool, now 
 		return len(r.Tools) > 0
 	}
 	return m.AllowSameOwner && sameOwner
-}
-
-// DeniedCommandsFor returns the merged global and caller-specific command prefix blacklist.
-func (m PeerPolicyManifest) DeniedCommandsFor(caller MachineID) []string {
-	var out []string
-	out = append(out, m.DeniedCommands...)
-	for _, r := range m.Rules {
-		if r.From == caller {
-			out = append(out, r.DeniedCommands...)
-			break
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	norm, err := normalizeDeniedCommands(out)
-	if err != nil {
-		return out
-	}
-	return norm
-}
-
-// EvaluatePeerCommand checks whether command violates target's signed command prefix blacklist for caller.
-// Self calls (caller == target) are never restricted by the peer command blacklist.
-func EvaluatePeerCommand(caller, target MachineID, manifest *PeerPolicyManifest, command string) (matchedPrefix string, blocked bool) {
-	if caller == "" || caller == target || manifest == nil {
-		return "", false
-	}
-	return MatchDeniedCommandPrefix(command, manifest.DeniedCommandsFor(caller))
-}
-
-// MatchDeniedCommandPrefix checks command (and each shell-separated segment) against denied prefixes
-// using case-insensitive, whitespace-collapsed, boundary-aware prefix matching.
-func MatchDeniedCommandPrefix(command string, denied []string) (matchedPrefix string, blocked bool) {
-	if len(denied) == 0 || strings.TrimSpace(command) == "" {
-		return "", false
-	}
-	normPrefixes := make([]string, 0, len(denied))
-	for _, raw := range denied {
-		if p := strings.ToLower(strings.Join(strings.Fields(raw), " ")); p != "" {
-			normPrefixes = append(normPrefixes, p)
-		}
-	}
-	if len(normPrefixes) == 0 {
-		return "", false
-	}
-	for _, seg := range splitShellCommandSegments(command) {
-		normSeg := strings.ToLower(strings.Join(strings.Fields(seg), " "))
-		for _, prefix := range normPrefixes {
-			if hasCommandPrefix(normSeg, prefix) {
-				return prefix, true
-			}
-		}
-	}
-	return "", false
-}
-
-func splitShellCommandSegments(cmd string) []string {
-	var segs []string
-	var cur strings.Builder
-	flush := func() {
-		if s := strings.TrimSpace(cur.String()); s != "" {
-			segs = append(segs, s)
-		}
-		cur.Reset()
-	}
-	for i := 0; i < len(cmd); i++ {
-		switch cmd[i] {
-		case ';', '|', '&', '\n', '\r':
-			flush()
-		default:
-			cur.WriteByte(cmd[i])
-		}
-	}
-	flush()
-	return segs
-}
-
-func hasCommandPrefix(normSeg, normPrefix string) bool {
-	if !strings.HasPrefix(normSeg, normPrefix) {
-		return false
-	}
-	if len(normSeg) == len(normPrefix) {
-		return true
-	}
-	return isCommandBoundary(normSeg[len(normPrefix)])
-}
-
-func isCommandBoundary(b byte) bool {
-	switch b {
-	case ' ', '\t', '\r', '\n', ';', '|', '&', '/', '\\', '(', ')', '"', '\'', '=', ',':
-		return true
-	default:
-		return false
-	}
 }
