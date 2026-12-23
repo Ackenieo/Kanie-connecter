@@ -66,26 +66,28 @@ type Daemon struct {
 	keys     *KeyStore
 	identity tunnel.EphemeralCert
 
-	mu                sync.Mutex
-	machineID         c.MachineID
-	ownerID           c.UserID
-	localPolicy       *c.PeerPolicyManifest
-	policyCache       map[c.MachineID]CachedPeerPolicy
-	peerOwners        map[c.MachineID]c.UserID
-	tasks             map[c.TaskID]*activeTask
-	agents            map[string]*subAgent
-	subagentMCP       map[string]subagentEntry
-	consoles          map[c.ConsoleID]*daemonConsole
-	pendingCalls      map[c.ToolCallID]chan c.CallResponse
-	pendingMesh       map[c.MessageID]chan c.MeshResponse
-	pendingConfirm    map[c.ConfirmID]chan c.ConfirmResult
-	cachedProjs       map[c.ProjectID]bool
-	conn              *wsSession
-	tunnelMgr         *tunnel.Manager
-	pendingInjections []pendingInjection
-	mcpBaseURL        string
-	localSecret       string
-	killed            bool
+	mu                  sync.Mutex
+	policyOpMu          sync.Mutex // serializes local read-modify-sign-write without holding mu
+	machineID           c.MachineID
+	ownerID             c.UserID
+	localPolicy         *c.PeerPolicyManifest
+	localPolicyTampered bool
+	policyCache         map[c.MachineID]CachedPeerPolicy
+	peerOwners          map[c.MachineID]c.UserID
+	tasks               map[c.TaskID]*activeTask
+	agents              map[string]*subAgent
+	subagentMCP         map[string]subagentEntry
+	consoles            map[c.ConsoleID]*daemonConsole
+	pendingCalls        map[c.ToolCallID]chan c.CallResponse
+	pendingMesh         map[c.MessageID]chan c.MeshResponse
+	pendingConfirm      map[c.ConfirmID]chan c.ConfirmResult
+	cachedProjs         map[c.ProjectID]bool
+	conn                *wsSession
+	tunnelMgr           *tunnel.Manager
+	pendingInjections   []pendingInjection
+	mcpBaseURL          string
+	localSecret         string
+	killed              bool
 
 	wg sync.WaitGroup
 }

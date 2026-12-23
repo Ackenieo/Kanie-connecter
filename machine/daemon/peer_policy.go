@@ -94,12 +94,19 @@ func (d *Daemon) initPeerPolicyState() {
 	d.mu.Unlock()
 
 	if path := d.peerPolicyPath(); path != "" {
-		if m, ok, err := ReadVerifiedPeerPolicyFile(path, myID, pub); err == nil && ok {
+		m, ok, err := ReadVerifiedPeerPolicyFile(path, myID, pub)
+		if ok && err == nil {
 			d.mu.Lock()
 			d.localPolicy = &m
+			d.localPolicyTampered = false
 			if d.machineID == "" {
 				d.machineID = m.Machine
 			}
+			d.mu.Unlock()
+		} else if ok && err != nil {
+			// Fail closed: do NOT overwrite a tampered local policy file on startup.
+			d.mu.Lock()
+			d.localPolicyTampered = true
 			d.mu.Unlock()
 		}
 	}
@@ -145,7 +152,17 @@ func ReadVerifiedPeerPolicyFile(path string, expectedMachine c.MachineID, pinned
 
 // ensureLocalPeerPolicy creates and signs rev 1 (AllowSameOwner=true, Rules=[]) if absent.
 func (d *Daemon) ensureLocalPeerPolicy() (c.PeerPolicyManifest, error) {
+	d.policyOpMu.Lock()
+	defer d.policyOpMu.Unlock()
+	return d.ensureLocalPeerPolicyLocked()
+}
+
+func (d *Daemon) ensureLocalPeerPolicyLocked() (c.PeerPolicyManifest, error) {
 	d.mu.Lock()
+	if d.localPolicyTampered {
+		d.mu.Unlock()
+		return c.PeerPolicyManifest{}, c.Errorf(c.CodeUnauthenticated, "local peer_policy.json tampered; repair with meshagent peer")
+	}
 	if d.localPolicy != nil {
 		cp := c.ClonePeerPolicy(*d.localPolicy)
 		d.mu.Unlock()
@@ -182,7 +199,10 @@ func (d *Daemon) ensureLocalPeerPolicy() (c.PeerPolicyManifest, error) {
 // UpdateLocalPeerPolicy atomically mutates, increments revision, signs, persists,
 // enforces locally, publishes to cloud, and pushes to active P2P tunnels.
 func (d *Daemon) UpdateLocalPeerPolicy(ctx context.Context, mutate func(*c.PeerPolicyManifest)) (c.PeerPolicyManifest, error) {
-	cur, err := d.ensureLocalPeerPolicy()
+	d.policyOpMu.Lock()
+	defer d.policyOpMu.Unlock()
+
+	cur, err := d.ensureLocalPeerPolicyLocked()
 	if err != nil {
 		return c.PeerPolicyManifest{}, err
 	}
@@ -214,6 +234,9 @@ func (d *Daemon) UpdateLocalPeerPolicy(ctx context.Context, mutate func(*c.PeerP
 // ReloadLocalPeerPolicy re-reads and verifies peer_policy.json from disk, rejecting
 // tampering, rollback, or equivocation, then enforces and propagates updates.
 func (d *Daemon) ReloadLocalPeerPolicy(ctx context.Context) (c.PeerPolicyManifest, error) {
+	d.policyOpMu.Lock()
+	defer d.policyOpMu.Unlock()
+
 	path := d.peerPolicyPath()
 	if path == "" {
 		return c.PeerPolicyManifest{}, c.Errorf(c.CodeUnavailable, "workdir not configured")
@@ -249,6 +272,7 @@ func (d *Daemon) applyNewLocalPolicy(ctx context.Context, signed c.PeerPolicyMan
 	d.mu.Lock()
 	cp := c.ClonePeerPolicy(signed)
 	d.localPolicy = &cp
+	d.localPolicyTampered = false
 	mgr := d.tunnelMgr
 	owners := make(map[c.MachineID]c.UserID, len(d.peerOwners))
 	for k, v := range d.peerOwners {
@@ -282,6 +306,7 @@ func (d *Daemon) applyRemotePeerPolicies(
 	now := d.clock.Now()
 	var closedPeers []c.MachineID
 	var cacheSnap *peerPolicyCacheFile
+	var restoredLocal *c.PeerPolicyManifest
 
 	d.mu.Lock()
 	myID := d.machineID
@@ -300,14 +325,13 @@ func (d *Daemon) applyRemotePeerPolicies(
 		if m.Machine == "" {
 			continue
 		}
-		// Never let the cloud overwrite an existing local authoritative policy.
+		// Never let the cloud overwrite an existing or tampered local authoritative policy.
 		if m.Machine == myID {
-			if d.localPolicy == nil && c.VerifyPeerPolicy(m, myID, myPub, 1) == nil {
+			if d.localPolicy == nil && !d.localPolicyTampered && c.VerifyPeerPolicy(m, myID, myPub, 1) == nil {
 				cp := c.ClonePeerPolicy(m)
 				d.localPolicy = &cp
-				if path := d.peerPolicyPath(); path != "" {
-					_ = writePeerPolicyAtomic(path, cp)
-				}
+				rCopy := c.ClonePeerPolicy(cp)
+				restoredLocal = &rCopy
 			}
 			continue
 		}
@@ -359,6 +383,11 @@ func (d *Daemon) applyRemotePeerPolicies(
 	mgr := d.tunnelMgr
 	d.mu.Unlock()
 
+	if restoredLocal != nil {
+		if path := d.peerPolicyPath(); path != "" {
+			_ = writePeerPolicyAtomic(path, *restoredLocal)
+		}
+	}
 	if cacheSnap != nil {
 		if cPath := d.peerPolicyCachePath(); cPath != "" {
 			_ = writeJSONAtomic(cPath, cacheSnap)
@@ -378,10 +407,14 @@ func (d *Daemon) authorizeInboundPeer(caller c.MachineID, tool string) error {
 		myID = d.cfg.MachineID
 	}
 	local := d.localPolicy
+	tampered := d.localPolicyTampered
 	myOwner := d.ownerID
 	callerOwner := d.peerOwners[caller]
 	d.mu.Unlock()
 
+	if tampered {
+		return c.Errorf(c.CodeDenied, "local peer policy tampered; failing closed")
+	}
 	if caller == "" {
 		return c.Errorf(c.CodeDenied, "missing caller machine identity")
 	}
@@ -400,10 +433,14 @@ func (d *Daemon) peerHasAnyAccess(caller c.MachineID) (bool, string) {
 	d.mu.Lock()
 	myID := d.machineID
 	local := d.localPolicy
+	tampered := d.localPolicyTampered
 	myOwner := d.ownerID
 	callerOwner := d.peerOwners[caller]
 	d.mu.Unlock()
 
+	if tampered {
+		return false, "local peer policy tampered"
+	}
 	if myID != "" && caller == myID {
 		return true, ""
 	}

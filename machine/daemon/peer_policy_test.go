@@ -212,3 +212,44 @@ func TestDaemonLoopbackPeerPolicyAuthAndNoWriteMCP(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestDaemonTamperedStartupPolicyFailsClosedWithoutOverwrite(t *testing.T) {
+	clk := fakes.NewClock()
+	wd := t.TempDir()
+	alice := c.NewUserID()
+	mSelf := c.NewMachineID()
+	mSameOwner := c.NewMachineID()
+
+	// Write a tampered peer_policy.json before daemon starts.
+	tampered := []byte(`{"version":1,"machine":"` + string(mSelf) + `","pub_key":"AAAA","revision":1,"allow_same_owner":true,"rules":[]}`)
+	polPath := filepath.Join(wd, PeerPolicyFileName)
+	if err := os.WriteFile(polPath, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d := New(Config{
+		WorkDir:   wd,
+		MachineID: mSelf,
+		Owner:     alice,
+		Clock:     clk,
+		Provider:  "script",
+	}, wsclient.NewInMemory(clk))
+
+	d.applyRemotePeerPolicies(nil, map[c.MachineID]c.UserID{mSameOwner: alice}, nil)
+
+	// ensureLocalPeerPolicy must refuse to overwrite the tampered file.
+	if _, err := d.ensureLocalPeerPolicy(); !c.IsCode(err, c.CodeUnauthenticated) {
+		t.Fatalf("expected CodeUnauthenticated from ensureLocalPeerPolicy on tampered startup file, got %v", err)
+	}
+	afterRaw, err := os.ReadFile(polPath)
+	if err != nil || !bytes.Equal(afterRaw, tampered) {
+		t.Fatalf("daemon overwrote tampered peer_policy.json: err=%v raw=%s", err, string(afterRaw))
+	}
+	// Inbound call must fail closed even from same-owner peer.
+	if err := d.authorizeInboundPeer(mSameOwner, c.ToolConsoleExec); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected CodeDenied on tampered startup policy, got %v", err)
+	}
+	if ok, _ := d.peerHasAnyAccess(mSameOwner); ok {
+		t.Fatal("peerHasAnyAccess must return false when local policy is tampered")
+	}
+}
