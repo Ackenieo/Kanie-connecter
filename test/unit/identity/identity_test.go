@@ -3,6 +3,8 @@ package identity_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"os"
 	"slices"
@@ -36,7 +38,7 @@ func openTestPool(t *testing.T) *pgxpool.Pool {
 	t.Cleanup(pool.Close)
 
 	if _, err := pool.Exec(ctx,
-		`TRUNCATE TABLE peer_rules, im_bindings, bind_codes, machines, users CASCADE`,
+		`TRUNCATE TABLE peer_policy_manifests, peer_rules, im_bindings, bind_codes, machines, users CASCADE`,
 	); err != nil {
 		t.Fatalf("truncate identity tables: %v", err)
 	}
@@ -147,16 +149,56 @@ func TestPostgresDirectoryEdgeCases(t *testing.T) {
 			t.Fatalf("updated machine mismatch: %+v", gotM1)
 		}
 
-		// SetPeerRule insert + upsert.
-		if err := dir.SetPeerRule(ctx, c.PeerRule{From: m1.ID, To: m2.ID, Tools: []string{c.ToolWorkspaceDiff}}); err != nil {
-			t.Fatalf("SetPeerRule insert: %v", err)
+		// Edge-signed PeerPolicyManifest insert, upgrade, and direct SQL tamper detection.
+		_, priv2, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err := dir.SetPeerRule(ctx, c.PeerRule{From: m1.ID, To: m2.ID, Tools: []string{"*"}}); err != nil {
-			t.Fatalf("SetPeerRule upsert: %v", err)
+		m1Policy, err := c.SignPeerPolicy(priv2, c.PeerPolicyManifest{
+			Machine:        m2.ID,
+			Revision:       1,
+			AllowSameOwner: true,
+			Rules:          []c.PeerPolicyEntry{{From: m1.ID, Tools: []string{c.ToolWorkspaceDiff}}},
+			IssuedAt:       clk.Now(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := dir.UpsertPeerPolicy(ctx, m1Policy); err != nil {
+			t.Fatalf("UpsertPeerPolicy rev1: %v", err)
+		}
+		m2Policy, err := c.SignPeerPolicy(priv2, c.PeerPolicyManifest{
+			Machine:        m2.ID,
+			Revision:       2,
+			AllowSameOwner: false,
+			Rules:          []c.PeerPolicyEntry{{From: m1.ID, Tools: []string{"*"}}},
+			IssuedAt:       clk.Now().Add(time.Second),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := dir.UpsertPeerPolicy(ctx, m2Policy); err != nil {
+			t.Fatalf("UpsertPeerPolicy rev2: %v", err)
 		}
 		rules, err := dir.PeerRules(ctx)
 		if err != nil || len(rules) != 1 || !slices.Equal(rules[0].Tools, []string{"*"}) {
 			t.Fatalf("PeerRules: %+v err=%v", rules, err)
+		}
+		// Simulate direct SQL tampering; reads MUST fail closed.
+		if _, err := pool.Exec(ctx,
+			`UPDATE peer_policy_manifests SET manifest_json = jsonb_set(manifest_json, '{allow_same_owner}', 'true'::jsonb) WHERE machine_id = $1`,
+			string(m2.ID),
+		); err != nil {
+			t.Fatalf("tamper SQL: %v", err)
+		}
+		if _, err := dir.PeerPolicy(ctx, m2.ID); !c.IsCode(err, c.CodeUnauthenticated) {
+			t.Fatalf("expected CodeUnauthenticated on tampered DB row, got %v", err)
+		}
+		if list, err := dir.ListPeerPolicies(ctx); err != nil || len(list) != 0 {
+			t.Fatalf("tampered row must be excluded from ListPeerPolicies, got %+v err=%v", list, err)
+		}
+		if rules, err := dir.PeerRules(ctx); err != nil || len(rules) != 0 {
+			t.Fatalf("tampered row must be excluded from PeerRules, got %+v err=%v", rules, err)
 		}
 
 		// Revoke missing machine must return CodeNotFound without invoking callback.
