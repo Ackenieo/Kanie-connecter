@@ -13,10 +13,12 @@ import (
 
 // PeerPolicyVersion is the current canonical version for signed edge peer policies.
 const (
-	PeerPolicyVersion          = 1
-	MaxPeerPolicyEntries       = 256
-	MaxPeerPolicyToolsPerEntry = 64
-	MaxPeerPolicyBytes         = 32 << 10
+	PeerPolicyVersion             = 1
+	MaxPeerPolicyEntries          = 256
+	MaxPeerPolicyToolsPerEntry    = 64
+	MaxPeerPolicyDeniedCommands   = 64
+	MaxPeerPolicyCommandPrefixLen = 128
+	MaxPeerPolicyBytes            = 32 << 10
 
 	peerPolicyDomainPrefix = "machine-mesh:peer-policy:v1\n"
 	helloKeyProofPrefix    = "machine-mesh:hello-key:v1:"
@@ -24,10 +26,12 @@ const (
 
 // PeerPolicyEntry declares the tools caller From may invoke on the signing target machine.
 // An empty Tools slice explicitly denies From (overriding AllowSameOwner).
+// DeniedCommands adds caller-specific command prefix blocks on top of manifest-level DeniedCommands.
 type PeerPolicyEntry struct {
-	From      MachineID  `json:"from"`
-	Tools     []string   `json:"tools"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	From           MachineID  `json:"from"`
+	Tools          []string   `json:"tools"`
+	DeniedCommands []string   `json:"denied_commands,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
 }
 
 // PeerPolicyManifest is a target-machine-signed Ed25519 authorization list.
@@ -38,15 +42,17 @@ type PeerPolicyManifest struct {
 	PubKey         []byte            `json:"pub_key"`
 	Revision       uint64            `json:"revision"`
 	AllowSameOwner bool              `json:"allow_same_owner"`
+	DeniedCommands []string          `json:"denied_commands,omitempty"`
 	Rules          []PeerPolicyEntry `json:"rules"`
 	IssuedAt       time.Time         `json:"issued_at"`
 	Signature      []byte            `json:"signature,omitempty"`
 }
 
 type canonicalPeerPolicyEntry struct {
-	From      MachineID `json:"from"`
-	Tools     []string  `json:"tools"`
-	ExpiresAt *int64    `json:"expires_at,omitempty"`
+	From           MachineID `json:"from"`
+	Tools          []string  `json:"tools"`
+	DeniedCommands []string  `json:"denied_commands,omitempty"`
+	ExpiresAt      *int64    `json:"expires_at,omitempty"`
 }
 
 type canonicalPeerPolicyPayload struct {
@@ -55,6 +61,7 @@ type canonicalPeerPolicyPayload struct {
 	PubKey         string                     `json:"pub_key"`
 	Revision       uint64                     `json:"revision"`
 	AllowSameOwner bool                       `json:"allow_same_owner"`
+	DeniedCommands []string                   `json:"denied_commands,omitempty"`
 	Rules          []canonicalPeerPolicyEntry `json:"rules"`
 	IssuedAt       int64                      `json:"issued_at"`
 }
@@ -97,7 +104,31 @@ func PubKeyFingerprint(pub []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// normalizePeerPolicyRules validates, sorts, and deduplicates policy entries and tools.
+// normalizeDeniedCommands validates, collapses whitespace, lowercases, sorts, and deduplicates command prefixes.
+func normalizeDeniedCommands(in []string) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	if len(in) > MaxPeerPolicyDeniedCommands {
+		return nil, Errorf(CodeInvalidArgument, "peer policy exceeds max denied commands (%d)", MaxPeerPolicyDeniedCommands)
+	}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		norm := strings.ToLower(strings.Join(strings.Fields(raw), " "))
+		if norm == "" {
+			return nil, Errorf(CodeInvalidArgument, "peer policy contains empty denied command prefix")
+		}
+		if len(norm) > MaxPeerPolicyCommandPrefixLen {
+			return nil, Errorf(CodeInvalidArgument, "denied command prefix exceeds %d bytes", MaxPeerPolicyCommandPrefixLen)
+		}
+		out = append(out, norm)
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	return out, nil
+}
+
+// normalizePeerPolicyRules validates, sorts, and deduplicates policy entries, tools, and denied commands.
 func normalizePeerPolicyRules(in []PeerPolicyEntry) ([]PeerPolicyEntry, error) {
 	if len(in) > MaxPeerPolicyEntries {
 		return nil, Errorf(CodeInvalidArgument, "peer policy exceeds max entries (%d)", MaxPeerPolicyEntries)
@@ -128,15 +159,21 @@ func normalizePeerPolicyRules(in []PeerPolicyEntry) ([]PeerPolicyEntry, error) {
 		slices.Sort(tools)
 		tools = slices.Compact(tools)
 
+		denied, err := normalizeDeniedCommands(entry.DeniedCommands)
+		if err != nil {
+			return nil, err
+		}
+
 		var exp *time.Time
 		if entry.ExpiresAt != nil && !entry.ExpiresAt.IsZero() {
 			t := entry.ExpiresAt.UTC().Truncate(time.Second)
 			exp = &t
 		}
 		out = append(out, PeerPolicyEntry{
-			From:      from,
-			Tools:     tools,
-			ExpiresAt: exp,
+			From:           from,
+			Tools:          tools,
+			DeniedCommands: denied,
+			ExpiresAt:      exp,
 		})
 	}
 	slices.SortFunc(out, func(a, b PeerPolicyEntry) int {
@@ -159,6 +196,10 @@ func (m PeerPolicyManifest) CanonicalBytes() ([]byte, error) {
 	if m.Revision < 1 {
 		return nil, Errorf(CodeInvalidArgument, "peer policy revision must be >= 1")
 	}
+	globalDenied, err := normalizeDeniedCommands(m.DeniedCommands)
+	if err != nil {
+		return nil, err
+	}
 	norm, err := normalizePeerPolicyRules(m.Rules)
 	if err != nil {
 		return nil, err
@@ -175,9 +216,10 @@ func (m PeerPolicyManifest) CanonicalBytes() ([]byte, error) {
 			expUnix = &u
 		}
 		rules = append(rules, canonicalPeerPolicyEntry{
-			From:      r.From,
-			Tools:     tools,
-			ExpiresAt: expUnix,
+			From:           r.From,
+			Tools:          tools,
+			DeniedCommands: r.DeniedCommands,
+			ExpiresAt:      expUnix,
 		})
 	}
 	body, err := json.Marshal(canonicalPeerPolicyPayload{
@@ -186,6 +228,7 @@ func (m PeerPolicyManifest) CanonicalBytes() ([]byte, error) {
 		PubKey:         hex.EncodeToString(m.PubKey),
 		Revision:       m.Revision,
 		AllowSameOwner: m.AllowSameOwner,
+		DeniedCommands: globalDenied,
 		Rules:          rules,
 		IssuedAt:       m.IssuedAt.UTC().Unix(),
 	})
@@ -206,6 +249,10 @@ func SignPeerPolicy(priv ed25519.PrivateKey, m PeerPolicyManifest) (PeerPolicyMa
 	if len(priv) != ed25519.PrivateKeySize {
 		return PeerPolicyManifest{}, Errorf(CodeUnauthenticated, "invalid ed25519 signing key")
 	}
+	globalDenied, err := normalizeDeniedCommands(m.DeniedCommands)
+	if err != nil {
+		return PeerPolicyManifest{}, err
+	}
 	norm, err := normalizePeerPolicyRules(m.Rules)
 	if err != nil {
 		return PeerPolicyManifest{}, err
@@ -217,6 +264,7 @@ func SignPeerPolicy(priv ed25519.PrivateKey, m PeerPolicyManifest) (PeerPolicyMa
 		PubKey:         slices.Clone(pub),
 		Revision:       m.Revision,
 		AllowSameOwner: m.AllowSameOwner,
+		DeniedCommands: globalDenied,
 		Rules:          norm,
 		IssuedAt:       m.IssuedAt.UTC().Truncate(time.Second),
 	}
@@ -272,6 +320,7 @@ func ClonePeerPolicy(m PeerPolicyManifest) PeerPolicyManifest {
 	cp := m
 	cp.PubKey = slices.Clone(m.PubKey)
 	cp.Signature = slices.Clone(m.Signature)
+	cp.DeniedCommands = slices.Clone(m.DeniedCommands)
 	cp.Rules = make([]PeerPolicyEntry, len(m.Rules))
 	for i, r := range m.Rules {
 		var exp *time.Time
@@ -280,9 +329,10 @@ func ClonePeerPolicy(m PeerPolicyManifest) PeerPolicyManifest {
 			exp = &t
 		}
 		cp.Rules[i] = PeerPolicyEntry{
-			From:      r.From,
-			Tools:     slices.Clone(r.Tools),
-			ExpiresAt: exp,
+			From:           r.From,
+			Tools:          slices.Clone(r.Tools),
+			DeniedCommands: slices.Clone(r.DeniedCommands),
+			ExpiresAt:      exp,
 		}
 	}
 	return cp
@@ -363,4 +413,99 @@ func (m PeerPolicyManifest) AllowsPeerAny(caller MachineID, sameOwner bool, now 
 		return len(r.Tools) > 0
 	}
 	return m.AllowSameOwner && sameOwner
+}
+
+// DeniedCommandsFor returns the merged global and caller-specific command prefix blacklist.
+func (m PeerPolicyManifest) DeniedCommandsFor(caller MachineID) []string {
+	var out []string
+	out = append(out, m.DeniedCommands...)
+	for _, r := range m.Rules {
+		if r.From == caller {
+			out = append(out, r.DeniedCommands...)
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	norm, err := normalizeDeniedCommands(out)
+	if err != nil {
+		return out
+	}
+	return norm
+}
+
+// EvaluatePeerCommand checks whether command violates target's signed command prefix blacklist for caller.
+// Self calls (caller == target) are never restricted by the peer command blacklist.
+func EvaluatePeerCommand(caller, target MachineID, manifest *PeerPolicyManifest, command string) (matchedPrefix string, blocked bool) {
+	if caller == "" || caller == target || manifest == nil {
+		return "", false
+	}
+	return MatchDeniedCommandPrefix(command, manifest.DeniedCommandsFor(caller))
+}
+
+// MatchDeniedCommandPrefix checks command (and each shell-separated segment) against denied prefixes
+// using case-insensitive, whitespace-collapsed, boundary-aware prefix matching.
+func MatchDeniedCommandPrefix(command string, denied []string) (matchedPrefix string, blocked bool) {
+	if len(denied) == 0 || strings.TrimSpace(command) == "" {
+		return "", false
+	}
+	normPrefixes := make([]string, 0, len(denied))
+	for _, raw := range denied {
+		if p := strings.ToLower(strings.Join(strings.Fields(raw), " ")); p != "" {
+			normPrefixes = append(normPrefixes, p)
+		}
+	}
+	if len(normPrefixes) == 0 {
+		return "", false
+	}
+	for _, seg := range splitShellCommandSegments(command) {
+		normSeg := strings.ToLower(strings.Join(strings.Fields(seg), " "))
+		for _, prefix := range normPrefixes {
+			if hasCommandPrefix(normSeg, prefix) {
+				return prefix, true
+			}
+		}
+	}
+	return "", false
+}
+
+func splitShellCommandSegments(cmd string) []string {
+	var segs []string
+	var cur strings.Builder
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			segs = append(segs, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(cmd); i++ {
+		switch cmd[i] {
+		case ';', '|', '&', '\n', '\r':
+			flush()
+		default:
+			cur.WriteByte(cmd[i])
+		}
+	}
+	flush()
+	return segs
+}
+
+func hasCommandPrefix(normSeg, normPrefix string) bool {
+	if !strings.HasPrefix(normSeg, normPrefix) {
+		return false
+	}
+	if len(normSeg) == len(normPrefix) {
+		return true
+	}
+	return isCommandBoundary(normSeg[len(normPrefix)])
+}
+
+func isCommandBoundary(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', ';', '|', '&', '/', '\\', '(', ')', '"', '\'', '=', ',':
+		return true
+	default:
+		return false
+	}
 }
