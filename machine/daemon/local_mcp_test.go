@@ -168,11 +168,15 @@ func TestLocalMCPOverWebSocketAndRemoteCwd(t *testing.T) {
 		_ = json.Unmarshal(rawHello, &helloEnv)
 
 		// Send welcome.
+		ownerID := c.NewUserID()
 		sendFrame(ctx, conn, c.MsgWelcome, c.Welcome{
 			Session:          "sess_local",
+			Machine:          mid,
+			Owner:            ownerID,
 			ServerTime:       clk.Now(),
 			HeartbeatSeconds: 30,
 			LeaseSeconds:     90,
+			MachineOwners:    map[c.MachineID]c.UserID{targetMid: ownerID},
 		})
 
 		// Also verify remote handleCallInvoke defaults console_exec cwd to WorkDir.

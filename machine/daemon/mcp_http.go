@@ -76,6 +76,8 @@ func (d *Daemon) startMCPServer() (func(), error) {
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /local/peer-policy", d.handleLocalPeerPolicyGet)
+	mux.HandleFunc("POST /local/peer-policy/reload", d.handleLocalPeerPolicyReload)
 	mux.HandleFunc("POST /mcp/local", d.handleMCPLocal)
 	mux.HandleFunc("POST /mcp/subagent/{subID}", d.handleMCPSubagent)
 	mux.HandleFunc("POST /mcp/{taskID}", d.handleMCPHTTP)

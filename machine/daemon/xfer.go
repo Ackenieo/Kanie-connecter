@@ -235,6 +235,13 @@ func (d *Daemon) toolFilePull(ctx context.Context, at *activeTask, rawArgs json.
 
 func (d *Daemon) handleXferOffer(ctx context.Context, offer c.XferOffer) {
 	done := c.XferDone{Transfer: offer.Transfer}
+	if offer.Caller != "" {
+		if err := d.authorizeInboundPeer(offer.Caller, "file_transfer"); err != nil {
+			done.Error = asContractErr(err)
+			d.sendXferDone(done)
+			return
+		}
+	}
 	if d.xferBaseURL() == "" {
 		done.Error = c.Errorf(c.CodeUnavailable, "xfer url not configured")
 		d.sendXferDone(done)

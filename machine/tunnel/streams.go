@@ -48,6 +48,12 @@ func (m *Manager) acceptLoop(ctx context.Context) {
 			_ = conn.CloseWithError(2, "unknown peer cert")
 			continue
 		}
+		if mode == "offline_direct" && m.cfg.Handlers.AuthorizePeerOffer != nil {
+			if ok, reason := m.cfg.Handlers.AuthorizePeerOffer(peerID); !ok {
+				_ = conn.CloseWithError(3, reason)
+				continue
+			}
+		}
 		m.registerTunnel(peerID, tid, conn, strategy, mode, tk)
 	}
 }
@@ -175,7 +181,41 @@ func (m *Manager) dispatchStream(pt *peerTunnel, stream *quic.Stream) {
 		}
 		m.cfg.Handlers.OnConsole(pt.conn.Context(), pt.peer, hdr, stream)
 
+	case StreamPolicySync:
+		defer stream.Close()
+		var pkt PolicySyncPacket
+		if _, err := readJSONFrame(stream, &pkt); err != nil {
+			return
+		}
+		if m.cfg.Handlers.OnPeerPolicy != nil {
+			m.cfg.Handlers.OnPeerPolicy(pt.peer, pt.peerPub, pkt.Manifest)
+		}
+
 	default:
+		_ = stream.Close()
+	}
+}
+
+// PushPolicy best-effort pushes a signed PeerPolicyManifest over all active P2P tunnels.
+func (m *Manager) PushPolicy(ctx context.Context, manifest c.PeerPolicyManifest) {
+	m.mu.Lock()
+	peers := make([]*peerTunnel, 0, len(m.tunnels))
+	for _, pt := range m.tunnels {
+		if pt.conn.Context().Err() == nil {
+			peers = append(peers, pt)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, pt := range peers {
+		sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		stream, err := pt.conn.OpenStreamSync(sCtx)
+		cancel()
+		if err != nil {
+			continue
+		}
+		_ = writeStreamType(stream, StreamPolicySync)
+		_, _ = writeJSONFrame(stream, PolicySyncPacket{Manifest: manifest})
 		_ = stream.Close()
 	}
 }

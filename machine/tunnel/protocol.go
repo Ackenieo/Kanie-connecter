@@ -13,12 +13,18 @@ import (
 
 // Stream kinds multiplexed over a single mTLS QUIC peer connection.
 const (
-	StreamRPC       byte = 1
-	StreamFilePush  byte = 2
-	StreamFilePull  byte = 3
-	StreamConsole   byte = 4
-	StreamKeepalive byte = 5
+	StreamRPC        byte = 1
+	StreamFilePush   byte = 2
+	StreamFilePull   byte = 3
+	StreamConsole    byte = 4
+	StreamKeepalive  byte = 5
+	StreamPolicySync byte = 6
 )
+
+// PolicySyncPacket delivers a target-signed PeerPolicyManifest directly over P2P.
+type PolicySyncPacket struct {
+	Manifest c.PeerPolicyManifest `json:"manifest"`
+}
 
 const (
 	maxHeaderBytes = 256 << 10

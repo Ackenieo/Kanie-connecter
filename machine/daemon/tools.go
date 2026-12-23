@@ -11,6 +11,13 @@ import (
 )
 
 func (d *Daemon) handleCallInvoke(ctx context.Context, msgID c.MessageID, inv c.CallInvoke) {
+	if err := d.authorizeInboundPeer(inv.Caller, inv.Tool); err != nil {
+		d.sendCallReply(msgID, c.CallReply{
+			Call:  inv.Call,
+			Error: asContractErr(err),
+		})
+		return
+	}
 	if !slices.Contains(c.LocalTools, inv.Tool) {
 		d.sendCallReply(msgID, c.CallReply{
 			Call:  inv.Call,
