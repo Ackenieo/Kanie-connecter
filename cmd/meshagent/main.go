@@ -55,6 +55,15 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "watchdog":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			err := runWatchdogCmd(ctx, os.Args[2:])
+			stop()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "watchdog:", err)
+				os.Exit(1)
+			}
+			return
 		}
 	}
 

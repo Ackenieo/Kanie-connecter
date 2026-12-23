@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math/rand/v2"
+	"fmt"
 	"net/http"
 	"runtime"
 	"slices"
@@ -106,7 +106,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			return c.Errorf(c.CodeDenied, "machine revoked")
 		}
 
-		ws, needBootAuth, dialErr := d.dialCloud(ctx)
+		ws, httpStatus, needBootAuth, dialErr := d.dialCloud(ctx)
 		if dialErr != nil {
 			if ctx.Err() != nil {
 				d.cancelAllSessions("daemon shutdown")
@@ -114,6 +114,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 				return nil
 			}
 			wait := jitteredBackoff(backoff)
+			d.logDialFailure(dialErr, httpStatus, needBootAuth, wait)
 			backoff = min(backoff*2, d.cfg.ReconnectMax)
 			select {
 			case <-ctx.Done():
@@ -125,7 +126,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			continue
 		}
 
-		connectedAt := time.Now()
+		connectedAt := d.clock.Now()
 		err := d.serveConn(ctx, ws, needBootAuth)
 		if errors.Is(err, errKilled) {
 			d.cancelAllSessions("killed by cloud")
@@ -137,10 +138,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 			d.wg.Wait()
 			return nil
 		}
-		if time.Since(connectedAt) >= d.cfg.ReconnectBase {
+		if d.clock.Now().Sub(connectedAt) >= d.cfg.ReconnectBase {
 			backoff = d.cfg.ReconnectBase
 		}
 		wait := jitteredBackoff(backoff)
+		d.logDisconnect(connectedAt, err, wait)
 		backoff = min(backoff*2, d.cfg.ReconnectMax)
 		select {
 		case <-ctx.Done():
@@ -152,7 +154,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 }
 
-func (d *Daemon) dialCloud(ctx context.Context) (*websocket.Conn, bool, error) {
+func (d *Daemon) dialCloud(ctx context.Context) (*websocket.Conn, int, bool, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	hdr := http.Header{}
@@ -168,8 +170,13 @@ func (d *Daemon) dialCloud(ctx context.Context) (*websocket.Conn, bool, error) {
 		HTTPHeader: hdr,
 		HTTPClient: d.cfg.HTTPClient,
 	})
-	needBootAuth := resp != nil && resp.Header.Get(c.HeaderAuthMode) == c.AuthModeBootKey
-	return ws, needBootAuth, err
+	var status int
+	var needBootAuth bool
+	if resp != nil {
+		status = resp.StatusCode
+		needBootAuth = resp.Header.Get(c.HeaderAuthMode) == c.AuthModeBootKey
+	}
+	return ws, status, needBootAuth, err
 }
 
 func (d *Daemon) serveConn(runCtx context.Context, ws *websocket.Conn, needBootAuth bool) error {
@@ -186,7 +193,7 @@ func (d *Daemon) serveConn(runCtx context.Context, ws *websocket.Conn, needBootA
 
 	if needBootAuth {
 		if err := d.completeBootKeyHandshake(connCtx, ws); err != nil {
-			return err
+			return fmt.Errorf("boot-key handshake: %w", err)
 		}
 	}
 
@@ -229,6 +236,7 @@ func (d *Daemon) handleEnvelope(
 		var w c.Welcome
 		if err := env.Decode(&w); err == nil {
 			d.onWelcomeIdentity(w)
+			d.logWelcomeConnected(w)
 			d.onWelcomeTunnel(runCtx, w)
 			d.abandonTasks(w.Abandon)
 			hbOnce.Do(func() {
@@ -262,6 +270,7 @@ func (d *Daemon) handleEnvelope(
 			d.cancelTask(tc.Task, tc.Reason)
 		}
 	case c.MsgKill:
+		d.logKilled()
 		d.markKilled()
 		return errKilled
 	case c.MsgCallInvoke:
@@ -286,7 +295,9 @@ func (d *Daemon) handleEnvelope(
 	case c.MsgBootKey:
 		var bundle c.BootKeyBundle
 		if err := env.Decode(&bundle); err == nil && d.keys != nil {
-			_ = d.keys.SaveLatest(bundle)
+			if sErr := d.keys.SaveLatest(bundle); sErr != nil {
+				d.logBootKeySaveErr(bundle.KeyID, sErr)
+			}
 		}
 	case c.MsgConfirmResult:
 		var res c.ConfirmResult
@@ -358,7 +369,10 @@ func (d *Daemon) handleEnvelope(
 			d.applyRemotePeerPolicies(syncMsg.Manifests, syncMsg.MachineOwners, nil)
 		}
 	case c.MsgPeerPolicyAck:
-		// Ack handled best-effort; cloud rejects surface in audit logs.
+		var ack c.PeerPolicyAck
+		if err := env.Decode(&ack); err == nil {
+			d.logPeerPolicyAck(ack)
+		}
 	}
 	return nil
 }
@@ -572,26 +586,4 @@ func (d *Daemon) capabilities() []string {
 		}
 	}
 	return caps
-}
-
-func jitteredBackoff(base time.Duration) time.Duration {
-	if base <= 0 {
-		return time.Second
-	}
-	half := base / 2
-	if half <= 0 {
-		return base
-	}
-	return half + time.Duration(rand.Int64N(int64(base)))
-}
-
-func asContractErr(err error) *c.Error {
-	if err == nil {
-		return nil
-	}
-	var ce *c.Error
-	if errors.As(err, &ce) {
-		return ce
-	}
-	return c.Errorf(c.CodeInternal, "%v", err)
 }
