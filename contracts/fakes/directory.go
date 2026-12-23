@@ -30,12 +30,13 @@ type Directory struct {
 	imChats       map[c.IMIdentity]c.IMChat
 	imRouting     map[c.UserID]c.UserRouting
 	codes         map[string]c.UserID
-	peers         []c.PeerRule
+	peerPolicies  map[c.MachineID]c.PeerPolicyManifest
 }
 
 var (
 	_ c.Directory                = (*Directory)(nil)
 	_ c.DirectoryAdmin           = (*Directory)(nil)
+	_ c.PeerPolicyStore          = (*Directory)(nil)
 	_ c.MachineConnectionTracker = (*Directory)(nil)
 	_ c.IMChatStore              = (*Directory)(nil)
 	_ c.UserTokenStore           = (*Directory)(nil)
@@ -55,6 +56,7 @@ func NewDirectory() *Directory {
 		imChats:       map[c.IMIdentity]c.IMChat{},
 		imRouting:     map[c.UserID]c.UserRouting{},
 		codes:         map[string]c.UserID{},
+		peerPolicies:  map[c.MachineID]c.PeerPolicyManifest{},
 	}
 }
 
@@ -92,12 +94,6 @@ func (d *Directory) Machines(context.Context) ([]c.Machine, error) {
 		out = append(out, m)
 	}
 	return out, nil
-}
-
-func (d *Directory) PeerRules(context.Context) ([]c.PeerRule, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return append([]c.PeerRule(nil), d.peers...), nil
 }
 
 func (d *Directory) ResolveIM(_ context.Context, who c.IMIdentity) (c.User, error) {
@@ -188,21 +184,10 @@ func (d *Directory) UpdateMachine(_ context.Context, m c.Machine) error {
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = prev.CreatedAt
 	}
+	// Preserve write-once pinned Ed25519 identity key across metadata updates.
+	m.AuthPubKey = append([]byte(nil), prev.AuthPubKey...)
 	m.ClientCatalog = c.BoundClientCatalog(m.ClientCatalog)
 	d.machines[m.ID] = m
-	return nil
-}
-
-func (d *Directory) SetPeerRule(_ context.Context, r c.PeerRule) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for i, p := range d.peers {
-		if p.From == r.From && p.To == r.To {
-			d.peers[i] = r
-			return nil
-		}
-	}
-	d.peers = append(d.peers, r)
 	return nil
 }
 

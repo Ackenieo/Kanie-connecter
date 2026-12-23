@@ -1,0 +1,207 @@
+package contracts
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"testing"
+	"time"
+)
+
+func TestPeerPolicySignVerifyAndTamper(t *testing.T) {
+	pubA, privA, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB, privB, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	midA := NewMachineID()
+	midB := NewMachineID()
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	exp := now.Add(time.Hour)
+
+	if err := VerifyMachineKeyProof(pubA, SignMachineKeyProof(privA)); err != nil {
+		t.Fatalf("VerifyMachineKeyProof valid: %v", err)
+	}
+	if err := VerifyMachineKeyProof(pubB, SignMachineKeyProof(privA)); !IsCode(err, CodeUnauthenticated) {
+		t.Fatalf("expected CodeUnauthenticated for mismatched key proof, got %v", err)
+	}
+
+	m1, err := SignPeerPolicy(privA, PeerPolicyManifest{
+		Machine:        midA,
+		Revision:       3,
+		AllowSameOwner: true,
+		Rules: []PeerPolicyEntry{
+			{From: midB, Tools: []string{ToolWorkspaceDiff, ToolConsoleExec, ToolConsoleExec}, ExpiresAt: &exp},
+		},
+		IssuedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("SignPeerPolicy: %v", err)
+	}
+	m2, err := SignPeerPolicy(privA, PeerPolicyManifest{
+		Machine:        midA,
+		Revision:       3,
+		AllowSameOwner: true,
+		Rules: []PeerPolicyEntry{
+			{From: midB, Tools: []string{ToolConsoleExec, ToolWorkspaceDiff}, ExpiresAt: &exp},
+		},
+		IssuedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("SignPeerPolicy reorder: %v", err)
+	}
+	if !EqualPeerPolicy(m1, m2) {
+		t.Fatal("canonicalization must be invariant to tool order and duplicates")
+	}
+
+	cases := []struct {
+		name     string
+		mutate   func(*PeerPolicyManifest)
+		wantMach MachineID
+		pinPub   ed25519.PublicKey
+		minRev   uint64
+		wantCode Code
+	}{
+		{"valid", func(*PeerPolicyManifest) {}, midA, pubA, 3, ""},
+		{"wrong_machine", func(*PeerPolicyManifest) {}, midB, pubA, 1, CodeDenied},
+		{"wrong_pinned_key", func(*PeerPolicyManifest) {}, midA, pubB, 1, CodeUnauthenticated},
+		{"rollback", func(*PeerPolicyManifest) {}, midA, pubA, 4, CodeConflict},
+		{"tampered_tools", func(m *PeerPolicyManifest) { m.Rules[0].Tools = []string{"*"} }, midA, pubA, 1, CodeUnauthenticated},
+		{"tampered_default", func(m *PeerPolicyManifest) { m.AllowSameOwner = false }, midA, pubA, 1, CodeUnauthenticated},
+		{"tampered_sig", func(m *PeerPolicyManifest) { m.Signature[0] ^= 1 }, midA, pubA, 1, CodeUnauthenticated},
+		{"zero_revision", func(m *PeerPolicyManifest) { m.Revision = 0 }, midA, pubA, 1, CodeInvalidArgument},
+		{"wrong_version", func(m *PeerPolicyManifest) { m.Version = 99 }, midA, pubA, 1, CodeInvalidArgument},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := ClonePeerPolicy(m1)
+			tc.mutate(&cp)
+			err := VerifyPeerPolicy(cp, tc.wantMach, tc.pinPub, tc.minRev)
+			if tc.wantCode == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else if !IsCode(err, tc.wantCode) {
+				t.Fatalf("expected %s, got %v", tc.wantCode, err)
+			}
+		})
+	}
+
+	// Ensure wrong signer cannot forge for midA with midB's key when pubA is pinned.
+	forged, err := SignPeerPolicy(privB, PeerPolicyManifest{Machine: midA, Revision: 4, IssuedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPeerPolicy(forged, midA, pubA, 1); !IsCode(err, CodeUnauthenticated) {
+		t.Fatalf("expected CodeUnauthenticated for forged signer, got %v", err)
+	}
+	// Duplicate caller entries rejected.
+	if _, err := SignPeerPolicy(privA, PeerPolicyManifest{
+		Machine:  midA,
+		Revision: 1,
+		Rules: []PeerPolicyEntry{
+			{From: midB, Tools: []string{ToolConsoleExec}},
+			{From: midB, Tools: []string{ToolWorkspaceDiff}},
+		},
+		IssuedAt: now,
+	}); !IsCode(err, CodeInvalidArgument) {
+		t.Fatalf("expected CodeInvalidArgument for duplicate From entry, got %v", err)
+	}
+	// Verify canonical bytes carry domain separator.
+	raw, err := m1.CanonicalBytes()
+	if err != nil || !bytes.HasPrefix(raw, []byte(peerPolicyDomainPrefix)) {
+		t.Fatalf("canonical bytes missing domain prefix: err=%v", err)
+	}
+}
+
+func TestEvaluatePeerPolicyAndDualAuth(t *testing.T) {
+	alice := User{ID: NewUserID(), Name: "alice", Role: RoleMember}
+	bob := User{ID: NewUserID(), Name: "bob", Role: RoleMember}
+	mA1 := Machine{ID: NewMachineID(), Owner: alice.ID, Tools: LocalTools}
+	mA2 := Machine{ID: NewMachineID(), Owner: alice.ID, Tools: LocalTools}
+	mB := Machine{ID: NewMachineID(), Owner: bob.ID, Shared: true, Tools: LocalTools}
+
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	past := now.Add(-time.Minute)
+	future := now.Add(time.Minute)
+
+	_, privA2, _ := ed25519.GenerateKey(rand.Reader)
+	_, privB, _ := ed25519.GenerateKey(rand.Reader)
+
+	// Same owner default allow (no manifest).
+	if !EvaluatePeerPolicy(mA1, mA2, nil, ToolConsoleExec, now) {
+		t.Fatal("same-owner default allow failed")
+	}
+	// Cross owner default deny (no manifest).
+	if EvaluatePeerPolicy(mA1, mB, nil, ToolConsoleExec, now) {
+		t.Fatal("cross-owner must deny by default")
+	}
+
+	// Same-owner explicitly denied via empty Tools list.
+	blockA1, _ := SignPeerPolicy(privA2, PeerPolicyManifest{
+		Machine: mA2.ID, Revision: 1, AllowSameOwner: true,
+		Rules: []PeerPolicyEntry{{From: mA1.ID, Tools: []string{}}}, IssuedAt: now,
+	})
+	if EvaluatePeerPolicy(mA1, mA2, &blockA1, ToolConsoleExec, now) {
+		t.Fatal("explicit empty Tools entry must deny same-owner peer")
+	}
+	if blockA1.AllowsPeerAny(mA1.ID, true, now) {
+		t.Fatal("AllowsPeerAny must be false for explicit deny")
+	}
+
+	// Strict zero-trust AllowSameOwner=false.
+	strictA2, _ := SignPeerPolicy(privA2, PeerPolicyManifest{
+		Machine: mA2.ID, Revision: 2, AllowSameOwner: false, IssuedAt: now,
+	})
+	if EvaluatePeerPolicy(mA1, mA2, &strictA2, ToolConsoleExec, now) {
+		t.Fatal("AllowSameOwner=false must deny unlisted same-owner peer")
+	}
+
+	// Cross-owner explicit grant with expiry.
+	grantB, _ := SignPeerPolicy(privB, PeerPolicyManifest{
+		Machine: mB.ID, Revision: 1, AllowSameOwner: true,
+		Rules: []PeerPolicyEntry{{From: mA1.ID, Tools: []string{ToolConsoleExec}, ExpiresAt: &future}}, IssuedAt: now,
+	})
+	if err := AuthorizeCall(CallContext{
+		OnBehalfOf: alice, Caller: mA1, Target: mB, Tool: ToolConsoleExec, TargetPolicy: &grantB, Now: now,
+	}); err != nil {
+		t.Fatalf("expected cross-owner granted call allowed: %v", err)
+	}
+	// Ungranted tool denied.
+	if !IsCode(AuthorizeCall(CallContext{
+		OnBehalfOf: alice, Caller: mA1, Target: mB, Tool: ToolAgentSpawn, TargetPolicy: &grantB, Now: now,
+	}), CodeDenied) {
+		t.Fatal("ungranted tool must be denied")
+	}
+	// Expired entry denied.
+	expiredB, _ := SignPeerPolicy(privB, PeerPolicyManifest{
+		Machine: mB.ID, Revision: 2, AllowSameOwner: true,
+		Rules: []PeerPolicyEntry{{From: mA1.ID, Tools: []string{"*"}, ExpiresAt: &past}}, IssuedAt: now,
+	})
+	if !IsCode(AuthorizeCall(CallContext{
+		OnBehalfOf: alice, Caller: mA1, Target: mB, Tool: ToolConsoleExec, TargetPolicy: &expiredB, Now: now,
+	}), CodeDenied) {
+		t.Fatal("expired rule must be denied")
+	}
+	// Dual auth: even with "*" target policy, non-dispatcher user cannot call private machine.
+	mBPrivate := mB
+	mBPrivate.Shared = false
+	wildcardB, _ := SignPeerPolicy(privB, PeerPolicyManifest{
+		Machine: mBPrivate.ID, Revision: 3, AllowSameOwner: true,
+		Rules: []PeerPolicyEntry{{From: mA1.ID, Tools: []string{"*"}}}, IssuedAt: now,
+	})
+	if !IsCode(AuthorizeCall(CallContext{
+		OnBehalfOf: alice, Caller: mA1, Target: mBPrivate, Tool: ToolConsoleExec, TargetPolicy: &wildcardB, Now: now,
+	}), CodeDenied) {
+		t.Fatal("peer policy must not bypass CanDispatch")
+	}
+	if !IsCode(AuthorizeTransferWithPolicy(mA1, mBPrivate, alice, &wildcardB, nil, now), CodeDenied) {
+		t.Fatal("peer policy must not bypass CanDispatch on file transfer")
+	}
+	if err := AuthorizeTransferWithPolicy(mA1, mB, alice, &wildcardB, nil, now); err != nil {
+		t.Fatalf("expected wildcard transfer allowed on shared machine: %v", err)
+	}
+}

@@ -71,6 +71,12 @@ const (
 	MsgTunnelPunchResult MsgType = "tunnel.punch_result"
 	MsgTunnelClose       MsgType = "tunnel.close"
 	MsgTunnelAudit       MsgType = "tunnel.audit"
+
+	// Edge-sovereign signed PeerPolicyManifest publication and sync
+	MsgPeerPolicyPublish MsgType = "peer_policy.publish"
+	MsgPeerPolicyAck     MsgType = "peer_policy.ack"
+	MsgPeerPolicySync    MsgType = "peer_policy.sync"
+	MsgPeerPolicySyncReq MsgType = "peer_policy.sync_req"
 )
 
 const (
@@ -125,6 +131,10 @@ type Hello struct {
 	CachedProjects []ProjectID `json:"cached_projects,omitempty"`
 	// Running lists tasks still alive locally after a reconnect.
 	Running []RunningTask `json:"running,omitempty"`
+	// AuthPubKey pins this machine's Ed25519 identity key (write-once on cloud).
+	AuthPubKey   []byte              `json:"auth_pub_key,omitempty"`
+	AuthKeyProof []byte              `json:"auth_key_proof,omitempty"`
+	PeerPolicy   *PeerPolicyManifest `json:"peer_policy,omitempty"`
 }
 
 type RunningTask struct {
@@ -215,14 +225,18 @@ type ConfirmRequest struct {
 // ---- cloud -> machine
 
 type Welcome struct {
-	Session           string      `json:"session"`
-	ServerTime        time.Time   `json:"server_time"`
-	HeartbeatSeconds  int         `json:"heartbeat_seconds"`
-	LeaseSeconds      int         `json:"lease_seconds"`
-	PendingOffers     []TaskOffer `json:"pending_offers,omitempty"`
-	STUNServers       []string    `json:"stun_servers,omitempty"`
-	TicketVerifyPub   []byte      `json:"ticket_verify_pub,omitempty"`
-	TunnelIdleSeconds int         `json:"tunnel_idle_seconds,omitempty"`
+	Session           string               `json:"session"`
+	Machine           MachineID            `json:"machine,omitempty"`
+	Owner             UserID               `json:"owner,omitempty"`
+	ServerTime        time.Time            `json:"server_time"`
+	HeartbeatSeconds  int                  `json:"heartbeat_seconds"`
+	LeaseSeconds      int                  `json:"lease_seconds"`
+	PendingOffers     []TaskOffer          `json:"pending_offers,omitempty"`
+	STUNServers       []string             `json:"stun_servers,omitempty"`
+	TicketVerifyPub   []byte               `json:"ticket_verify_pub,omitempty"`
+	TunnelIdleSeconds int                  `json:"tunnel_idle_seconds,omitempty"`
+	PeerPolicies      []PeerPolicyManifest `json:"peer_policies,omitempty"`
+	MachineOwners     map[MachineID]UserID `json:"machine_owners,omitempty"`
 	// Abandon lists Running tasks from Hello whose lease is gone: stop them.
 	Abandon []TaskID `json:"abandon,omitempty"`
 }
@@ -343,6 +357,8 @@ type XferOffer struct {
 	Grant          string     `json:"grant"`
 	ExpectedSHA256 string     `json:"expected_sha256,omitempty"`
 	ExpectedSize   int64      `json:"expected_size,omitempty"`
+	Caller         MachineID  `json:"caller,omitempty"`
+	OnBehalfOf     UserID     `json:"on_behalf_of,omitempty"`
 }
 
 type XferDone struct {
@@ -351,4 +367,26 @@ type XferDone struct {
 	Size     int64      `json:"size,omitempty"`
 	Path     string     `json:"path,omitempty"`
 	Error    *Error     `json:"error,omitempty"`
+}
+
+// ---- edge-sovereign PeerPolicyManifest sync frames
+
+type PeerPolicyPublish struct {
+	Manifest PeerPolicyManifest `json:"manifest"`
+}
+
+type PeerPolicyAck struct {
+	Machine  MachineID `json:"machine"`
+	Revision uint64    `json:"revision"`
+	Accepted bool      `json:"accepted"`
+	Error    *Error    `json:"error,omitempty"`
+}
+
+type PeerPolicySync struct {
+	Manifests     []PeerPolicyManifest `json:"manifests"`
+	MachineOwners map[MachineID]UserID `json:"machine_owners,omitempty"`
+}
+
+type PeerPolicySyncRequest struct {
+	KnownRevisions map[MachineID]uint64 `json:"known_revisions,omitempty"`
 }
