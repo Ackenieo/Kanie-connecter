@@ -38,7 +38,7 @@ func (d *Daemon) handleCallInvoke(ctx context.Context, msgID c.MessageID, inv c.
 		callCtx, cancel = context.WithDeadline(ctx, inv.Deadline)
 		defer cancel()
 	}
-	res, err := d.execLocalTool(callCtx, nil, inv.Role, inv.Tool, inv.Arguments)
+	res, err := d.execLocalTool(callCtx, nil, inv.Role, inv.Caller, inv.Tool, inv.Arguments)
 	reply := c.CallReply{Call: inv.Call}
 	if err != nil {
 		reply.Error = asContractErr(err)
@@ -59,7 +59,7 @@ func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, role c.Caller
 		return nil, c.Errorf(c.CodeDenied, "tool %q is restricted to team_lead sessions (denied for %s)", tool, role)
 	}
 	if slices.Contains(c.LocalTools, tool) {
-		return d.execLocalTool(ctx, at, role, tool, rawArgs)
+		return d.execLocalTool(ctx, at, role, "", tool, rawArgs)
 	}
 	switch tool {
 	case c.ToolMachineCall:
@@ -90,7 +90,7 @@ func (d *Daemon) ToolCallForTest(ctx context.Context, tool string, rawArgs json.
 	return d.execTaskTool(ctx, nil, c.RoleTeamLead, tool, rawArgs)
 }
 
-func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, role c.CallerRole, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, role c.CallerRole, caller c.MachineID, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
 	}
@@ -99,6 +99,9 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, role c.Calle
 		var args c.ConsoleExecArgs
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return nil, c.Errorf(c.CodeInvalidArgument, "console_exec args: %v", err)
+		}
+		if err := d.authorizeInboundPeerCommand(caller, args.Command); err != nil {
+			return nil, err
 		}
 		cwd := args.Cwd
 		if cwd == "" {
@@ -129,14 +132,14 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, role c.Calle
 		})
 
 	case c.ToolConsoleOpen:
-		res, err := d.toolConsoleOpen(ctx, at, rawArgs)
+		res, err := d.toolConsoleOpen(ctx, at, caller, rawArgs)
 		if err != nil {
 			return nil, err
 		}
 		return jsonToolResult(res)
 
 	case c.ToolConsoleWrite:
-		res, err := d.toolConsoleWrite(rawArgs)
+		res, err := d.toolConsoleWrite(caller, rawArgs)
 		if err != nil {
 			return nil, err
 		}

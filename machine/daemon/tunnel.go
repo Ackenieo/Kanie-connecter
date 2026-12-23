@@ -246,7 +246,7 @@ func (d *Daemon) handleDirectRPC(ctx context.Context, peer c.MachineID, req tunn
 			Error: c.Errorf(c.CodeDenied, "tool %q requires team_lead session", req.Tool),
 		}
 	}
-	res, err := d.execLocalTool(ctx, nil, c.RoleSubagent, req.Tool, req.Arguments)
+	res, err := d.execLocalTool(ctx, nil, c.RoleSubagent, peer, req.Tool, req.Arguments)
 	reply := tunnel.RPCPacket{Call: req.Call}
 	if err != nil {
 		reply.Error = asContractErr(err)
@@ -322,6 +322,12 @@ func (d *Daemon) handleDirectConsole(ctx context.Context, peer c.MachineID, hdr 
 		_ = tunnel.WriteConsoleHeader(stream, tunnel.ConsoleHeader{Session: hdr.Session, Error: asContractErr(err)})
 		return
 	}
+	if hdr.Shell != "" {
+		if err := d.authorizeInboundPeerCommand(peer, hdr.Shell); err != nil {
+			_ = tunnel.WriteConsoleHeader(stream, tunnel.ConsoleHeader{Session: hdr.Session, Error: asContractErr(err)})
+			return
+		}
+	}
 	d.evictIdleConsoles()
 	d.mu.Lock()
 	full := len(d.consoles) >= maxLocalConsoles
@@ -346,10 +352,11 @@ func (d *Daemon) handleDirectConsole(ctx context.Context, peer c.MachineID, hdr 
 	}
 	cCtx, cCancel := context.WithCancel(ctx)
 	dc := &daemonConsole{
-		id:         hdr.Session,
-		sess:       sess,
-		cancel:     cCancel,
-		lastActive: d.clock.Now(),
+		id:           hdr.Session,
+		sess:         sess,
+		remoteCaller: peer,
+		cancel:       cCancel,
+		lastActive:   d.clock.Now(),
 	}
 	if err := d.registerConsole(hdr.Session, dc); err != nil {
 		cCancel()
@@ -375,6 +382,12 @@ func (d *Daemon) handleDirectConsole(ctx context.Context, peer c.MachineID, hdr 
 			n, rErr := stream.Read(buf)
 			if n > 0 {
 				dc.touch(d.clock.Now())
+				if fErr := dc.filterCommandInput(buf[:n], func(cmd string) error {
+					return d.authorizeInboundPeerCommand(peer, cmd)
+				}); fErr != nil {
+					_, _ = stream.Write([]byte("\r\n[" + fErr.Error() + "]\r\n"))
+					continue
+				}
 				if _, wErr := sess.Write(buf[:n]); wErr != nil {
 					return
 				}
