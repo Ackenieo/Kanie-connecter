@@ -107,6 +107,7 @@ func (r *Router) OnPeerRulesChanged(ctx context.Context) {
 	}
 	r.mu.RUnlock()
 
+	now := r.deps.Clock.Now()
 	for _, st := range list {
 		caller, errA := r.deps.Dir.Machine(ctx, st.caller)
 		target, errB := r.deps.Dir.Machine(ctx, st.target)
@@ -114,12 +115,21 @@ func (r *Router) OnPeerRulesChanged(ctx context.Context) {
 			r.closeTunnelPair(st.id, "machine unavailable or revoked")
 			continue
 		}
-		if st.allowXfer && !c.PeerReachable(caller, target, rules, "file_transfer") {
+		targetPolicy, pErr := lookupTargetPolicy(ctx, r.deps.Dir, target.ID)
+		if pErr != nil {
+			r.closeTunnelPair(st.id, "peer policy tampered")
+			continue
+		}
+		if st.allowXfer && !c.PeerReachableWithPolicy(caller, target, targetPolicy, rules, "file_transfer", now) {
+			r.closeTunnelPair(st.id, "peer rules updated")
+			continue
+		}
+		if st.allowConsole && !c.PeerReachableWithPolicy(caller, target, targetPolicy, rules, "console_attach", now) {
 			r.closeTunnelPair(st.id, "peer rules updated")
 			continue
 		}
 		for _, tool := range st.allowedTools {
-			if !c.PeerReachable(caller, target, rules, tool) {
+			if !c.PeerReachableWithPolicy(caller, target, targetPolicy, rules, tool, now) {
 				r.closeTunnelPair(st.id, "peer rules updated")
 				break
 			}
@@ -268,14 +278,37 @@ func (s *Server) handleTunnelOpen(sess *session, env c.Envelope) {
 		s.sendReplyError(sess, env.ID, c.Errorf(c.CodeDenied, "not authorized to open tunnel to %s", req.Target))
 		return
 	}
+	targetPolicy, pErr := lookupTargetPolicy(sess.ctx, s.deps.Dir, target.ID)
+	if pErr != nil {
+		s.core.recordAudit(sess.ctx, c.AuditEvent{
+			Kind:       c.AuditPeerPolicyTamper,
+			Actor:      string(sess.machineID),
+			OnBehalfOf: cc.user.ID,
+			Machine:    sess.machineID,
+			Target:     req.Target,
+			Tool:       "tunnel_open",
+			Allowed:    false,
+			Code:       c.CodeOf(pErr),
+			Detail:     truncateString(pErr.Error(), c.MaxAuditDetail),
+		})
+		s.sendReplyError(sess, env.ID, toContractError(pErr))
+		return
+	}
+	callerPolicy, cpErr := lookupTargetPolicy(sess.ctx, s.deps.Dir, cc.caller.ID)
+	if cpErr != nil {
+		s.sendReplyError(sess, env.ID, toContractError(cpErr))
+		return
+	}
 	rules, err := s.deps.Dir.PeerRules(sess.ctx)
 	if err != nil {
 		skipPlan("peer rules unavailable")
 		return
 	}
-	allowedTools := allowedToolsForPeer(cc.caller, target, rules)
-	allowXfer := c.PeerReachable(cc.caller, target, rules, "file_transfer")
-	allowConsole := cc.user.ID == target.Owner || cc.user.Role == c.RoleAdmin
+	now := s.deps.Clock.Now()
+	allowedTools := allowedToolsForPeerWithPolicy(cc.caller, target, targetPolicy, rules, now)
+	allowXfer := c.PeerReachableWithPolicy(cc.caller, target, targetPolicy, rules, "file_transfer", now)
+	allowConsole := (cc.user.ID == target.Owner || cc.user.Role == c.RoleAdmin) &&
+		c.PeerReachableWithPolicy(cc.caller, target, targetPolicy, rules, "console_attach", now)
 	if len(allowedTools) == 0 && !allowXfer && !allowConsole {
 		s.core.recordAudit(sess.ctx, c.AuditEvent{
 			Kind:       c.AuditAuthDenied,
@@ -305,11 +338,11 @@ func (s *Server) handleTunnelOpen(sess *session, env c.Envelope) {
 		return
 	}
 
-	now := s.deps.Clock.Now()
 	// Reverse-direction ticket (target -> caller) MUST use target->caller ACL, never caller->target.
-	revTools := allowedToolsForPeer(target, cc.caller, rules)
-	revXfer := c.PeerReachable(target, cc.caller, rules, "file_transfer")
-	revConsole := cc.user.ID == cc.caller.Owner || cc.user.Role == c.RoleAdmin
+	revTools := allowedToolsForPeerWithPolicy(target, cc.caller, callerPolicy, rules, now)
+	revXfer := c.PeerReachableWithPolicy(target, cc.caller, callerPolicy, rules, "file_transfer", now)
+	revConsole := (cc.user.ID == cc.caller.Owner || cc.user.Role == c.RoleAdmin) &&
+		c.PeerReachableWithPolicy(target, cc.caller, callerPolicy, rules, "console_attach", now)
 	targetTicket, err := s.core.ticketSigner.sign(
 		req.Target, sess.machineID, cc.user.ID, callerNAT.CertSHA256,
 		revTools, revXfer, revConsole, now, c.DefaultOfflineTicketTTL,

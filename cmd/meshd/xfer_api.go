@@ -67,11 +67,18 @@ func (a *apiServer) checkPeerOrUserMachine(ctx context.Context, actor c.User, ca
 		return c.Errorf(c.CodeDenied, "machine %s is revoked", target.ID)
 	}
 	if caller != nil {
+		var targetPolicy *c.PeerPolicyManifest
+		p, pErr := a.dir.PeerPolicy(ctx, target.ID)
+		if pErr == nil {
+			targetPolicy = &p
+		} else if !c.IsCode(pErr, c.CodeNotFound) {
+			return pErr
+		}
 		rules, err := a.dir.PeerRules(ctx)
 		if err != nil {
 			return err
 		}
-		return c.AuthorizeTransfer(*caller, target, actor, rules)
+		return c.AuthorizeTransferWithPolicy(*caller, target, actor, targetPolicy, rules, a.clock.Now())
 	}
 	if !isAdmin && !c.CanDispatch(actor, target) {
 		return c.Errorf(c.CodeDenied, "user %s may not access machine %s", actor.ID, target.ID)
@@ -212,6 +219,10 @@ func (a *apiServer) handleXferDeliver(w http.ResponseWriter, r *http.Request) {
 		dst = rec.FileName
 	}
 
+	var callerID c.MachineID
+	if caller != nil {
+		callerID = caller.ID
+	}
 	done, err := a.broker.DispatchXferOffer(r.Context(), targetID, c.XferOffer{
 		Transfer:       id,
 		Direction:      "download",
@@ -219,6 +230,8 @@ func (a *apiServer) handleXferDeliver(w http.ResponseWriter, r *http.Request) {
 		Grant:          grant,
 		ExpectedSHA256: rec.SHA256,
 		ExpectedSize:   rec.Size,
+		Caller:         callerID,
+		OnBehalfOf:     actor.ID,
 	})
 	if err != nil {
 		writeContractErr(w, err)
@@ -276,11 +289,17 @@ func (a *apiServer) handleXferFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var callerID c.MachineID
+	if caller != nil {
+		callerID = caller.ID
+	}
 	done, err := a.broker.DispatchXferOffer(r.Context(), srcID, c.XferOffer{
-		Transfer:  id,
-		Direction: "upload",
-		Path:      req.SrcPath,
-		Grant:     grant,
+		Transfer:   id,
+		Direction:  "upload",
+		Path:       req.SrcPath,
+		Grant:      grant,
+		Caller:     callerID,
+		OnBehalfOf: actor.ID,
 	})
 	if err != nil {
 		writeContractErr(w, err)

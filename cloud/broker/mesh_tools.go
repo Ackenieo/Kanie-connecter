@@ -133,6 +133,7 @@ func (s *Server) execMachineList(ctx context.Context, caller c.Machine, user c.U
 	}
 	s.core.mu.RUnlock()
 
+	now := s.deps.Clock.Now()
 	out := make([]c.MachineInfo, 0, len(machines))
 	for _, m := range machines {
 		if m.Revoked || !c.CanDispatch(user, m) {
@@ -145,6 +146,11 @@ func (s *Server) execMachineList(ctx context.Context, caller c.Machine, user c.U
 		if args.Capability != "" && !slices.Contains(m.Capabilities, args.Capability) {
 			continue
 		}
+		var allowedTools []string
+		targetPolicy, pErr := lookupTargetPolicy(ctx, s.deps.Dir, m.ID)
+		if pErr == nil {
+			allowedTools = allowedToolsForPeerWithPolicy(caller, m, targetPolicy, rules, now)
+		}
 		out = append(out, c.MachineInfo{
 			ID:            m.ID,
 			Name:          m.Name,
@@ -152,17 +158,17 @@ func (s *Server) execMachineList(ctx context.Context, caller c.Machine, user c.U
 			Online:        online,
 			Capabilities:  slices.Clone(m.Capabilities),
 			ClientCatalog: c.CloneClientCatalog(m.ClientCatalog),
-			Tools:         allowedToolsForPeer(caller, m, rules),
+			Tools:         allowedTools,
 			RunningTasks:  running,
 		})
 	}
 	return jsonToolResult(out)
 }
 
-func allowedToolsForPeer(caller c.Machine, target c.Machine, rules []c.PeerRule) []string {
+func allowedToolsForPeerWithPolicy(caller, target c.Machine, targetPolicy *c.PeerPolicyManifest, rules []c.PeerRule, now time.Time) []string {
 	var allowed []string
 	for _, tool := range target.Tools {
-		if c.PeerReachable(caller, target, rules, tool) {
+		if c.PeerReachableWithPolicy(caller, target, targetPolicy, rules, tool, now) {
 			allowed = append(allowed, tool)
 		}
 	}

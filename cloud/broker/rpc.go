@@ -60,18 +60,37 @@ func (r *Router) CallWithHop(ctx context.Context, callerID c.MachineID, req c.Ca
 	if err != nil {
 		return nil, toContractError(err)
 	}
+	targetPolicy, pErr := lookupTargetPolicy(callCtx, r.deps.Dir, target.ID)
+	if pErr != nil {
+		r.recordAudit(ctx, c.AuditEvent{
+			Kind:       c.AuditPeerPolicyTamper,
+			Actor:      string(callerID),
+			OnBehalfOf: user.ID,
+			Task:       req.Task,
+			Machine:    callerID,
+			Target:     req.Target,
+			Tool:       req.Tool,
+			ToolCall:   req.Call,
+			Allowed:    false,
+			Code:       c.CodeOf(pErr),
+			Detail:     truncateString(pErr.Error(), c.MaxAuditDetail),
+		})
+		return nil, pErr
+	}
 	rules, err := r.deps.Dir.PeerRules(callCtx)
 	if err != nil {
 		return nil, toContractError(err)
 	}
 
 	if err := c.AuthorizeCall(c.CallContext{
-		OnBehalfOf: user,
-		Caller:     caller,
-		Target:     target,
-		Tool:       req.Tool,
-		Hop:        hop,
-		Peers:      rules,
+		OnBehalfOf:   user,
+		Caller:       caller,
+		Target:       target,
+		Tool:         req.Tool,
+		Hop:          hop,
+		Peers:        rules,
+		TargetPolicy: targetPolicy,
+		Now:          r.deps.Clock.Now(),
 	}); err != nil {
 		r.recordAudit(ctx, c.AuditEvent{
 			Kind:       c.AuditAuthDenied,

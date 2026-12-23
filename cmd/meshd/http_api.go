@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -60,6 +61,7 @@ func (a *apiServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+c.RouteAdminUserTokenRevoke, a.requireAdmin(a.handleRevokeUserToken))
 	mux.HandleFunc("POST "+c.RouteAdminMachines, a.requireAdmin(a.handleRegisterMachine))
 	mux.HandleFunc("GET "+c.RouteAdminMachines, a.requireAdmin(a.handleListMachines))
+	mux.HandleFunc("GET "+c.RouteAdminPeerRules, a.requireAdmin(a.handleListPeerPolicies))
 	mux.HandleFunc("POST "+c.RouteAdminPeerRules, a.requireAdmin(a.handleSetPeerRule))
 	mux.HandleFunc("POST "+c.RouteAdminMachineRev, a.requireAdmin(a.handleRevokeMachine))
 
@@ -192,6 +194,12 @@ func (a *apiServer) handleSelfRegisterMachine(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
+	if len(req.AuthPubKey) > 0 {
+		if err := c.VerifyMachineKeyProof(ed25519.PublicKey(req.AuthPubKey), req.AuthKeyProof); err != nil {
+			writeContractErr(w, err)
+			return
+		}
+	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
 		req.Name = "machine"
@@ -211,6 +219,13 @@ func (a *apiServer) handleSelfRegisterMachine(w http.ResponseWriter, r *http.Req
 	if err := a.dir.UpdateMachine(r.Context(), m); err != nil {
 		writeContractErr(w, err)
 		return
+	}
+	if len(req.AuthPubKey) > 0 {
+		if err := a.dir.BindMachinePubKey(r.Context(), m.ID, req.AuthPubKey); err != nil {
+			writeContractErr(w, err)
+			return
+		}
+		m.AuthPubKey = append([]byte(nil), req.AuthPubKey...)
 	}
 	writeJSON(w, http.StatusOK, c.RegisterMachineResponse{Machine: m, Token: tok})
 }
@@ -330,20 +345,17 @@ func (a *apiServer) handleListMachines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c.ListMachinesResponse{Machines: out})
 }
 
-func (a *apiServer) handleSetPeerRule(w http.ResponseWriter, r *http.Request) {
-	var rule c.PeerRule
-	if err := decodeJSON(r, &rule); err != nil {
+func (a *apiServer) handleListPeerPolicies(w http.ResponseWriter, r *http.Request) {
+	policies, err := a.dir.ListPeerPolicies(r.Context())
+	if err != nil {
 		writeContractErr(w, err)
 		return
 	}
-	if err := a.dir.SetPeerRule(r.Context(), rule); err != nil {
-		writeContractErr(w, err)
-		return
-	}
-	if a.broker != nil {
-		a.broker.OnPeerRulesChanged(r.Context())
-	}
-	writeJSON(w, http.StatusOK, c.OKResponse{OK: true})
+	writeJSON(w, http.StatusOK, c.ListPeerPoliciesResponse{Policies: policies})
+}
+
+func (a *apiServer) handleSetPeerRule(w http.ResponseWriter, _ *http.Request) {
+	writeContractErr(w, c.Errorf(c.CodeDenied, "admin peer rule mutation is disabled; configure peer rules locally on the target machine via 'meshagent peer grant'"))
 }
 
 func (a *apiServer) handleRevokeMachine(w http.ResponseWriter, r *http.Request) {
