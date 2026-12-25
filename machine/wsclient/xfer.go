@@ -244,7 +244,10 @@ func (x *XferClient) DownloadFile(ctx context.Context, xferID c.TransferID, gran
 
 	partPath := dstPath + ".meshpart"
 	var existing int64
-	if st, err := os.Stat(partPath); err == nil {
+	if st, err := os.Lstat(partPath); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			return "", 0, c.Errorf(c.CodeDenied, "refusing symlink part file")
+		}
 		existing = st.Size()
 	}
 
