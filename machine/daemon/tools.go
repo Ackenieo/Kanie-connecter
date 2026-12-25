@@ -55,8 +55,18 @@ func (d *Daemon) sendCallReply(replyTo c.MessageID, reply c.CallReply) {
 }
 
 func (d *Daemon) execTaskTool(ctx context.Context, at *activeTask, role c.CallerRole, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
+	return d.execTaskToolWithHop(ctx, at, role, 0, tool, rawArgs)
+}
+
+func (d *Daemon) execTaskToolWithHop(ctx context.Context, at *activeTask, role c.CallerRole, hop int, tool string, rawArgs json.RawMessage) (*c.ToolResult, error) {
 	if slices.Contains(c.TeamLeadOnlyTools, tool) && !c.CanUseTeamLeadMemory(role) {
 		return nil, c.Errorf(c.CodeDenied, "tool %q is restricted to team_lead sessions (denied for %s)", tool, role)
+	}
+	if hop > 0 {
+		switch tool {
+		case c.ToolMachineCall, c.ToolDelegate, c.ToolFilePush, c.ToolFilePull:
+			return nil, c.Errorf(c.CodeDenied, "transitive cross-machine call %q (hop > 0) is not allowed", tool)
+		}
 	}
 	if slices.Contains(c.LocalTools, tool) {
 		return d.execLocalTool(ctx, at, role, "", tool, rawArgs)
@@ -164,7 +174,11 @@ func (d *Daemon) execLocalTool(ctx context.Context, at *activeTask, role c.Calle
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return nil, c.Errorf(c.CodeInvalidArgument, "agent_spawn args: %v", err)
 		}
-		sessInfo, err := d.spawnSubAgent(ctx, at, role, args)
+		spawnHop := 0
+		if caller != "" {
+			spawnHop = 1
+		}
+		sessInfo, err := d.spawnSubAgent(ctx, at, role, spawnHop, args)
 		if err != nil {
 			return nil, err
 		}
@@ -299,12 +313,15 @@ func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, role c.Cal
 		epoch = at.epoch
 	}
 
-	// Fast path: reuse an existing direct P2P QUIC tunnel (zero cloud RTT).
-	// If no tunnel exists and cloud is online, send the first RPC via cloud
-	// immediately and upgrade to P2P asynchronously in the background.
+	// Fast path: reuse an existing direct P2P QUIC tunnel (zero cloud RTT) ONLY when
+	// its ticket belongs to the calling user, preventing cross-user ACL bypass on shared hosts.
+	var callerUser c.UserID
+	if at != nil {
+		callerUser = at.task.CreatedBy
+	}
 	if mgr := d.getTunnelManager(); mgr != nil {
 		callCtx, cancel := context.WithTimeout(ctx, timeout)
-		if mgr.HasActiveTunnel(args.Machine) {
+		if mgr.HasActiveTunnelForUser(args.Machine, callerUser) {
 			res, delivered, dErr := mgr.CallRPC(callCtx, args.Machine, callID, args.Tool, args.Arguments)
 			cancel()
 			if dErr == nil {
@@ -317,7 +334,7 @@ func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, role c.Cal
 				return nil, dErr
 			}
 		} else if !d.isCloudOnline() {
-			if _, offErr := mgr.EnsureTunnelOffline(callCtx, args.Machine); offErr == nil {
+			if pt, offErr := mgr.EnsureTunnelOffline(callCtx, args.Machine); offErr == nil && (callerUser == "" || pt.TicketOnBehalfOf() == callerUser) {
 				res, delivered, dErr := mgr.CallRPC(callCtx, args.Machine, callID, args.Tool, args.Arguments)
 				cancel()
 				if dErr == nil {
@@ -334,7 +351,9 @@ func (d *Daemon) execMachineCall(ctx context.Context, at *activeTask, role c.Cal
 			}
 		} else {
 			cancel()
-			mgr.AsyncEnsureTunnel(args.Machine, origin, taskID, epoch)
+			if !mgr.HasActiveTunnel(args.Machine) {
+				mgr.AsyncEnsureTunnel(args.Machine, origin, taskID, epoch)
+			}
 		}
 	}
 

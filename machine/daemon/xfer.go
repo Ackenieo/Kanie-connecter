@@ -49,13 +49,19 @@ func (d *Daemon) allowedFSRoots(at *activeTask) []string {
 	if at != nil && at.wsHandle.Root != "" {
 		roots = append(roots, at.wsHandle.Root)
 	}
+	hasExplicitRoots := false
 	for _, r := range d.cfg.FSRoots {
 		if t := strings.TrimSpace(r); t != "" && !slices.Contains(roots, t) {
 			roots = append(roots, t)
+			hasExplicitRoots = true
 		}
 	}
-	if wd := strings.TrimSpace(d.cfg.WorkDir); wd != "" && !slices.Contains(roots, wd) {
-		roots = append(roots, wd)
+	// Only fall back to WorkDir when no explicit -fs-roots were configured.
+	// Sensitive daemon state files inside WorkDir are still blocked by resolveTransferPath.
+	if !hasExplicitRoots {
+		if wd := strings.TrimSpace(d.cfg.WorkDir); wd != "" && !slices.Contains(roots, wd) {
+			roots = append(roots, wd)
+		}
 	}
 	// Include any active task workspaces for incoming xfer offers targeting task files.
 	d.mu.Lock()
@@ -68,6 +74,49 @@ func (d *Daemon) allowedFSRoots(at *activeTask) []string {
 	return roots
 }
 
+var reservedWorkDirEntries = []string{
+	"machine.json",
+	"mesh.key",
+	"p2p_identity.pem",
+	"auth_identity.pem",
+	"local.secret",
+	"local.endpoint",
+	"peers.json",
+	"agent.json",
+	"peer_policy.json",
+	"meshagent.log",
+	"cache",
+}
+
+func (d *Daemon) resolveTransferPath(rawPath string, at *activeTask) (string, error) {
+	resolved, err := wsclient.ResolveAllowedPath(rawPath, d.allowedFSRoots(at))
+	if err != nil {
+		return "", err
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(resolved), "/") {
+		if strings.EqualFold(seg, ".git") {
+			return "", c.Errorf(c.CodeDenied, "access to .git internals via file transfer is denied")
+		}
+	}
+	if wd := strings.TrimSpace(d.cfg.WorkDir); wd != "" {
+		absWD, aErr := filepath.Abs(wd)
+		if aErr == nil {
+			if evalWD, eErr := filepath.EvalSymlinks(absWD); eErr == nil {
+				absWD = evalWD
+			}
+			if rel, rErr := filepath.Rel(absWD, resolved); rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				first := strings.Split(filepath.ToSlash(rel), "/")[0]
+				for _, res := range reservedWorkDirEntries {
+					if strings.EqualFold(first, res) {
+						return "", c.Errorf(c.CodeDenied, "access to daemon state path %q is denied", first)
+					}
+				}
+			}
+		}
+	}
+	return resolved, nil
+}
+
 func (d *Daemon) toolFilePush(ctx context.Context, at *activeTask, rawArgs json.RawMessage) (c.FileTransferResult, error) {
 	var args c.FilePushArgs
 	if err := json.Unmarshal(rawArgs, &args); err != nil || args.Target == "" || args.Src == "" || args.Dst == "" {
@@ -77,7 +126,7 @@ func (d *Daemon) toolFilePush(ctx context.Context, at *activeTask, rawArgs json.
 		return c.FileTransferResult{}, c.Errorf(c.CodeUnavailable, "xfer url not configured")
 	}
 
-	srcPath, err := wsclient.ResolveAllowedPath(args.Src, d.allowedFSRoots(at))
+	srcPath, err := d.resolveTransferPath(args.Src, at)
 	if err != nil {
 		return c.FileTransferResult{}, err
 	}
@@ -94,17 +143,23 @@ func (d *Daemon) toolFilePush(ctx context.Context, at *activeTask, rawArgs json.
 		origin := c.OriginLocal
 		var taskID c.TaskID
 		var epoch int64
+		var callerUser c.UserID
 		if at != nil {
 			origin = c.OriginTask
 			taskID = at.task.ID
 			epoch = at.epoch
+			callerUser = at.task.CreatedBy
 		}
 		tCtx, cancel := context.WithTimeout(ctx, c.DefaultTunnelPunchTimeout+2*time.Second)
 		pt, tErr := mgr.EnsureTunnel(tCtx, args.Target, origin, taskID, epoch, d.isCloudOnline())
 		cancel()
-		if tErr == nil {
-			if directRes, dErr := mgr.PushFile(ctx, pt, srcPath, args.Dst); dErr == nil {
+		if tErr == nil && (callerUser == "" || pt.TicketOnBehalfOf() == callerUser) {
+			directRes, dErr := mgr.PushFile(ctx, pt, srcPath, args.Dst)
+			if dErr == nil {
 				return directRes, nil
+			}
+			if c.IsCode(dErr, c.CodeDenied) || c.IsCode(dErr, c.CodeOutcomeUnknown) {
+				return c.FileTransferResult{}, dErr
 			}
 		}
 	}
@@ -167,7 +222,7 @@ func (d *Daemon) toolFilePull(ctx context.Context, at *activeTask, rawArgs json.
 		return c.FileTransferResult{}, c.Errorf(c.CodeUnavailable, "xfer url not configured")
 	}
 
-	dstPath, err := wsclient.ResolveAllowedPath(args.Dst, d.allowedFSRoots(at))
+	dstPath, err := d.resolveTransferPath(args.Dst, at)
 	if err != nil {
 		return c.FileTransferResult{}, err
 	}
@@ -177,18 +232,24 @@ func (d *Daemon) toolFilePull(ctx context.Context, at *activeTask, rawArgs json.
 		origin := c.OriginLocal
 		var taskID c.TaskID
 		var epoch int64
+		var callerUser c.UserID
 		if at != nil {
 			origin = c.OriginTask
 			taskID = at.task.ID
 			epoch = at.epoch
+			callerUser = at.task.CreatedBy
 		}
 		tCtx, cancel := context.WithTimeout(ctx, c.DefaultTunnelPunchTimeout+2*time.Second)
 		pt, tErr := mgr.EnsureTunnel(tCtx, args.Target, origin, taskID, epoch, d.isCloudOnline())
 		cancel()
-		if tErr == nil {
-			if directRes, dErr := mgr.PullFile(ctx, pt, args.Src, dstPath); dErr == nil {
+		if tErr == nil && (callerUser == "" || pt.TicketOnBehalfOf() == callerUser) {
+			directRes, dErr := mgr.PullFile(ctx, pt, args.Src, dstPath)
+			if dErr == nil {
 				d.snapshotAfterWriteIfInWorkspace(ctx, at, dstPath, "auto: p2p_file_pull")
 				return directRes, nil
+			}
+			if c.IsCode(dErr, c.CodeDenied) || c.IsCode(dErr, c.CodeOutcomeUnknown) {
+				return c.FileTransferResult{}, dErr
 			}
 		}
 	}
@@ -247,7 +308,7 @@ func (d *Daemon) handleXferOffer(ctx context.Context, offer c.XferOffer) {
 		d.sendXferDone(done)
 		return
 	}
-	resolved, err := wsclient.ResolveAllowedPath(offer.Path, d.allowedFSRoots(nil))
+	resolved, err := d.resolveTransferPath(offer.Path, nil)
 	if err != nil {
 		done.Error = asContractErr(err)
 		d.sendXferDone(done)

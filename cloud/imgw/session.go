@@ -96,6 +96,10 @@ func (g *Gateway) handleNewSession(ctx context.Context, in c.IMInbound) {
 		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
 		return
 	}
+	if user.Disabled {
+		g.reply(ctx, in.Chat, "denied: user account is disabled")
+		return
+	}
 	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
 	routing, _ := g.loadUserRouting(ctx, user)
 	if g.deps.IMSessions == nil {

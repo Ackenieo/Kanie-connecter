@@ -3,9 +3,13 @@ package tunnel
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	c "github.com/machine-mesh/mesh/contracts"
@@ -221,12 +225,21 @@ func (m *Manager) PushPolicy(ctx context.Context, manifest c.PeerPolicyManifest)
 }
 
 func (m *Manager) verifyIncomingTicket(peer c.MachineID, tk c.PeerTicket) error {
+	m.mu.Lock()
+	revoked := m.revokedPeers[peer]
+	m.mu.Unlock()
+	if revoked {
+		return c.Errorf(c.CodeDenied, "peer %s tunnel was revoked", peer)
+	}
 	pub := ed25519.PublicKey(m.store.TicketVerifyPub())
 	if err := c.VerifyPeerTicket(pub, tk, m.clock.Now()); err != nil {
 		return err
 	}
 	if tk.FromMachine != peer || tk.ToMachine != m.cfg.MachineID {
 		return c.Errorf(c.CodeDenied, "ticket machine binding mismatch")
+	}
+	if tk.PeerCertSHA256 != "" && subtle.ConstantTimeCompare([]byte(tk.PeerCertSHA256), []byte(m.cert.Fingerprint)) != 1 {
+		return c.Errorf(c.CodeDenied, "ticket target cert binding mismatch")
 	}
 	return nil
 }
@@ -314,6 +327,13 @@ func (m *Manager) PushFile(ctx context.Context, pt *peerTunnel, srcPath, dstPath
 	if err != nil {
 		return c.FileTransferResult{}, c.Errorf(c.CodeInternal, "stat src: %v", err)
 	}
+	if st.Size() < 0 || st.Size() > c.MaxTransferBytes {
+		return c.FileTransferResult{}, c.Errorf(c.CodeInvalidArgument, "file exceeds max transfer size (%d bytes)", c.MaxTransferBytes)
+	}
+	srcSHA, err := fileSHA256Hex(f)
+	if err != nil {
+		return c.FileTransferResult{}, c.Errorf(c.CodeInternal, "hash src: %v", err)
+	}
 
 	started := m.clock.Now()
 	pt.touchBiz(started)
@@ -329,14 +349,19 @@ func (m *Manager) PushFile(ctx context.Context, pt *peerTunnel, srcPath, dstPath
 	hdrB, err := writeJSONFrame(stream, FileHeader{
 		Path:   dstPath,
 		Size:   st.Size(),
+		SHA256: srcSHA,
 		Ticket: pt.ticket,
 	})
 	if err != nil {
 		return c.FileTransferResult{}, c.Errorf(c.CodeUnavailable, "write file header: %v", err)
 	}
 	n, shaHex, err := copyWithSHA256(stream, f)
-	if err != nil {
-		return c.FileTransferResult{}, c.Errorf(c.CodeInternal, "stream file body: %v", err)
+	if err != nil || n != st.Size() || shaHex != srcSHA {
+		stream.CancelWrite(1)
+		if err != nil {
+			return c.FileTransferResult{}, c.Errorf(c.CodeInternal, "stream file body: %v", err)
+		}
+		return c.FileTransferResult{}, c.Errorf(c.CodeInternal, "source file changed during transfer")
 	}
 	pt.bytesSent.Add(hdrB + n)
 
@@ -406,26 +431,36 @@ func (m *Manager) PullFile(ctx context.Context, pt *peerTunnel, srcPath, dstPath
 	if hdr.Error != nil {
 		return c.FileTransferResult{}, hdr.Error
 	}
-	tmp, err := os.Create(dstPath + ".part")
+	if hdr.Size < 0 || hdr.Size > c.MaxTransferBytes {
+		return c.FileTransferResult{}, c.Errorf(c.CodeInvalidArgument, "invalid pull file size %d", hdr.Size)
+	}
+	dstDir := filepath.Dir(dstPath)
+	if dstDir != "" && dstDir != "." {
+		if err := os.MkdirAll(dstDir, 0o700); err != nil {
+			return c.FileTransferResult{}, c.Errorf(c.CodeInternal, "create dst dir: %v", err)
+		}
+	}
+	tmp, err := os.CreateTemp(dstDir, ".mesh-pull-*")
 	if err != nil {
 		return c.FileTransferResult{}, c.Errorf(c.CodeInternal, "create dst file: %v", err)
 	}
-	var reader io.Reader = stream
-	if hdr.Size >= 0 {
-		reader = io.LimitReader(stream, hdr.Size)
-	}
-	n, shaHex, copyErr := copyWithSHA256(tmp, reader)
+	tmpPath := tmp.Name()
+	n, shaHex, copyErr := copyWithSHA256(tmp, io.LimitReader(stream, hdr.Size))
 	closeErr := tmp.Close()
 	if copyErr != nil || closeErr != nil {
-		_ = os.Remove(dstPath + ".part")
+		_ = os.Remove(tmpPath)
 		return c.FileTransferResult{}, c.Errorf(c.CodeInternal, "write pulled file: %v / %v", copyErr, closeErr)
 	}
+	if n != hdr.Size {
+		_ = os.Remove(tmpPath)
+		return c.FileTransferResult{}, c.Errorf(c.CodeUnavailable, "truncated direct pull: got %d want %d", n, hdr.Size)
+	}
 	if hdr.SHA256 != "" && hdr.SHA256 != shaHex {
-		_ = os.Remove(dstPath + ".part")
+		_ = os.Remove(tmpPath)
 		return c.FileTransferResult{}, c.Errorf(c.CodeInternal, "direct pull sha256 mismatch")
 	}
-	if err := os.Rename(dstPath+".part", dstPath); err != nil {
-		_ = os.Remove(dstPath + ".part")
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
 		return c.FileTransferResult{}, c.Errorf(c.CodeInternal, "rename pulled file: %v", err)
 	}
 	pt.bytesSent.Add(outB)
@@ -498,10 +533,24 @@ func WriteConsoleHeader(stream *quic.Stream, hdr ConsoleHeader) error {
 }
 
 func CopyLimitWithSHA256(dst *os.File, stream *quic.Stream, size int64) (int64, string, error) {
-	if size >= 0 {
-		return copyWithSHA256(dst, io.LimitReader(stream, size))
+	if size < 0 || size > c.MaxTransferBytes {
+		return 0, "", c.Errorf(c.CodeInvalidArgument, "invalid direct transfer size %d", size)
 	}
-	return copyWithSHA256(dst, stream)
+	return copyWithSHA256(dst, io.LimitReader(stream, size))
+}
+
+func fileSHA256Hex(f *os.File) (string, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (pt *peerTunnel) Meta() (c.TunnelID, string) {

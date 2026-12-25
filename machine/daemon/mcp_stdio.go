@@ -53,6 +53,8 @@ func RunMCPStdio(args []string) error {
 			return c.Errorf(c.CodeInternal, "read secret-file: %v", err)
 		}
 		sec = strings.TrimSpace(string(raw))
+	} else {
+		sec = strings.TrimSpace(os.Getenv("MESH_MCP_SECRET"))
 	}
 	return runMCPStdioWithLoader(context.Background(), func() (mcpTarget, error) {
 		return mcpTarget{endpoint: *endpoint, secret: sec}, nil

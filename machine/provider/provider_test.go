@@ -325,3 +325,24 @@ func TestRunCommandWithStdin(t *testing.T) {
 		t.Fatalf("stdout = %q, want %q (stderr=%q)", got, want, stderr)
 	}
 }
+
+func TestScanLinesDrainsOversizedLineWithoutDeadlock(t *testing.T) {
+	s := &cliSession{
+		events:   make(chan Event, 16),
+		cancelCh: make(chan struct{}),
+	}
+	// 1.5 MiB line followed by a normal line must drain cleanly without hanging or dropping the next line.
+	bigLine := strings.Repeat("A", 1536*1024)
+	input := bigLine + "\nhello-after-big\n"
+	s.scanLines(strings.NewReader(input), func(line string) []Event {
+		return []Event{{Kind: "text", Text: line}}
+	})
+	close(s.events)
+	var got []string
+	for ev := range s.events {
+		got = append(got, ev.Text)
+	}
+	if len(got) < 2 || got[len(got)-1] != "hello-after-big" {
+		t.Fatalf("expected oversized line drained and subsequent line parsed, got %v", got)
+	}
+}

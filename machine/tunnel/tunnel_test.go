@@ -302,4 +302,18 @@ func TestTunnelPunchMTLSStreamsIdleAndOfflineReconnect(t *testing.T) {
 	if snap.Latency[0].Count < 2 {
 		t.Fatalf("expected >=2 p2p_rpc latency samples, got %+v", snap.Latency[0])
 	}
+
+	// 7. HandleClose must purge cached peer from peers.json and block direct re-dial.
+	mB.HandleClose(c.TunnelClose{Peer: mAID, Reason: "revoked"})
+	if _, ok := mB.store.GetPeer(mAID); ok {
+		t.Fatalf("expected revoked peer %s purged from peers.json", mAID)
+	}
+	if mB.isAllowedIncomingCert(mA.CertFingerprint()) {
+		t.Fatalf("expected revoked peer cert rejected by isAllowedIncomingCert")
+	}
+
+	// 8. Negative size in CopyLimitWithSHA256 must be rejected.
+	if _, _, err := CopyLimitWithSHA256(nil, nil, -1); !c.IsCode(err, c.CodeInvalidArgument) {
+		t.Fatalf("expected CodeInvalidArgument for negative size, got %v", err)
+	}
 }

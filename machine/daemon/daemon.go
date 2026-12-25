@@ -139,6 +139,7 @@ func (at *activeTask) getSession() provider.Session {
 
 type subagentEntry struct {
 	parent *activeTask
+	hop    int
 }
 
 type subAgent struct {

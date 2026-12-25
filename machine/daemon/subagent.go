@@ -7,7 +7,7 @@ import (
 	"github.com/machine-mesh/mesh/machine/provider"
 )
 
-func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, role c.CallerRole, args c.AgentSpawnArgs) (c.AgentSession, error) {
+func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, role c.CallerRole, hop int, args c.AgentSpawnArgs) (c.AgentSession, error) {
 	prompt := args.Prompt
 	if len(args.SnippetLabels) > 0 {
 		if !c.CanUseTeamLeadMemory(role) {
@@ -53,13 +53,16 @@ func (d *Daemon) spawnSubAgent(ctx context.Context, at *activeTask, role c.Calle
 
 	subRouteID := string(c.NewAgentID())
 	d.mu.Lock()
-	d.subagentMCP[subRouteID] = subagentEntry{parent: at}
+	d.subagentMCP[subRouteID] = subagentEntry{parent: at, hop: hop}
 	d.mu.Unlock()
 
 	subURL := d.subagentMCPURL(subRouteID)
 	env := map[string]string{"MESH_AGENT_ROLE": string(c.RoleSubagent)}
 	if subURL != "" {
 		env["MESH_MCP_URL"] = subURL
+	}
+	if sec := d.localSecretValue(); sec != "" {
+		env["MESH_MCP_SECRET"] = sec
 	}
 
 	agCtx, agCancel := context.WithCancel(context.Background())

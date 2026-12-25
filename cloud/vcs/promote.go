@@ -26,6 +26,30 @@ func (s *Server) Promote(ctx context.Context, project c.ProjectID, id c.Changese
 	if s.cfg.Grants == nil {
 		return c.Errorf(c.CodeDenied, "grant store not configured")
 	}
+
+	// Validate repository, commit existence, and fast-forward ancestry BEFORE consuming
+	// the single-use grant so transient or invalid promote attempts do not burn approval.
+	repoDir, err := s.existingRepo(project)
+	if err != nil {
+		return err
+	}
+	oid := id.Hash()
+	if !commitExists(ctx, repoDir, oid) {
+		return c.Errorf(c.CodeNotFound, "changeset %s", id)
+	}
+
+	refName := "refs/heads/" + target
+	expectedOld := strings.Repeat("0", len(oid))
+	if curOut, rErr := runGit(ctx, repoDir, "rev-parse", "--verify", refName); rErr == nil {
+		curOID := strings.TrimSpace(curOut)
+		if curOID != "" {
+			if curOID != oid && !isAncestor(ctx, repoDir, curOID, oid) {
+				return c.Errorf(c.CodeConflict, "non-fast-forward promote to %s rejected (head %s is not an ancestor of %s)", target, curOID, oid)
+			}
+			expectedOld = curOID
+		}
+	}
+
 	if err := s.cfg.Grants.Consume(ctx, c.GrantScope{
 		Project:   project,
 		Changeset: id,
@@ -38,16 +62,8 @@ func (s *Server) Promote(ctx context.Context, project c.ProjectID, id c.Changese
 		return c.Errorf(c.CodeDenied, "grant rejected")
 	}
 
-	repoDir, err := s.existingRepo(project)
-	if err != nil {
-		return err
-	}
-	oid := id.Hash()
-	if !commitExists(ctx, repoDir, oid) {
-		return c.Errorf(c.CodeNotFound, "changeset %s", id)
-	}
-	if _, err := runGit(ctx, repoDir, "update-ref", "refs/heads/"+target, oid); err != nil {
-		return c.Errorf(c.CodeInternal, "update-ref failed")
+	if _, err := runGit(ctx, repoDir, "update-ref", refName, oid, expectedOld); err != nil {
+		return c.Errorf(c.CodeConflict, "update-ref failed (concurrent update on %s)", target)
 	}
 	return nil
 }

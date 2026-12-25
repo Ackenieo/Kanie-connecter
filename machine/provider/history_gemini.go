@@ -144,6 +144,10 @@ func listGeminiHistory(paths HistoryPaths, limit int) (HistoryListResult, error)
 }
 
 func locateGeminiFile(paths HistoryPaths, sessionID string) (string, geminiSessionDoc, error) {
+	sidWant, err := validateHistorySessionID(sessionID)
+	if err != nil {
+		return "", geminiSessionDoc{}, err
+	}
 	files, err := findGeminiSessionFiles(paths.GeminiTmpDir)
 	if err != nil {
 		return "", geminiSessionDoc{}, err
@@ -153,11 +157,12 @@ func locateGeminiFile(paths HistoryPaths, sessionID string) (string, geminiSessi
 		if err != nil {
 			continue
 		}
-		if doc.SessionID == sessionID || strings.Contains(filepath.Base(fpath), sessionID) {
+		base := strings.TrimSuffix(filepath.Base(fpath), filepath.Ext(fpath))
+		if doc.SessionID == sidWant || base == sidWant {
 			return fpath, doc, nil
 		}
 	}
-	return "", geminiSessionDoc{}, c.Errorf(c.CodeNotFound, "gemini session %q not found", sessionID)
+	return "", geminiSessionDoc{}, c.Errorf(c.CodeNotFound, "gemini session %q not found", sidWant)
 }
 
 func readGeminiHistory(paths HistoryPaths, sessionID string, maxBytes int) (HistoryReadResult, error) {

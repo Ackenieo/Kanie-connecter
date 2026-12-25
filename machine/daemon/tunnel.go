@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net"
 	"net/url"
@@ -17,7 +19,6 @@ import (
 	c "github.com/machine-mesh/mesh/contracts"
 	"github.com/machine-mesh/mesh/machine/provider"
 	"github.com/machine-mesh/mesh/machine/tunnel"
-	"github.com/machine-mesh/mesh/machine/wsclient"
 	"github.com/quic-go/quic-go"
 )
 
@@ -47,6 +48,7 @@ func (d *Daemon) startTunnelManager(ctx context.Context) error {
 			OnFilePull:         d.handleDirectFilePull,
 			OnConsole:          d.handleDirectConsole,
 			AuthorizePeerOffer: d.peerHasAnyAccess,
+			IsCloudOnline:      d.isCloudOnline,
 			OnPeerPolicy: func(peer c.MachineID, peerCertPub ed25519.PublicKey, manifest c.PeerPolicyManifest) {
 				var keys map[c.MachineID]ed25519.PublicKey
 				if len(peerCertPub) == ed25519.PublicKeySize {
@@ -260,23 +262,31 @@ func (d *Daemon) handleDirectFilePush(ctx context.Context, peer c.MachineID, hdr
 	if err := d.authorizeInboundPeer(peer, "file_transfer"); err != nil {
 		return tunnel.FileHeader{Error: asContractErr(err)}
 	}
-	resolved, err := wsclient.ResolveAllowedPath(hdr.Path, d.allowedFSRoots(nil))
+	if hdr.Size < 0 || hdr.Size > c.MaxTransferBytes {
+		return tunnel.FileHeader{Error: c.Errorf(c.CodeInvalidArgument, "invalid transfer size %d", hdr.Size)}
+	}
+	resolved, err := d.resolveTransferPath(hdr.Path, nil)
 	if err != nil {
 		return tunnel.FileHeader{Error: asContractErr(err)}
 	}
-	if err := os.MkdirAll(filepath.Dir(resolved), 0o700); err != nil {
+	dstDir := filepath.Dir(resolved)
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
 		return tunnel.FileHeader{Error: asContractErr(err)}
 	}
-	tmpPath := resolved + ".part"
-	f, err := os.Create(tmpPath)
+	f, err := os.CreateTemp(dstDir, ".mesh-push-*")
 	if err != nil {
 		return tunnel.FileHeader{Error: asContractErr(err)}
 	}
+	tmpPath := f.Name()
 	n, shaHex, copyErr := tunnel.CopyLimitWithSHA256(f, stream, hdr.Size)
 	closeErr := f.Close()
 	if copyErr != nil || closeErr != nil {
 		_ = os.Remove(tmpPath)
 		return tunnel.FileHeader{Error: c.Errorf(c.CodeInternal, "write direct push: %v / %v", copyErr, closeErr)}
+	}
+	if n != hdr.Size {
+		_ = os.Remove(tmpPath)
+		return tunnel.FileHeader{Error: c.Errorf(c.CodeUnavailable, "truncated direct push: got %d want %d", n, hdr.Size)}
 	}
 	if hdr.SHA256 != "" && hdr.SHA256 != shaHex {
 		_ = os.Remove(tmpPath)
@@ -295,7 +305,7 @@ func (d *Daemon) handleDirectFilePull(_ context.Context, peer c.MachineID, hdr t
 		_ = tunnel.WriteFileHeader(stream, tunnel.FileHeader{Error: asContractErr(err)})
 		return
 	}
-	resolved, err := wsclient.ResolveAllowedPath(hdr.Path, d.allowedFSRoots(nil))
+	resolved, err := d.resolveTransferPath(hdr.Path, nil)
 	if err != nil {
 		_ = tunnel.WriteFileHeader(stream, tunnel.FileHeader{Error: asContractErr(err)})
 		return
@@ -311,13 +321,33 @@ func (d *Daemon) handleDirectFilePull(_ context.Context, peer c.MachineID, hdr t
 		_ = tunnel.WriteFileHeader(stream, tunnel.FileHeader{Error: asContractErr(err)})
 		return
 	}
-	if err := tunnel.WriteFileHeader(stream, tunnel.FileHeader{Path: resolved, Size: st.Size()}); err != nil {
+	if st.IsDir() || st.Size() < 0 || st.Size() > c.MaxTransferBytes {
+		_ = tunnel.WriteFileHeader(stream, tunnel.FileHeader{Error: c.Errorf(c.CodeInvalidArgument, "invalid source file size")})
 		return
 	}
-	_, _ = io.Copy(stream, f)
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		_ = tunnel.WriteFileHeader(stream, tunnel.FileHeader{Error: asContractErr(err)})
+		return
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = tunnel.WriteFileHeader(stream, tunnel.FileHeader{Error: asContractErr(err)})
+		return
+	}
+	shaHex := hex.EncodeToString(h.Sum(nil))
+	if err := tunnel.WriteFileHeader(stream, tunnel.FileHeader{Path: resolved, Size: st.Size(), SHA256: shaHex}); err != nil {
+		return
+	}
+	if n, err := io.Copy(stream, f); err != nil || n != st.Size() {
+		stream.CancelWrite(1)
+	}
 }
 
 func (d *Daemon) handleDirectConsole(ctx context.Context, peer c.MachineID, hdr tunnel.ConsoleHeader, stream *quic.Stream) {
+	if hdr.Session == "" {
+		_ = tunnel.WriteConsoleHeader(stream, tunnel.ConsoleHeader{Error: c.Errorf(c.CodeInvalidArgument, "console session id required")})
+		return
+	}
 	if err := d.authorizeInboundPeer(peer, "console_attach"); err != nil {
 		_ = tunnel.WriteConsoleHeader(stream, tunnel.ConsoleHeader{Session: hdr.Session, Error: asContractErr(err)})
 		return
@@ -400,6 +430,12 @@ func (d *Daemon) handleDirectConsole(ctx context.Context, peer c.MachineID, hdr 
 	go func() {
 		defer wg.Done()
 		defer cCancel()
+		// Close write side and cancel pending stream.Read so the peer receives EOF
+		// and goroutine 1 cannot deadlock when the local shell exits or is evicted.
+		defer func() {
+			_ = stream.Close()
+			stream.CancelRead(0)
+		}()
 		for {
 			chunk, eof, rErr := sess.Read(cCtx, c.MaxConsoleFrameBytes, 0)
 			if len(chunk) > 0 {

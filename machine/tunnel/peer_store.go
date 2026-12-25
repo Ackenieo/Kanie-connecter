@@ -104,6 +104,22 @@ func (ps *PeerStore) GetPeer(id c.MachineID) (CachedPeer, bool) {
 	return p, ok
 }
 
+// DeletePeer removes peer from the offline cache and atomically persists peers.json.
+func (ps *PeerStore) DeletePeer(id c.MachineID) {
+	if id == "" {
+		return
+	}
+	ps.mu.Lock()
+	if _, ok := ps.data.Peers[id]; !ok {
+		ps.mu.Unlock()
+		return
+	}
+	delete(ps.data.Peers, id)
+	snapshot := ps.cloneLocked()
+	ps.mu.Unlock()
+	_ = ps.save(snapshot)
+}
+
 func (ps *PeerStore) AllPeers() []CachedPeer {
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
