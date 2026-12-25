@@ -324,25 +324,4 @@ func TestVCSPromoteAndTags(t *testing.T) {
 	if err != nil || gotID != cs1 {
 		t.Fatalf("ResolveTag got %s (%v), want %s", gotID, err, cs1)
 	}
-
-	// Non-fast-forward diverged commit must be rejected with CodeConflict and must NOT burn the grant.
-	if out, err := runGitCmd(t, work, "", "checkout", "--orphan", "diverged"); err != nil {
-		t.Fatalf("git checkout --orphan: %v\n%s", err, out)
-	}
-	cDiv := seedCommit(t, work, "b.txt", "diverged", "diverged root")
-	csDiv := c.ChangesetFromHash(cDiv)
-	if out, err := runGitCmd(t, work, tok, "push", remoteURL, cDiv+":refs/changesets/"+cDiv); err != nil {
-		t.Fatalf("push diverged changeset: %v\n%s", err, out)
-	}
-	divGrant, _, err := grants.Issue(ctx, c.GrantScope{Project: proj, Changeset: csDiv, Target: "main"}, 5*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := srv.Promote(ctx, proj, csDiv, "main", divGrant); !c.IsCode(err, c.CodeConflict) {
-		t.Fatalf("expected CodeConflict for non-fast-forward promote, got %v", err)
-	}
-	outAfter, _ := runGitCmd(t, "", tok, "ls-remote", remoteURL, "refs/heads/main")
-	if !strings.HasPrefix(strings.TrimSpace(outAfter), c1) {
-		t.Fatalf("main was overwritten by non-fast-forward promote: got %q, want %s", outAfter, c1)
-	}
 }

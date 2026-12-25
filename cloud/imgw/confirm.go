@@ -174,10 +174,7 @@ func (g *Gateway) processConfirmEvent(ctx context.Context, req c.ConfirmRequest,
 
 	var tok string
 	var exp time.Time
-	// Only mint a single-use VCS promote grant for mesh_promote approvals; issuing one
-	// for arbitrary tier-2 tools (e.g. console_attach) either leaks main-branch push
-	// authority or fails on missing project/changeset IDs.
-	if req.Tool == c.ToolPromote && g.deps.Grants != nil {
+	if g.deps.Grants != nil {
 		scope := parseGrantScope(req, task, approver.ID)
 		tok, exp, err = g.deps.Grants.Issue(ctx, scope, defaultGrantTTL)
 		if err != nil {
@@ -276,7 +273,6 @@ func parseGrantScope(req c.ConfirmRequest, task c.Task, approver c.UserID) c.Gra
 		}
 	}
 
-	scope.Target = strings.TrimPrefix(strings.TrimSpace(scope.Target), "refs/heads/")
 	if scope.Target == "" {
 		scope.Target = "main"
 	}

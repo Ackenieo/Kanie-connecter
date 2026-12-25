@@ -115,34 +115,6 @@ function drawLines(canvas, s1, c1, s2, c2) {
   ctx.fillText("max " + maxV.toFixed(1), 6, 13);
 }
 
-function clearAndRenderRows(tbody, emptyCols, emptyText, rows) {
-  tbody.textContent = "";
-  if (!rows.length) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = emptyCols;
-    td.className = "muted";
-    td.textContent = emptyText;
-    tr.appendChild(td);
-    tbody.appendChild(tr);
-    return;
-  }
-  for (const cells of rows) {
-    const tr = document.createElement("tr");
-    for (const cell of cells) {
-      const td = document.createElement("td");
-      if (cell && typeof cell === "object") {
-        if (cell.cls) td.className = cell.cls;
-        td.textContent = String(cell.text ?? "");
-      } else {
-        td.textContent = String(cell ?? "");
-      }
-      tr.appendChild(td);
-    }
-    tbody.appendChild(tr);
-  }
-}
-
 function render(d) {
   const badge = el("state");
   badge.textContent = (d.role || "mesh") + " · " + (d.cloud_state || "online");
@@ -159,30 +131,23 @@ function render(d) {
   el("m-err").textContent = "错误累计: " + errTot;
 
   const latBy = {};
-  clearAndRenderRows(el("latBody"), 7, "暂无延迟样本", (d.latency || []).map(l => {
+  el("latBody").innerHTML = (d.latency || []).map(l => {
     latBy[l.series] = l;
-    const cls = String(l.series || "").startsWith("p2p") ? "tag-p2p" : "tag-cloud";
-    return [{ text: l.series, cls }, l.count, l.p50_ms.toFixed(2), l.p95_ms.toFixed(2), l.p99_ms.toFixed(2), l.avg_ms.toFixed(2), l.max_ms.toFixed(2)];
-  }));
+    const cls = l.series.startsWith("p2p") ? "tag-p2p" : "tag-cloud";
+    return `<tr><td class="${cls}">${l.series}</td><td>${l.count}</td><td>${l.p50_ms.toFixed(2)}</td><td>${l.p95_ms.toFixed(2)}</td><td>${l.p99_ms.toFixed(2)}</td><td>${l.avg_ms.toFixed(2)}</td><td>${l.max_ms.toFixed(2)}</td></tr>`;
+  }).join("");
 
   const tpBy = {};
-  clearAndRenderRows(el("tpBody"), 7, "暂无吞吐样本", (d.throughput || []).map(t => {
+  el("tpBody").innerHTML = (d.throughput || []).map(t => {
     tpBy[t.channel] = t;
     const cls = t.channel === "p2p" ? "tag-p2p" : "tag-cloud";
-    return [{ text: t.channel, cls }, t.in_bytes_per_sec.toFixed(1), t.out_bytes_per_sec.toFixed(1), t.in_msgs_per_sec.toFixed(2), t.out_msgs_per_sec.toFixed(2), fmtBytes(t.total_in_bytes), fmtBytes(t.total_out_bytes)];
-  }));
+    return `<tr><td class="${cls}">${t.channel}</td><td>${t.in_bytes_per_sec.toFixed(1)}</td><td>${t.out_bytes_per_sec.toFixed(1)}</td><td>${t.in_msgs_per_sec.toFixed(2)}</td><td>${t.out_msgs_per_sec.toFixed(2)}</td><td>${fmtBytes(t.total_in_bytes)}</td><td>${fmtBytes(t.total_out_bytes)}</td></tr>`;
+  }).join("");
 
   const tunnels = d.sessions.tunnels || [];
-  clearAndRenderRows(el("tunBody"), 8, "暂无活跃直连隧道", tunnels.map(t => [
-    t.tunnel_id,
-    t.local_machine || "—",
-    t.peer_machine,
-    `${t.mode || ""} / ${t.strategy || "—"}`,
-    t.peer_addr || "—",
-    `${t.last_rtt_ms.toFixed(1)}ms`,
-    `${t.idle_left_seconds}s / ${t.idle_seconds}s`,
-    `${fmtBytes(t.bytes_recv)} / ${fmtBytes(t.bytes_sent)}`
-  ]));
+  el("tunBody").innerHTML = tunnels.length === 0
+    ? `<tr><td colspan="8" class="muted">暂无活跃直连隧道</td></tr>`
+    : tunnels.map(t => `<tr><td>${t.tunnel_id}</td><td>${t.local_machine||"—"}</td><td>${t.peer_machine}</td><td>${t.mode} / ${t.strategy||"—"}</td><td>${t.peer_addr||"—"}</td><td>${t.last_rtt_ms.toFixed(1)}ms</td><td>${t.idle_left_seconds}s / ${t.idle_seconds}s</td><td>${fmtBytes(t.bytes_recv)} / ${fmtBytes(t.bytes_sent)}</td></tr>`).join("");
 
   pushHist(hist.p2pLat, (latBy.p2p_rpc || {}).p95_ms || 0);
   pushHist(hist.cloudLat, (latBy.cloud_rpc || {}).p95_ms || 0);

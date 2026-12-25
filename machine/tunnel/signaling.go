@@ -29,7 +29,6 @@ func (m *Manager) HandleOffer(ctx context.Context, offer c.TunnelOffer) {
 	nat := m.natType
 	mapped := slices.Clone(m.mappedAddrs)
 	local := slices.Clone(m.localAddrs)
-	delete(m.revokedPeers, offer.Caller)
 	m.allowedPeers[offer.PeerCertSHA256] = allowedIncoming{
 		peer:     offer.Caller,
 		ticket:   offer.Ticket,
@@ -85,7 +84,6 @@ func (m *Manager) HandlePunchPlan(ctx context.Context, plan c.TunnelPunchPlan) {
 func (m *Manager) executeResponderPunch(ctx context.Context, plan c.TunnelPunchPlan) {
 	now := m.clock.Now()
 	m.mu.Lock()
-	delete(m.revokedPeers, plan.Peer)
 	m.allowedPeers[plan.PeerCertSHA256] = allowedIncoming{
 		peer:     plan.Peer,
 		ticket:   plan.Ticket,
@@ -199,9 +197,6 @@ func (m *Manager) openTunnelViaCloud(ctx context.Context, target c.MachineID, or
 		return nil, c.Errorf(c.CodeUnavailable, "tunnel skipped: %s", plan.SkipReason)
 	}
 
-	m.mu.Lock()
-	delete(m.revokedPeers, target)
-	m.mu.Unlock()
 	m.store.PutPeer(CachedPeer{
 		MachineID:      target,
 		LANAddrs:       slices.Clone(plan.PeerLocalAddrs),

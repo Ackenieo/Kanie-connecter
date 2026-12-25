@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -149,16 +148,12 @@ func (a *apiServer) handleCreateBindCode(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, c.BindCodeResponse{Code: code, ExpiresAt: exp})
 }
 
-func (a *apiServer) handleMachineChallenge(w http.ResponseWriter, r *http.Request) {
+func (a *apiServer) handleMachineChallenge(w http.ResponseWriter, _ *http.Request) {
 	if a.bootKey == nil {
 		writeContractErr(w, c.Errorf(c.CodeInternal, "boot key service unavailable"))
 		return
 	}
-	clientIP := r.RemoteAddr
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		clientIP = host
-	}
-	ch, err := a.bootKey.IssuePublicChallenge(clientIP)
+	ch, err := a.bootKey.IssueChallenge()
 	if err != nil {
 		writeContractErr(w, err)
 		return
@@ -209,7 +204,7 @@ func (a *apiServer) handleSelfRegisterMachine(w http.ResponseWriter, r *http.Req
 	if req.Name == "" {
 		req.Name = "machine"
 	}
-	ownerID, err := a.resolveSelfRegisterOwner(r.Context(), r, req.Owner)
+	ownerID, err := a.resolveSelfRegisterOwner(r.Context(), req.Owner)
 	if err != nil {
 		writeContractErr(w, err)
 		return
@@ -235,7 +230,7 @@ func (a *apiServer) handleSelfRegisterMachine(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, c.RegisterMachineResponse{Machine: m, Token: tok})
 }
 
-func (a *apiServer) resolveSelfRegisterOwner(ctx context.Context, r *http.Request, requested c.UserID) (c.UserID, error) {
+func (a *apiServer) resolveSelfRegisterOwner(ctx context.Context, requested c.UserID) (c.UserID, error) {
 	if requested != "" {
 		u, err := a.dir.User(ctx, requested)
 		if err != nil {
@@ -244,39 +239,15 @@ func (a *apiServer) resolveSelfRegisterOwner(ctx context.Context, r *http.Reques
 		if u.Disabled {
 			return "", c.Errorf(c.CodeDenied, "owner %s is disabled", requested)
 		}
-		// Never allow unauthenticated self-registration to claim an admin owner.
-		// If a non-admin bearer token is supplied, it must belong to the requested owner.
-		isAdmin := a.isAdminRequest(r)
-		if tok, hasBearer := bearerToken(r.Header.Get("Authorization")); hasBearer && !isAdmin {
-			ust, ok := a.dir.(c.UserTokenStore)
-			if !ok {
-				return "", c.Errorf(c.CodeUnauthenticated, "user token auth unavailable")
-			}
-			caller, authErr := ust.AuthenticateUser(ctx, tok)
-			if authErr != nil {
-				return "", authErr
-			}
-			if caller.ID != u.ID && caller.Role != c.RoleAdmin {
-				return "", c.Errorf(c.CodeDenied, "cannot self-register machine under another owner")
-			}
-		} else if u.Role == c.RoleAdmin && !isAdmin {
-			return "", c.Errorf(c.CodeDenied, "admin owner requires admin or user token authorization")
-		}
 		return u.ID, nil
 	}
 
 	for {
 		a.mu.Lock()
-		cached := a.defaultOwner
-		if cached != "" {
+		if a.defaultOwner != "" {
+			owner := a.defaultOwner
 			a.mu.Unlock()
-			if u, err := a.dir.User(ctx, cached); err == nil && !u.Disabled && u.Role != c.RoleAdmin {
-				return cached, nil
-			}
-			a.mu.Lock()
-			if a.defaultOwner == cached {
-				a.defaultOwner = ""
-			}
+			return owner, nil
 		}
 		waitCh := a.resolving
 		if waitCh == nil {
@@ -319,8 +290,7 @@ func (a *apiServer) resolveSelfRegisterOwner(ctx context.Context, r *http.Reques
 func (a *apiServer) lookupOrCreateDefaultOwner(ctx context.Context) (c.UserID, error) {
 	if a.pool != nil {
 		var id string
-		// Only reuse an active non-admin "default" user; never inherit the bootstrap admin.
-		err := a.pool.QueryRow(ctx, `SELECT id FROM users WHERE name = 'default' AND role = 'member' AND disabled = FALSE ORDER BY created_at ASC LIMIT 1`).Scan(&id)
+		err := a.pool.QueryRow(ctx, `SELECT id FROM users ORDER BY created_at ASC LIMIT 1`).Scan(&id)
 		if err == nil && id != "" {
 			return c.UserID(id), nil
 		}

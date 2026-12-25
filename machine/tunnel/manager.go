@@ -25,7 +25,6 @@ type Handlers struct {
 	OnTunnelClosed     func(peer c.MachineID, tid c.TunnelID, reason string)
 	AuthorizePeerOffer func(peer c.MachineID) (bool, string)
 	OnPeerPolicy       func(peer c.MachineID, peerCertPub ed25519.PublicKey, manifest c.PeerPolicyManifest)
-	IsCloudOnline      func() bool
 }
 
 // Config configures a machine's P2P tunnel Manager.
@@ -123,7 +122,6 @@ type Manager struct {
 	cooldownUntil map[c.MachineID]time.Time
 	pendingPlans  map[c.TunnelID]*pendingPlan
 	allowedPeers  map[string]allowedIncoming // certSHA256 -> incoming metadata
-	revokedPeers  map[c.MachineID]bool       // purged by HandleClose/ClosePeerTunnel until re-authorized by broker
 	lanWaiters    map[c.MachineID]chan lanFoundPeer
 	inFlight      map[c.MachineID]chan struct{}
 	natType       c.NatType
@@ -195,7 +193,6 @@ func Start(parent context.Context, cfg Config) (*Manager, error) {
 		cooldownUntil: make(map[c.MachineID]time.Time),
 		pendingPlans:  make(map[c.TunnelID]*pendingPlan),
 		allowedPeers:  make(map[string]allowedIncoming),
-		revokedPeers:  make(map[c.MachineID]bool),
 		lanWaiters:    make(map[c.MachineID]chan lanFoundPeer),
 		inFlight:      make(map[c.MachineID]chan struct{}),
 		natType:       c.NatUnknown,
@@ -306,27 +303,6 @@ func (m *Manager) BuildNatReport(ctx context.Context) c.TunnelNatReport {
 // HasActiveTunnel reports whether a live direct tunnel exists to peer.
 func (m *Manager) HasActiveTunnel(peer c.MachineID) bool {
 	return m.getActive(peer) != nil
-}
-
-// HasActiveTunnelForUser reports whether a live direct tunnel exists to peer
-// whose broker-signed ticket belongs to user (or when user is empty for local sessions).
-func (m *Manager) HasActiveTunnelForUser(peer c.MachineID, user c.UserID) bool {
-	pt := m.getActive(peer)
-	if pt == nil {
-		return false
-	}
-	if user != "" && pt.ticket.OnBehalfOf != user {
-		return false
-	}
-	return true
-}
-
-// TicketOnBehalfOf returns the user ID bound to this tunnel's capability ticket.
-func (pt *peerTunnel) TicketOnBehalfOf() c.UserID {
-	if pt == nil {
-		return ""
-	}
-	return pt.ticket.OnBehalfOf
 }
 
 func (m *Manager) getActive(peer c.MachineID) *peerTunnel {
@@ -442,35 +418,21 @@ func (m *Manager) isAllowedIncomingCert(fp string) bool {
 	m.mu.Lock()
 	ai, ok := m.allowedPeers[fp]
 	if ok && !now.After(ai.expires) {
-		revoked := m.revokedPeers[ai.peer]
 		m.mu.Unlock()
-		return !revoked
+		return true
 	}
 	if ok {
 		delete(m.allowedPeers, fp)
 	}
 	m.mu.Unlock()
 
-	// Offline rediscovery fallback is ONLY permitted when cloud signaling is offline,
-	// so revoked or ACL-narrowed peers cannot bypass cloud policy via cached 24h tickets.
-	if m.cfg.Handlers.IsCloudOnline != nil && m.cfg.Handlers.IsCloudOnline() {
-		return false
-	}
+	// Offline rediscovery fallback: allow cached peers presenting valid cached cert + unexpired ticket.
 	pub := ed25519.PublicKey(m.store.TicketVerifyPub())
 	if len(pub) != ed25519.PublicKeySize {
 		return false
 	}
 	for _, p := range m.store.AllPeers() {
-		if p.CertSHA256 != fp {
-			continue
-		}
-		m.mu.Lock()
-		revoked := m.revokedPeers[p.MachineID]
-		m.mu.Unlock()
-		if revoked {
-			continue
-		}
-		if c.VerifyPeerTicket(pub, p.Ticket, now) == nil {
+		if p.CertSHA256 == fp && c.VerifyPeerTicket(pub, p.Ticket, now) == nil {
 			return true
 		}
 	}
@@ -535,12 +497,8 @@ func (m *Manager) registerTunnel(peer c.MachineID, tid c.TunnelID, conn *quic.Co
 	return pt
 }
 
-// ClosePeerTunnel closes any active tunnel to peer, purges its cached offline
-// ticket, and blocks cached reconnects until broker signaling re-authorizes it.
+// ClosePeerTunnel closes any active tunnel to peer and clears pending incoming allowances.
 func (m *Manager) ClosePeerTunnel(peer c.MachineID, reason string) {
-	if peer == "" {
-		return
-	}
 	m.mu.Lock()
 	var victim *peerTunnel
 	if pt := m.tunnels[peer]; pt != nil {
@@ -552,42 +510,30 @@ func (m *Manager) ClosePeerTunnel(peer c.MachineID, reason string) {
 			delete(m.allowedPeers, fp)
 		}
 	}
-	m.revokedPeers[peer] = true
 	m.mu.Unlock()
-	m.store.DeletePeer(peer)
 	if victim != nil {
 		victim.close(reason)
 	}
 }
 
-// HandleClose closes any active direct tunnel matching TunnelID or Peer and
-// purges persisted peer tickets so revoked/narrowed peers cannot re-dial.
+// HandleClose closes any active direct tunnel matching TunnelID or Peer.
 func (m *Manager) HandleClose(msg c.TunnelClose) {
 	m.mu.Lock()
 	var victims []*peerTunnel
-	var purgePeers []c.MachineID
 	for peer, pt := range m.tunnels {
 		if (msg.TunnelID != "" && pt.id == msg.TunnelID) || (msg.Peer != "" && peer == msg.Peer) {
 			victims = append(victims, pt)
 			delete(m.tunnels, peer)
-			purgePeers = append(purgePeers, peer)
 		}
 	}
-	if msg.Peer != "" && !slices.Contains(purgePeers, msg.Peer) {
-		purgePeers = append(purgePeers, msg.Peer)
-	}
-	for _, peer := range purgePeers {
-		m.revokedPeers[peer] = true
+	if msg.Peer != "" {
 		for fp, ai := range m.allowedPeers {
-			if ai.peer == peer {
+			if ai.peer == msg.Peer {
 				delete(m.allowedPeers, fp)
 			}
 		}
 	}
 	m.mu.Unlock()
-	for _, peer := range purgePeers {
-		m.store.DeletePeer(peer)
-	}
 	for _, pt := range victims {
 		pt.close(msg.Reason)
 	}

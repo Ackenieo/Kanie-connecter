@@ -26,10 +26,7 @@ import (
 )
 
 // DefaultMaxConcurrentPacks bounds peak git pack memory on a 2C2G host.
-const (
-	DefaultMaxConcurrentPacks = 3
-	maxReceivePackBytes       = 128 << 20 // 128 MiB per receive-pack request on 2C2G host
-)
+const DefaultMaxConcurrentPacks = 3
 
 // Config configures the bare-repository smart-HTTP service.
 type Config struct {
@@ -118,7 +115,6 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost && subPath == "/git-receive-pack" {
-		r.Body = http.MaxBytesReader(w, r.Body, maxReceivePackBytes)
 		status, msg := guardReceivePack(r.Context(), repoDir, r)
 		if status != 0 {
 			slog.Warn("vcs: receive-pack rejected", "project_id", proj, "machine_id", machineID, "err", msg)
@@ -151,7 +147,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (c.Machine
 		return "", false
 	}
 	m, err := s.cfg.Dir.AuthenticateMachine(r.Context(), tok)
-	if err != nil || m.Revoked {
+	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return "", false
 	}

@@ -2,7 +2,6 @@ package broker
 
 import (
 	"context"
-	"net/netip"
 	"slices"
 	"time"
 
@@ -28,9 +27,6 @@ type signaledTunnel struct {
 	allowedTools  []string
 	allowXfer     bool
 	allowConsole  bool
-	revTools      []string
-	revXfer       bool
-	revConsole    bool
 	establishedAt time.Time
 	lastActive    time.Time
 	rttMs         float64
@@ -124,11 +120,6 @@ func (r *Router) OnPeerRulesChanged(ctx context.Context) {
 			r.closeTunnelPair(st.id, "peer policy tampered")
 			continue
 		}
-		callerPolicy, cpErr := lookupTargetPolicy(ctx, r.deps.Dir, caller.ID)
-		if cpErr != nil {
-			r.closeTunnelPair(st.id, "peer policy tampered")
-			continue
-		}
 		if st.allowXfer && !c.PeerReachableWithPolicy(caller, target, targetPolicy, rules, "file_transfer", now) {
 			r.closeTunnelPair(st.id, "peer rules updated")
 			continue
@@ -137,27 +128,8 @@ func (r *Router) OnPeerRulesChanged(ctx context.Context) {
 			r.closeTunnelPair(st.id, "peer rules updated")
 			continue
 		}
-		closed := false
 		for _, tool := range st.allowedTools {
 			if !c.PeerReachableWithPolicy(caller, target, targetPolicy, rules, tool, now) {
-				r.closeTunnelPair(st.id, "peer rules updated")
-				closed = true
-				break
-			}
-		}
-		if closed {
-			continue
-		}
-		if st.revXfer && !c.PeerReachableWithPolicy(target, caller, callerPolicy, rules, "file_transfer", now) {
-			r.closeTunnelPair(st.id, "peer rules updated")
-			continue
-		}
-		if st.revConsole && !c.PeerReachableWithPolicy(target, caller, callerPolicy, rules, "console_attach", now) {
-			r.closeTunnelPair(st.id, "peer rules updated")
-			continue
-		}
-		for _, tool := range st.revTools {
-			if !c.PeerReachableWithPolicy(target, caller, callerPolicy, rules, tool, now) {
 				r.closeTunnelPair(st.id, "peer rules updated")
 				break
 			}
@@ -265,9 +237,6 @@ func (s *Server) handleTunnelOpen(sess *session, env c.Envelope) {
 	}
 	if req.TunnelID == "" {
 		req.TunnelID = c.NewTunnelID()
-	} else if !req.TunnelID.Valid() {
-		s.sendReplyError(sess, env.ID, c.Errorf(c.CodeInvalidArgument, "invalid tunnel id"))
-		return
 	}
 	skipPlan := func(reason string) {
 		s.sendReply(sess, env.ID, c.MsgTunnelPunchPlan, c.TunnelPunchPlan{
@@ -338,11 +307,7 @@ func (s *Server) handleTunnelOpen(sess *session, env c.Envelope) {
 	now := s.deps.Clock.Now()
 	allowedTools := allowedToolsForPeerWithPolicy(cc.caller, target, targetPolicy, rules, now)
 	allowXfer := c.PeerReachableWithPolicy(cc.caller, target, targetPolicy, rules, "file_transfer", now)
-	// Direct 24h console tickets are only granted when the caller acts as target's owner
-	// from their own local session or own machine (never via a foreign shared machine's
-	// task or by bypassing ConfirmGate for non-owner admins).
-	allowConsole := cc.user.ID == target.Owner &&
-		(req.Origin == c.OriginLocal || (cc.caller.Owner != "" && cc.caller.Owner == target.Owner)) &&
+	allowConsole := (cc.user.ID == target.Owner || cc.user.Role == c.RoleAdmin) &&
 		c.PeerReachableWithPolicy(cc.caller, target, targetPolicy, rules, "console_attach", now)
 	if len(allowedTools) == 0 && !allowXfer && !allowConsole {
 		s.core.recordAudit(sess.ctx, c.AuditEvent{
@@ -373,23 +338,13 @@ func (s *Server) handleTunnelOpen(sess *session, env c.Envelope) {
 		return
 	}
 
-	// Reverse-direction ticket (target -> caller) MUST be scoped to target's owner
-	// and target->caller ACL, never reusing caller's user privileges.
-	var (
-		revTools   []string
-		revXfer    bool
-		revConsole bool
-	)
-	if target.Owner != "" {
-		if targetOwner, oErr := s.deps.Dir.User(sess.ctx, target.Owner); oErr == nil && c.CanDispatch(targetOwner, cc.caller) {
-			revTools = allowedToolsForPeerWithPolicy(target, cc.caller, callerPolicy, rules, now)
-			revXfer = c.PeerReachableWithPolicy(target, cc.caller, callerPolicy, rules, "file_transfer", now)
-			revConsole = target.Owner == cc.caller.Owner &&
-				c.PeerReachableWithPolicy(target, cc.caller, callerPolicy, rules, "console_attach", now)
-		}
-	}
+	// Reverse-direction ticket (target -> caller) MUST use target->caller ACL, never caller->target.
+	revTools := allowedToolsForPeerWithPolicy(target, cc.caller, callerPolicy, rules, now)
+	revXfer := c.PeerReachableWithPolicy(target, cc.caller, callerPolicy, rules, "file_transfer", now)
+	revConsole := (cc.user.ID == cc.caller.Owner || cc.user.Role == c.RoleAdmin) &&
+		c.PeerReachableWithPolicy(target, cc.caller, callerPolicy, rules, "console_attach", now)
 	targetTicket, err := s.core.ticketSigner.sign(
-		req.Target, sess.machineID, target.Owner, callerNAT.CertSHA256,
+		req.Target, sess.machineID, cc.user.ID, callerNAT.CertSHA256,
 		revTools, revXfer, revConsole, now, c.DefaultOfflineTicketTTL,
 	)
 	if err != nil {
@@ -404,16 +359,6 @@ func (s *Server) handleTunnelOpen(sess *session, env c.Envelope) {
 		created: now,
 	}
 	s.core.mu.Lock()
-	if _, dupPending := s.core.pendingOffers[req.TunnelID]; dupPending {
-		s.core.mu.Unlock()
-		s.sendReplyError(sess, env.ID, c.Errorf(c.CodeConflict, "tunnel id already in use"))
-		return
-	}
-	if _, dupActive := s.core.activeTunnels[req.TunnelID]; dupActive {
-		s.core.mu.Unlock()
-		s.sendReplyError(sess, env.ID, c.Errorf(c.CodeConflict, "tunnel id already in use"))
-		return
-	}
 	s.core.pendingOffers[req.TunnelID] = po
 	s.core.mu.Unlock()
 	defer func() {
@@ -489,9 +434,6 @@ func (s *Server) handleTunnelOpen(sess *session, env c.Envelope) {
 		allowedTools:  slices.Clone(allowedTools),
 		allowXfer:     allowXfer,
 		allowConsole:  allowConsole,
-		revTools:      slices.Clone(revTools),
-		revXfer:       revXfer,
-		revConsole:    revConsole,
 		establishedAt: now,
 		lastActive:    now,
 	}
@@ -537,29 +479,21 @@ func (s *Server) handleTunnelPunchResult(sess *session, env c.Envelope) {
 	if err := env.Decode(&res); err != nil {
 		return
 	}
-	validAddr := ""
-	if res.DirectAddr != "" {
-		if ap, err := netip.ParseAddrPort(res.DirectAddr); err == nil {
-			validAddr = ap.String()
-		}
-	}
 	now := s.deps.Clock.Now()
 	s.core.mu.Lock()
 	st := s.core.activeTunnels[res.TunnelID]
-	if st == nil || (st.caller != sess.machineID && st.target != sess.machineID) {
-		s.core.mu.Unlock()
-		return
-	}
 	if !res.Success {
-		delete(s.core.activeTunnels, res.TunnelID)
-	} else {
-		st.directAddr = validAddr
+		if st != nil {
+			delete(s.core.activeTunnels, res.TunnelID)
+		}
+	} else if st != nil {
+		st.directAddr = res.DirectAddr
 		st.rttMs = res.RTTMs
 		st.lastActive = now
 	}
 	s.core.mu.Unlock()
 
-	if res.Success {
+	if res.Success && st != nil {
 		s.core.recordAudit(sess.ctx, c.AuditEvent{
 			Kind:       c.AuditTunnelOpen,
 			Actor:      string(sess.machineID),
@@ -567,7 +501,7 @@ func (s *Server) handleTunnelPunchResult(sess *session, env c.Envelope) {
 			Machine:    st.caller,
 			Target:     st.target,
 			Allowed:    true,
-			Detail:     string(res.Strategy) + " " + validAddr,
+			Detail:     string(res.Strategy) + " " + res.DirectAddr,
 		})
 	}
 }
@@ -595,10 +529,6 @@ func (s *Server) handleTunnelAudit(sess *session, env c.Envelope) {
 	now := s.deps.Clock.Now()
 	s.core.mu.Lock()
 	if st := s.core.activeTunnels[rep.TunnelID]; st != nil {
-		if st.caller != sess.machineID && st.target != sess.machineID {
-			s.core.mu.Unlock()
-			return
-		}
 		st.lastActive = now
 		if rep.LatencyMs > 0 {
 			st.rttMs = rep.LatencyMs

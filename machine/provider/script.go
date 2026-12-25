@@ -145,7 +145,7 @@ func (s *scriptSession) run(ctx context.Context, spec SpawnSpec, steps []ScriptS
 				s.emit(Event{Kind: "tool_write", Text: step.Path, WroteFile: true})
 			}
 		case "mcp":
-			out, err := s.callMCP(ctx, spec.Env["MESH_MCP_URL"], spec.Env["MESH_MCP_SECRET"], i+1, step.Tool, step.Arguments)
+			out, err := s.callMCP(ctx, spec.Env["MESH_MCP_URL"], i+1, step.Tool, step.Arguments)
 			if err != nil {
 				s.emit(Event{Kind: "text", Text: err.Error()})
 				exitCode = 1
@@ -187,7 +187,7 @@ func writeWorkspaceFile(root, relPath, content string) error {
 	return os.WriteFile(full, []byte(content), 0o644)
 }
 
-func (s *scriptSession) callMCP(ctx context.Context, endpoint, secret string, id int, tool string, args json.RawMessage) (string, error) {
+func (s *scriptSession) callMCP(ctx context.Context, endpoint string, id int, tool string, args json.RawMessage) (string, error) {
 	if endpoint == "" {
 		return "", fmt.Errorf("MESH_MCP_URL is not set")
 	}
@@ -211,9 +211,6 @@ func (s *scriptSession) callMCP(ctx context.Context, endpoint, secret string, id
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if secret != "" {
-		req.Header.Set("Authorization", "Bearer "+secret)
-	}
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return "", err

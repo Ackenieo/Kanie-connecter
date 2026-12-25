@@ -25,8 +25,7 @@ func (s *Server) Sweep(ctx context.Context) (int, error) {
 	}
 
 	if s.cfg.QuotaBytes > 0 {
-		// Bound eviction steps so orphan files can never cause an unbounded loop.
-		for steps := 0; steps < 1024 && s.stagedDiskBytes() > s.cfg.QuotaBytes; steps++ {
+		for s.blobDirBytes() > s.cfg.QuotaBytes {
 			victim, ok, oErr := s.store.oldestReady(ctx)
 			if oErr != nil || !ok {
 				break
@@ -57,27 +56,27 @@ func (s *Server) RunGC(ctx context.Context, interval time.Duration) {
 }
 
 func (s *Server) removeBlobIfUnreferenced(ctx context.Context, sha256Hex string) {
-	if sha256Hex == "" || s.isBlobPinned(sha256Hex) {
+	if sha256Hex == "" {
 		return
 	}
 	n, err := s.store.blobRefCount(ctx, sha256Hex)
-	if err == nil && n == 0 && !s.isBlobPinned(sha256Hex) {
+	if err == nil && n == 0 {
 		_ = os.Remove(s.blobPath(sha256Hex))
 	}
 }
 
-func (s *Server) stagedDiskBytes() int64 {
+func (s *Server) blobDirBytes() int64 {
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	dir := filepath.Join(s.cfg.RootDir, "blobs")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
 	var total int64
-	for _, sub := range []string{"blobs", "parts"} {
-		dir := filepath.Join(s.cfg.RootDir, sub)
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if info, iErr := e.Info(); iErr == nil && !info.IsDir() {
-				total += info.Size()
-			}
+	for _, e := range entries {
+		if info, iErr := e.Info(); iErr == nil && !info.IsDir() {
+			total += info.Size()
 		}
 	}
 	return total

@@ -118,23 +118,16 @@ func parseAgyTranscript(fpath string) ([]HistoryMessage, string) {
 }
 
 func readAgyHistory(paths HistoryPaths, sessionID string, maxBytes int) (HistoryReadResult, error) {
-	sid, err := validateHistorySessionID(sessionID)
-	if err != nil {
-		return HistoryReadResult{}, err
-	}
-	convDir := filepath.Join(paths.AgyBrainDir, sid)
-	if !isHistoryPathWithinRoots(convDir, []string{paths.AgyBrainDir}) {
-		return HistoryReadResult{}, c.Errorf(c.CodeDenied, "agy session path outside brain dir")
-	}
+	convDir := filepath.Join(paths.AgyBrainDir, filepath.Base(strings.TrimSpace(sessionID)))
 	fpath := agyTranscriptPath(convDir)
 	if fpath == "" {
-		return HistoryReadResult{}, c.Errorf(c.CodeNotFound, "agy session %q transcript not found", sid)
+		return HistoryReadResult{}, c.Errorf(c.CodeNotFound, "agy session %q transcript not found", sessionID)
 	}
 	msgs, _ := parseAgyTranscript(fpath)
 	trimmed, trunc := trimHistoryMessages(msgs, maxBytes)
 	return HistoryReadResult{
 		Client:    "agy",
-		SessionID: sid,
+		SessionID: sessionID,
 		FilePath:  fpath,
 		Messages:  trimmed,
 		Truncated: trunc,
@@ -157,9 +150,6 @@ func writeBriefMountResult(client string, paths HistoryPaths, req HistoryInjectR
 	}
 	if workDir == "" {
 		return HistoryInjectResult{}, c.Errorf(c.CodeInvalidArgument, "cwd or workdir required for brief_mount")
-	}
-	if len(paths.AllowedRoots) > 0 && !isHistoryPathWithinRoots(workDir, paths.AllowedRoots) {
-		return HistoryInjectResult{}, c.Errorf(c.CodeDenied, "brief_mount cwd %q is outside allowed workspace roots", workDir)
 	}
 	mountID := newShortHex(6)
 	dstPath := filepath.Join(workDir, ".mesh-memory", fmt.Sprintf("injected-%s.md", mountID))
