@@ -118,6 +118,7 @@ func (r *Router) Revoke(id c.MachineID, reason string) {
 	r.mu.Unlock()
 
 	if sess != nil {
+		r.closeConsolesForMachine(id, "", reason)
 		env, err := c.NewEnvelope(c.MsgKill, c.Kill{Reason: reason})
 		if err == nil {
 			sess.sendKill(env)
@@ -210,8 +211,16 @@ func (r *Router) Close() {
 		sessions = append(sessions, s)
 		delete(r.sessions, id)
 	}
+	consoles := make([]*consoleRelay, 0, len(r.consoles))
+	for id, cr := range r.consoles {
+		consoles = append(consoles, cr)
+		delete(r.consoles, id)
+	}
 	r.mu.Unlock()
 
+	for _, cr := range consoles {
+		cr.close("server shutting down")
+	}
 	for _, s := range sessions {
 		s.close(websocket.StatusGoingAway, "server shutting down")
 	}

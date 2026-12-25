@@ -15,8 +15,11 @@ import (
 )
 
 const (
-	bootChallengeTTL     = 60 * time.Second
-	maxPendingChallenges = 1024
+	bootChallengeTTL           = 60 * time.Second
+	maxPendingChallenges       = 1024
+	maxPublicPendingChallenges = 256
+	maxPublicChallengesPerIP   = 20
+	publicChallengePrefix      = "pub_"
 )
 
 type pendingBootChallenge struct {
@@ -24,13 +27,20 @@ type pendingBootChallenge struct {
 	expiresAt time.Time
 }
 
+type ipRateWindow struct {
+	count   int
+	resetAt time.Time
+}
+
 type bootKeyManager struct {
 	clock   c.Clock
 	tracker c.MachineConnectionTracker
 
-	mu         sync.Mutex
-	pair       *c.BootKeyPair
-	challenges map[string]pendingBootChallenge
+	mu               sync.Mutex
+	pair             *c.BootKeyPair
+	challenges       map[string]pendingBootChallenge
+	publicChallenges map[string]pendingBootChallenge
+	publicIPRates    map[string]ipRateWindow
 }
 
 var _ c.BootKeyService = (*bootKeyManager)(nil)
@@ -45,10 +55,12 @@ func newBootKeyManager(clock c.Clock, dir any) (*bootKeyManager, error) {
 	}
 	tracker, _ := dir.(c.MachineConnectionTracker)
 	return &bootKeyManager{
-		clock:      clock,
-		tracker:    tracker,
-		pair:       pair,
-		challenges: make(map[string]pendingBootChallenge),
+		clock:            clock,
+		tracker:          tracker,
+		pair:             pair,
+		challenges:       make(map[string]pendingBootChallenge),
+		publicChallenges: make(map[string]pendingBootChallenge),
+		publicIPRates:    make(map[string]ipRateWindow),
 	}, nil
 }
 
@@ -112,6 +124,79 @@ func (m *bootKeyManager) IssueChallenge() (c.BootKeyChallenge, error) {
 	}, nil
 }
 
+// IssuePublicChallenge issues a challenge for the unauthenticated /v1/machine/challenge
+// endpoint using an isolated pool and per-IP rate window so public floods cannot
+// lock out authenticated machine WebSocket handshakes.
+func (m *bootKeyManager) IssuePublicChallenge(clientIP string) (c.BootKeyChallenge, error) {
+	now := m.clock.Now()
+	clientIP = strings.TrimSpace(clientIP)
+	m.mu.Lock()
+	m.prunePublicLocked(now)
+	if len(m.publicChallenges) >= maxPublicPendingChallenges {
+		m.mu.Unlock()
+		return c.BootKeyChallenge{}, c.Errorf(c.CodeUnavailable, "too many pending public boot challenges")
+	}
+	if clientIP != "" && clientIP != "127.0.0.1" && clientIP != "::1" {
+		win := m.publicIPRates[clientIP]
+		if !now.Before(win.resetAt) {
+			win = ipRateWindow{count: 0, resetAt: now.Add(bootChallengeTTL)}
+		}
+		if win.count >= maxPublicChallengesPerIP {
+			m.mu.Unlock()
+			return c.BootKeyChallenge{}, c.Errorf(c.CodeUnavailable, "boot challenge rate limit exceeded")
+		}
+		win.count++
+		m.publicIPRates[clientIP] = win
+	}
+	pair := m.pair
+	m.mu.Unlock()
+
+	chID, err := randTokenHex(16)
+	if err != nil {
+		return c.BootKeyChallenge{}, err
+	}
+	nonce, err := randTokenHex(16)
+	if err != nil {
+		return c.BootKeyChallenge{}, err
+	}
+	ct, expected, err := pair.EncryptChallenge(nonce)
+	if err != nil {
+		return c.BootKeyChallenge{}, err
+	}
+
+	pubID := publicChallengePrefix + chID
+	m.mu.Lock()
+	m.prunePublicLocked(m.clock.Now())
+	if len(m.publicChallenges) >= maxPublicPendingChallenges {
+		m.mu.Unlock()
+		return c.BootKeyChallenge{}, c.Errorf(c.CodeUnavailable, "too many pending public boot challenges")
+	}
+	m.publicChallenges[pubID] = pendingBootChallenge{
+		expected:  expected,
+		expiresAt: m.clock.Now().Add(bootChallengeTTL),
+	}
+	m.mu.Unlock()
+
+	return c.BootKeyChallenge{
+		ChallengeID: pubID,
+		KeyID:       pair.KeyID,
+		Ciphertext:  ct,
+	}, nil
+}
+
+func (m *bootKeyManager) prunePublicLocked(now time.Time) {
+	for id, ch := range m.publicChallenges {
+		if now.After(ch.expiresAt) {
+			delete(m.publicChallenges, id)
+		}
+	}
+	for ip, win := range m.publicIPRates {
+		if !now.Before(win.resetAt) {
+			delete(m.publicIPRates, ip)
+		}
+	}
+}
+
 func (m *bootKeyManager) VerifyChallenge(challengeID, plaintext string) error {
 	challengeID = strings.TrimSpace(challengeID)
 	if challengeID == "" || plaintext == "" {
@@ -119,8 +204,17 @@ func (m *bootKeyManager) VerifyChallenge(challengeID, plaintext string) error {
 	}
 	now := m.clock.Now()
 	m.mu.Lock()
-	pending, ok := m.challenges[challengeID]
-	delete(m.challenges, challengeID)
+	var (
+		pending pendingBootChallenge
+		ok      bool
+	)
+	if strings.HasPrefix(challengeID, publicChallengePrefix) {
+		pending, ok = m.publicChallenges[challengeID]
+		delete(m.publicChallenges, challengeID)
+	} else {
+		pending, ok = m.challenges[challengeID]
+		delete(m.challenges, challengeID)
+	}
 	m.mu.Unlock()
 
 	if !ok || now.After(pending.expiresAt) {

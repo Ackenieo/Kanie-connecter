@@ -370,6 +370,37 @@ func (s *postgresStore) UpdateMachine(ctx context.Context, m c.Machine) error {
 	return nil
 }
 
+func (s *postgresStore) SyncMachineRuntimeMeta(ctx context.Context, id c.MachineID, caps, tools []string, catalog []c.ClientCapability) error {
+	if id == "" {
+		return c.Errorf(c.CodeInvalidArgument, "machine id required")
+	}
+	var catJSON []byte
+	if len(catalog) > 0 {
+		var err error
+		catJSON, err = marshalClientCatalog(catalog)
+		if err != nil {
+			return err
+		}
+	}
+	// Atomically update only runtime metadata for non-revoked machines so a concurrent
+	// RevokeMachine or admin edit during handshake can never be overwritten.
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE machines
+		 SET capabilities = COALESCE($2, capabilities),
+		     tools = COALESCE($3, tools),
+		     client_catalog = COALESCE($4::jsonb, client_catalog)
+		 WHERE id = $1 AND revoked = FALSE`,
+		string(id), caps, tools, catJSON,
+	)
+	if err != nil {
+		return c.Errorf(c.CodeInternal, "sync machine runtime meta failed")
+	}
+	if tag.RowsAffected() == 0 {
+		return c.Errorf(c.CodeUnauthenticated, "machine %s is revoked or missing", id)
+	}
+	return nil
+}
+
 func (s *postgresStore) RevokeMachine(ctx context.Context, id c.MachineID) error {
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE machines SET revoked = TRUE WHERE id = $1`,

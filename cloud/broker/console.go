@@ -98,11 +98,11 @@ func (r *Router) sweepIdleConsoles() {
 	}
 }
 
-func (r *Router) closeConsolesForMachine(mid c.MachineID, reason string) {
+func (r *Router) closeConsolesForMachine(mid c.MachineID, sessID string, reason string) {
 	r.mu.Lock()
 	var victims []*consoleRelay
 	for id, cr := range r.consoles {
-		if cr.machine == mid {
+		if cr.machine == mid && (sessID == "" || cr.targetSessID == sessID) {
 			victims = append(victims, cr)
 			delete(r.consoles, id)
 		}
@@ -126,7 +126,7 @@ func (r *Router) unregisterConsole(id c.ConsoleID) {
 	}
 }
 
-func (r *Router) routeConsoleFrame(from c.MachineID, env c.Envelope) {
+func (r *Router) routeConsoleFrame(from c.MachineID, sessCtx context.Context, env c.Envelope) {
 	var sid c.ConsoleID
 	switch env.Type {
 	case c.MsgConsoleOpened:
@@ -172,9 +172,15 @@ func (r *Router) routeConsoleFrame(from c.MachineID, env c.Envelope) {
 	if cr == nil || cr.machine != from {
 		return
 	}
+	// Never block the machine readLoop on a slow console client (otherwise heartbeats
+	// starve and running tasks expire into outcome_unknown). Drop slow console relays.
 	select {
 	case cr.outCh <- env:
 	case <-cr.closedCh:
+	case <-sessCtx.Done():
+	default:
+		r.unregisterConsole(sid)
+		cr.close("console client too slow")
 	}
 }
 
@@ -420,7 +426,10 @@ func (s *Server) pumpConsoleRelay(
 				} else {
 					relay.touch(now)
 				}
-				if err := wsjson.Write(pumpCtx, clientConn, env); err != nil {
+				wCtx, wCancel := context.WithTimeout(pumpCtx, 5*time.Second)
+				err := wsjson.Write(wCtx, clientConn, env)
+				wCancel()
+				if err != nil {
 					return
 				}
 				if env.Type == c.MsgConsoleExit {
@@ -436,7 +445,9 @@ func (s *Server) pumpConsoleRelay(
 					if exEnv, eErr := c.NewEnvelope(c.MsgConsoleExit, c.ConsoleExit{
 						Session: relay.id, ExitCode: -1, Error: "machine disconnected",
 					}); eErr == nil {
-						_ = wsjson.Write(context.Background(), clientConn, exEnv)
+						wCtx, wCancel := context.WithTimeout(context.Background(), 2*time.Second)
+						_ = wsjson.Write(wCtx, clientConn, exEnv)
+						wCancel()
 					}
 				}
 				targetExited.Store(true)
@@ -457,7 +468,12 @@ func drainConsoleOut(clientConn *websocket.Conn, relay *consoleRelay) bool {
 	for {
 		select {
 		case env := <-relay.outCh:
-			_ = wsjson.Write(context.Background(), clientConn, env)
+			wCtx, wCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			err := wsjson.Write(wCtx, clientConn, env)
+			wCancel()
+			if err != nil {
+				return sentExit
+			}
 			if env.Type == c.MsgConsoleExit {
 				sentExit = true
 			}
