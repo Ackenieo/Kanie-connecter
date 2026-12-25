@@ -227,19 +227,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.syncMachineMeta(r.Context(), m, hello); err != nil {
-		_ = conn.Close(websocket.StatusPolicyViolation, "machine revoked or unavailable")
-		return
-	}
+	s.syncMachineMeta(r.Context(), m, hello)
 	publishedPolicy, pErr := s.syncHelloIdentityAndPolicy(r.Context(), m, hello)
 	if pErr != nil {
 		_ = conn.Close(websocket.StatusPolicyViolation, "peer policy or identity key rejected")
-		return
-	}
-	// Re-verify revocation immediately before publishing the session so a concurrent
-	// admin revoke during handshake cannot be resurrected.
-	if fresh, fErr := s.deps.Dir.Machine(r.Context(), m.ID); fErr != nil || fresh.Revoked {
-		_ = conn.Close(websocket.StatusPolicyViolation, "machine revoked")
 		return
 	}
 	abandon, offers := s.loadHandshakeState(r.Context(), m.ID, hello.Running)
@@ -304,63 +295,28 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	s.readLoop(sess)
 }
 
-type runtimeMetaSyncer interface {
-	SyncMachineRuntimeMeta(ctx context.Context, id c.MachineID, caps, tools []string, catalog []c.ClientCapability) error
-}
-
-func (s *Server) syncMachineMeta(ctx context.Context, m c.Machine, hello c.Hello) error {
-	var (
-		caps    []string
-		tools   []string
-		catalog []c.ClientCapability
-		changed bool
-	)
+func (s *Server) syncMachineMeta(ctx context.Context, m c.Machine, hello c.Hello) {
+	admin, ok := s.deps.Dir.(c.DirectoryAdmin)
+	if !ok {
+		return
+	}
+	updated := m
+	changed := false
 	if hello.Capabilities != nil {
-		caps = slices.Clone(hello.Capabilities)
+		updated.Capabilities = slices.Clone(hello.Capabilities)
 		changed = true
 	}
 	if len(hello.ClientCatalog) > 0 {
-		catalog = c.BoundClientCatalog(hello.ClientCatalog)
+		updated.ClientCatalog = c.BoundClientCatalog(hello.ClientCatalog)
 		changed = true
 	}
 	if hello.Tools != nil {
-		tools = slices.Clone(hello.Tools)
+		updated.Tools = slices.Clone(hello.Tools)
 		changed = true
 	}
-	if !changed {
-		fresh, err := s.deps.Dir.Machine(ctx, m.ID)
-		if err != nil {
-			return err
-		}
-		if fresh.Revoked {
-			return c.Errorf(c.CodeUnauthenticated, "machine %s is revoked", m.ID)
-		}
-		return nil
+	if changed {
+		_ = admin.UpdateMachine(ctx, updated)
 	}
-	if syncer, ok := s.deps.Dir.(runtimeMetaSyncer); ok {
-		return syncer.SyncMachineRuntimeMeta(ctx, m.ID, caps, tools, catalog)
-	}
-	admin, ok := s.deps.Dir.(c.DirectoryAdmin)
-	if !ok {
-		return nil
-	}
-	fresh, err := s.deps.Dir.Machine(ctx, m.ID)
-	if err != nil {
-		return err
-	}
-	if fresh.Revoked {
-		return c.Errorf(c.CodeUnauthenticated, "machine %s is revoked", m.ID)
-	}
-	if caps != nil {
-		fresh.Capabilities = caps
-	}
-	if len(catalog) > 0 {
-		fresh.ClientCatalog = catalog
-	}
-	if tools != nil {
-		fresh.Tools = tools
-	}
-	return admin.UpdateMachine(ctx, fresh)
 }
 
 func (s *Server) loadHandshakeState(ctx context.Context, mid c.MachineID, running []c.RunningTask) ([]c.TaskID, []c.TaskOffer) {
@@ -387,7 +343,7 @@ func (s *Server) loadHandshakeState(ctx context.Context, mid c.MachineID, runnin
 
 func (s *Server) readLoop(sess *session) {
 	defer func() {
-		s.core.closeConsolesForMachine(sess.machineID, sess.sessionID, "machine disconnected")
+		s.core.closeConsolesForMachine(sess.machineID, "machine disconnected")
 		sess.close(websocket.StatusNormalClosure, "session closed")
 		sess.wg.Wait()
 
@@ -444,7 +400,7 @@ func (s *Server) dispatchFrame(sess *session, env c.Envelope) {
 	case c.MsgConfirmRequest:
 		s.spawnSessionWork(sess, func() { s.handleConfirmRequest(sess, env) })
 	case c.MsgConsoleOpened, c.MsgConsoleData, c.MsgConsoleAck, c.MsgConsoleExit:
-		s.core.routeConsoleFrame(sess.machineID, sess.ctx, env)
+		s.core.routeConsoleFrame(sess.machineID, env)
 	case c.MsgXferDone:
 		s.handleXferDone(env)
 	case c.MsgTunnelNatReport:

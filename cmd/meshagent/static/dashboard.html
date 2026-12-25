@@ -65,24 +65,6 @@ function draw(cv,s1,c1,s2,c2){
   const line=(a,c)=>{ if(a.length<2)return; ctx.strokeStyle=c; ctx.lineWidth=2; ctx.beginPath(); a.forEach((v,i)=>{ const x=(i/(MAX_PTS-1))*(w-8)+4,y=h-8-(v/maxV)*(h-18); i?ctx.lineTo(x,y):ctx.moveTo(x,y); }); ctx.stroke(); };
   line(s1,c1); line(s2,c2); ctx.fillStyle="#8fa0c7"; ctx.font="11px monospace"; ctx.fillText("max "+maxV.toFixed(1),6,13);
 }
-function setRows(tbody, cols, emptyText, rows){
-  tbody.textContent="";
-  if(!rows.length){
-    const tr=document.createElement("tr"), td=document.createElement("td");
-    td.colSpan=cols; td.className="muted"; td.textContent=emptyText;
-    tr.appendChild(td); tbody.appendChild(tr); return;
-  }
-  for(const cells of rows){
-    const tr=document.createElement("tr");
-    for(const c of cells){
-      const td=document.createElement("td");
-      if(c && typeof c==="object"){ if(c.cls) td.className=c.cls; td.textContent=String(c.text??""); }
-      else { td.textContent=String(c??""); }
-      tr.appendChild(td);
-    }
-    tbody.appendChild(tr);
-  }
-}
 async function tick(){
   try {
     const r = await fetch("/api/metrics", { signal: AbortSignal.timeout(2500) });
@@ -97,11 +79,11 @@ async function tick(){
     el("m-err").textContent = "错误累计: " + Object.values(d.error_counts||{}).reduce((a,b)=>a+b,0);
     el("m-upd").textContent = new Date().toLocaleTimeString("zh-CN",{hour12:false});
     const lm={};
-    setRows(el("latBody"), 6, "暂无样本", (d.latency||[]).map(l=>{ lm[l.series]=l; return [{text:l.series, cls:String(l.series||"").startsWith("p2p")?"tag-p2p":"tag-cloud"}, l.count, l.p50_ms.toFixed(2), l.p95_ms.toFixed(2), l.p99_ms.toFixed(2), l.avg_ms.toFixed(2)]; }));
+    el("latBody").innerHTML=(d.latency||[]).map(l=>{ lm[l.series]=l; return `<tr><td class="${l.series.startsWith("p2p")?"tag-p2p":"tag-cloud"}">${l.series}</td><td>${l.count}</td><td>${l.p50_ms.toFixed(2)}</td><td>${l.p95_ms.toFixed(2)}</td><td>${l.p99_ms.toFixed(2)}</td><td>${l.avg_ms.toFixed(2)}</td></tr>`; }).join("");
     el("m-p95").textContent = ((lm.p2p_rpc||{}).p95_ms||0).toFixed(1)+" / "+((lm.cloud_rpc||{}).p95_ms||0).toFixed(1)+" ms";
     const tm={}; (d.throughput||[]).forEach(t=>tm[t.channel]=t);
     const ts=d.sessions.tunnels||[];
-    setRows(el("tunBody"), 6, "暂无活跃隧道", ts.map(t=>[t.peer_machine, `${t.mode||""} / ${t.strategy||"—"}`, t.peer_addr||"—", `${t.last_rtt_ms.toFixed(1)}ms`, `${t.idle_left_seconds}s / ${t.idle_seconds}s`, `${fmt(t.bytes_recv)} / ${fmt(t.bytes_sent)}`]));
+    el("tunBody").innerHTML=ts.length===0?`<tr><td colspan="6" class="muted">暂无活跃隧道</td></tr>`:ts.map(t=>`<tr><td>${t.peer_machine}</td><td>${t.mode} / ${t.strategy||"—"}</td><td>${t.peer_addr||"—"}</td><td>${t.last_rtt_ms.toFixed(1)}ms</td><td>${t.idle_left_seconds}s / ${t.idle_seconds}s</td><td>${fmt(t.bytes_recv)} / ${fmt(t.bytes_sent)}</td></tr>`).join("");
     push(hist.p2pLat,(lm.p2p_rpc||{}).p95_ms||0); push(hist.cloudLat,(lm.cloud_rpc||{}).p95_ms||0);
     push(hist.p2pTp,((tm.p2p||{}).in_bytes_per_sec||0)+((tm.p2p||{}).out_bytes_per_sec||0));
     push(hist.cloudTp,((tm.cloud||{}).in_bytes_per_sec||0)+((tm.cloud||{}).out_bytes_per_sec||0));

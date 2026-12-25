@@ -286,50 +286,16 @@ func (s *cliSession) run(stdout, stderr io.ReadCloser, parse lineParser) {
 	s.emit(Event{Kind: "exit", ExitCode: code})
 }
 
-const maxScanLineBytes = 1024 * 1024
-
 func (s *cliSession) scanLines(r io.Reader, parse lineParser) {
-	br := bufio.NewReaderSize(r, 64*1024)
-	var buf bytes.Buffer
-	oversized := false
-
-	flushLine := func() {
-		defer func() {
-			buf.Reset()
-			oversized = false
-		}()
-		if oversized {
-			s.emit(Event{Kind: "text", Text: "[provider output line exceeded 1 MiB limit and was drained]"})
-			return
-		}
-		line := strings.TrimRight(buf.String(), "\r\n")
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
 		if line == "" {
-			return
+			continue
 		}
 		for _, ev := range parse(line) {
 			s.emit(ev)
-		}
-	}
-
-	for {
-		chunk, err := br.ReadSlice('\n')
-		if len(chunk) > 0 && !oversized {
-			if buf.Len()+len(chunk) <= maxScanLineBytes {
-				_, _ = buf.Write(chunk)
-			} else {
-				oversized = true
-				buf.Reset()
-			}
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			// Keep draining until newline so child stdout/stderr never blocks on a full OS pipe.
-			continue
-		}
-		if len(chunk) > 0 || buf.Len() > 0 || oversized {
-			flushLine()
-		}
-		if err != nil {
-			return
 		}
 	}
 }

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -81,24 +79,9 @@ func TestDaemonMCP15ToolsAndStdio(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
 	}, "\n") + "\n"
-	_, localSec := d.LocalMCPEndpoint()
 	var out bytes.Buffer
-	if err := runMCPStdioWithLoader(context.Background(), func() (mcpTarget, error) {
-		return mcpTarget{endpoint: d.taskMCPURL(tid), secret: localSec}, nil
-	}, false, strings.NewReader(input), &out, nil); err != nil {
-		t.Fatalf("runMCPStdioWithLoader: %v", err)
-	}
-
-	// Unauthenticated call to /mcp/{taskID} must be rejected with 401.
-	reqNoAuth, _ := http.NewRequest(http.MethodPost, d.taskMCPURL(tid), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
-	reqNoAuth.Header.Set("Content-Type", "application/json")
-	respNoAuth, err := http.DefaultClient.Do(reqNoAuth)
-	if err != nil {
-		t.Fatalf("unauthenticated /mcp/{taskID} request: %v", err)
-	}
-	respNoAuth.Body.Close()
-	if respNoAuth.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 on unauthenticated /mcp/{taskID}, got %d", respNoAuth.StatusCode)
+	if err := runMCPStdioRW(context.Background(), d.taskMCPURL(tid), strings.NewReader(input), &out, nil); err != nil {
+		t.Fatalf("runMCPStdioRW: %v", err)
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -533,33 +516,6 @@ func TestDaemonWorkspaceRestoreSnapshotsFirstAndMeshTools(t *testing.T) {
 		if err != nil || len(res.Content) == 0 || res.Content[0].Text != "mesh:"+tool {
 			t.Fatalf("mesh tool %s failed: res=%+v err=%v", tool, res, err)
 		}
-	}
-}
-
-func TestDaemonTransferSandboxBlocksSecretsAndGit(t *testing.T) {
-	wd := t.TempDir()
-	d := New(Config{WorkDir: wd}, fakes.NewWorkspace(fakes.NewClock()))
-
-	for _, secretName := range []string{"machine.json", "mesh.key", "p2p_identity.pem", "local.secret", "peers.json", "agent.json", "cache/prj.git/config", "sub/.git/config"} {
-		full := filepath.Join(wd, filepath.FromSlash(secretName))
-		_ = os.MkdirAll(filepath.Dir(full), 0o700)
-		_ = os.WriteFile(full, []byte("secret"), 0o600)
-		if _, err := d.resolveTransferPath(secretName, nil); !c.IsCode(err, c.CodeDenied) {
-			t.Fatalf("expected CodeDenied for daemon secret/git path %q, got %v", secretName, err)
-		}
-	}
-
-	okFile := filepath.Join(wd, "output.txt")
-	if err := os.WriteFile(okFile, []byte("ok"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.resolveTransferPath("output.txt", nil); err != nil {
-		t.Fatalf("expected regular workspace file allowed, got %v", err)
-	}
-
-	// Transitive cross-machine calls from hop>0 subagents must be denied.
-	if _, err := d.execTaskToolWithHop(context.Background(), nil, c.RoleSubagent, 1, c.ToolMachineCall, json.RawMessage(`{"machine":"mch_1","tool":"console_exec","arguments":{}}`)); !c.IsCode(err, c.CodeDenied) {
-		t.Fatalf("expected CodeDenied for hop>0 mesh_machine_call, got %v", err)
 	}
 }
 

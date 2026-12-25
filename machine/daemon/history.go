@@ -92,9 +92,6 @@ func (d *Daemon) historyPaths() provider.HistoryPaths {
 	if p.WorkDir == "" {
 		p.WorkDir = d.cfg.WorkDir
 	}
-	if len(p.AllowedRoots) == 0 {
-		p.AllowedRoots = d.allowedFSRoots(nil)
-	}
 	if p.Now == nil && d.clock != nil {
 		p.Now = d.clock.Now
 	}

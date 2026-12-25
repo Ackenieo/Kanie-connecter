@@ -29,7 +29,6 @@ type jobBasicAccountingInfo struct {
 }
 
 type processTree struct {
-	mu   sync.Mutex
 	job  windows.Handle
 	once sync.Once
 }
@@ -78,10 +77,7 @@ func attachProcessTree(cmd *exec.Cmd) (*processTree, error) {
 	)
 	if err != nil {
 		_ = windows.CloseHandle(job)
-		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || cmd.ProcessState != nil {
-			return &processTree{}, nil
-		}
-		return nil, fmt.Errorf("open process %d for job assignment: %w", cmd.Process.Pid, err)
+		return &processTree{}, nil
 	}
 	defer func() { _ = windows.CloseHandle(proc) }()
 
@@ -100,38 +96,22 @@ func attachProcessTree(cmd *exec.Cmd) (*processTree, error) {
 }
 
 func (t *processTree) Terminate(ctx context.Context) error {
-	if t == nil {
+	if t == nil || t.job == 0 {
 		return nil
 	}
-	t.mu.Lock()
-	job := t.job
-	if job == 0 {
-		t.mu.Unlock()
-		return nil
-	}
-	err := windows.TerminateJobObject(job, 1)
-	t.mu.Unlock()
-	if err != nil && !errors.Is(err, windows.ERROR_INVALID_HANDLE) {
+	if err := windows.TerminateJobObject(t.job, 1); err != nil && !errors.Is(err, windows.ERROR_INVALID_HANDLE) {
 		return fmt.Errorf("terminate job object: %w", err)
 	}
 	// Confirm every descendant process in the job has exited before returning.
 	var acct jobBasicAccountingInfo
 	for {
-		t.mu.Lock()
-		job = t.job
-		if job == 0 {
-			t.mu.Unlock()
-			return nil
-		}
-		qErr := windows.QueryInformationJobObject(
-			job,
+		if err := windows.QueryInformationJobObject(
+			t.job,
 			jobObjectBasicAccountingInfoClass,
 			uintptr(unsafe.Pointer(&acct)),
 			uint32(unsafe.Sizeof(acct)),
 			nil,
-		)
-		t.mu.Unlock()
-		if qErr != nil || acct.ActiveProcesses == 0 {
+		); err != nil || acct.ActiveProcesses == 0 {
 			return nil
 		}
 		select {
@@ -147,13 +127,10 @@ func (t *processTree) Close() {
 		return
 	}
 	t.once.Do(func() {
-		t.mu.Lock()
-		job := t.job
-		t.job = 0
-		if job != 0 {
-			_ = windows.CloseHandle(job)
+		if t.job != 0 {
+			_ = windows.CloseHandle(t.job)
+			t.job = 0
 		}
-		t.mu.Unlock()
 	})
 }
 

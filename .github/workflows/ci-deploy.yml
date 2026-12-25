@@ -127,8 +127,6 @@ jobs:
           HOST_KEY_OPT="-o StrictHostKeyChecking=accept-new"
           if [ -f "$RUNNER_TEMP/.ssh/known_hosts" ]; then
             HOST_KEY_OPT="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/.ssh/known_hosts"
-          else
-            echo "::warning::SSH_KNOWN_HOSTS secret not set; falling back to accept-new on ephemeral runner"
           fi
           SSH_OPTS="-i $RUNNER_TEMP/.ssh/deploy_key -p $PORT_NUM -o BatchMode=yes -o ConnectTimeout=15 $HOST_KEY_OPT"
 
@@ -181,8 +179,6 @@ jobs:
           if ! grep -q '^TELEGRAM_BOT_TOKEN=' .env.incoming 2>/dev/null && [ -n "$EXISTING_TG_TOK" ]; then
             printf 'TELEGRAM_BOT_TOKEN=%s\n' "$EXISTING_TG_TOK" >> .env.incoming
           fi
-          # Preserve all operator-configured custom keys (e.g. DATABASE_URL, MESH_STUN_PUBLIC_HOST)
-          grep -Ev '^(POSTGRES_PASSWORD|MESH_ADMIN_TOKEN|TELEGRAM_BOT_TOKEN)=' .env >> .env.incoming || true
           mv -f .env.incoming .env
           chmod 600 .env
 

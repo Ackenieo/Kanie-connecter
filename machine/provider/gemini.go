@@ -35,6 +35,7 @@ func (p *GeminiProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, er
 	args := []string{
 		"--output-format", "stream-json",
 		"--yolo",
+		"-p", buildFullPrompt(spec),
 	}
 	if m := strings.TrimSpace(spec.Model); m != "" {
 		args = append(args, "--model", m)
@@ -44,9 +45,7 @@ func (p *GeminiProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, er
 		env["MESH_MCP_CONFIG"] = spec.MCPConfigPath
 		spec.Env = env
 	}
-	// Pipe prompt over stdin instead of -p argv to avoid Windows .cmd metacharacter injection,
-	// newline truncation, and the 32 KiB CreateProcess command-line cap.
-	return startCLISessionWithIO(ctx, p.binary, args, spec, parseGeminiLine, buildFullPrompt(spec), cleanup)
+	return startCLISessionWithCleanup(ctx, p.binary, args, spec, parseGeminiLine, cleanup)
 }
 
 func parseGeminiLine(line string) []Event {

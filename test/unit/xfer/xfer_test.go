@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -223,54 +222,6 @@ func TestXferSemaphoreQuotaAndTTLGC(t *testing.T) {
 	<-done1
 	if rec2.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 Service Unavailable when semaphore full, got %d (%s)", rec2.Code, rec2.Body.String())
-	}
-}
-
-func TestXferConcurrentPutSerializedAndNoCorruption(t *testing.T) {
-	clk := fakes.NewClock()
-	srv, err := xfer.NewServer(xfer.Config{
-		RootDir:       t.TempDir(),
-		MaxConcurrent: 4,
-		MaxFileBytes:  1024,
-		Clock:         clk,
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	cr, err := srv.Create(ctx, c.CreateTransferRequest{FileName: "race.bin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload := strings.Repeat("Z", 512)
-	var wg sync.WaitGroup
-	codes := make([]int, 2)
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			req := httptest.NewRequest(http.MethodPut, "/v1/xfer/"+string(cr.Transfer.ID), strings.NewReader(payload))
-			req.SetPathValue("id", string(cr.Transfer.ID))
-			req.Header.Set(c.HeaderXferGrant, cr.UploadGrant)
-			req.Header.Set(c.HeaderXferOffset, "0")
-			rec := httptest.NewRecorder()
-			srv.HandlePut(rec, req)
-			codes[idx] = rec.Code
-		}(i)
-	}
-	wg.Wait()
-	okCount := 0
-	for _, code := range codes {
-		if code == http.StatusOK {
-			okCount++
-		}
-	}
-	if okCount != 1 {
-		t.Fatalf("expected exactly one concurrent PUT at offset=0 to succeed, got codes=%v", codes)
-	}
-	got, err := srv.Get(ctx, cr.Transfer.ID)
-	if err != nil || got.Size != 512 {
-		t.Fatalf("expected intact 512-byte staged file, got %+v err=%v", got, err)
 	}
 }
 

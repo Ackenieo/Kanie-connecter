@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -29,59 +28,7 @@ type HistoryPaths struct {
 	AgyBrainDir       string
 	OpenCodeBin       string
 	WorkDir           string
-	AllowedRoots      []string
 	Now               func() time.Time
-}
-
-func validateHistorySessionID(id string) (string, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return "", c.Errorf(c.CodeInvalidArgument, "session_id is required")
-	}
-	if strings.HasPrefix(id, "-") || id == "." || id == ".." || strings.Contains(id, "..") ||
-		strings.ContainsAny(id, `/\`) {
-		return "", c.Errorf(c.CodeInvalidArgument, "invalid session_id %q", id)
-	}
-	for _, r := range id {
-		if r < 0x20 || r == 0x7f {
-			return "", c.Errorf(c.CodeInvalidArgument, "invalid control char in session_id")
-		}
-	}
-	return id, nil
-}
-
-func isHistoryPathWithinRoots(target string, roots []string) bool {
-	absTarget, err := filepath.Abs(target)
-	if err != nil {
-		return false
-	}
-	if eval, eErr := filepath.EvalSymlinks(absTarget); eErr == nil {
-		absTarget = eval
-	}
-	absTarget = filepath.Clean(absTarget)
-	for _, root := range roots {
-		if strings.TrimSpace(root) == "" {
-			continue
-		}
-		absRoot, err := filepath.Abs(root)
-		if err != nil {
-			continue
-		}
-		if eval, eErr := filepath.EvalSymlinks(absRoot); eErr == nil {
-			absRoot = eval
-		}
-		absRoot = filepath.Clean(absRoot)
-		t, r := absTarget, absRoot
-		if runtime.GOOS == "windows" {
-			t = strings.ToLower(t)
-			r = strings.ToLower(r)
-		}
-		rel, rErr := filepath.Rel(r, t)
-		if rErr == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
-			return true
-		}
-	}
-	return false
 }
 
 // HistorySessionMeta summarizes one discovered local coding client session.

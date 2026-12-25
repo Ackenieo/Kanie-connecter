@@ -156,71 +156,20 @@ func extractDeclaredRole(r *http.Request) c.CallerRole {
 	}
 }
 
-func (d *Daemon) localSecretValue() string {
-	d.mu.Lock()
-	sec := d.localSecret
-	d.mu.Unlock()
-	return sec
-}
-
-func isLoopbackHost(hostport string) bool {
-	h := strings.TrimSpace(hostport)
-	if h == "" {
-		return false
-	}
-	if host, _, err := net.SplitHostPort(h); err == nil {
-		h = host
-	}
-	h = strings.Trim(h, "[]")
-	if strings.EqualFold(h, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
-}
-
-func (d *Daemon) authenticateLocalMCP(w http.ResponseWriter, r *http.Request) bool {
-	// Defend against DNS rebinding and cross-origin simple POSTs from local browsers.
-	if !isLoopbackHost(r.Host) {
-		writeRPCErrorStatus(w, http.StatusForbidden, json.RawMessage("null"), -32001, "non-loopback host rejected")
-		return false
-	}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		oHost := strings.TrimPrefix(strings.TrimPrefix(origin, "http://"), "https://")
-		if idx := strings.IndexByte(oHost, '/'); idx >= 0 {
-			oHost = oHost[:idx]
-		}
-		if !isLoopbackHost(oHost) {
-			writeRPCErrorStatus(w, http.StatusForbidden, json.RawMessage("null"), -32001, "cross-origin local mcp request rejected")
-			return false
-		}
-	}
-	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-	if ct != "" && !strings.HasPrefix(ct, "application/json") {
-		writeRPCErrorStatus(w, http.StatusUnsupportedMediaType, json.RawMessage("null"), -32700, "application/json content-type required")
-		return false
-	}
+func (d *Daemon) handleMCPLocal(w http.ResponseWriter, r *http.Request) {
 	got := extractLocalSecret(r)
-	want := d.localSecretValue()
+	d.mu.Lock()
+	want := d.localSecret
+	d.mu.Unlock()
 	if want == "" || len(got) == 0 || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 		writeRPCErrorStatus(w, http.StatusUnauthorized, json.RawMessage("null"), -32001, "unauthorized local mcp session")
-		return false
-	}
-	return true
-}
-
-func (d *Daemon) handleMCPLocal(w http.ResponseWriter, r *http.Request) {
-	if !d.authenticateLocalMCP(w, r) {
 		return
 	}
 	role := c.ResolveCallerRole(c.OriginLocal, nil, extractDeclaredRole(r))
-	d.serveMCPJSONRPC(w, r, nil, role, 0)
+	d.serveMCPJSONRPC(w, r, nil, role)
 }
 
 func (d *Daemon) handleMCPSubagent(w http.ResponseWriter, r *http.Request) {
-	if !d.authenticateLocalMCP(w, r) {
-		return
-	}
 	subID := r.PathValue("subID")
 	d.mu.Lock()
 	entry, ok := d.subagentMCP[subID]
@@ -229,13 +178,10 @@ func (d *Daemon) handleMCPSubagent(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, json.RawMessage("null"), -32001, "unknown or inactive subagent session")
 		return
 	}
-	d.serveMCPJSONRPC(w, r, entry.parent, c.RoleSubagent, entry.hop)
+	d.serveMCPJSONRPC(w, r, entry.parent, c.RoleSubagent)
 }
 
 func (d *Daemon) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
-	if !d.authenticateLocalMCP(w, r) {
-		return
-	}
 	taskID := c.TaskID(r.PathValue("taskID"))
 	d.mu.Lock()
 	at := d.tasks[taskID]
@@ -245,10 +191,10 @@ func (d *Daemon) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	role := c.ResolveCallerRole(c.OriginTask, &at.task, extractDeclaredRole(r))
-	d.serveMCPJSONRPC(w, r, at, role, 0)
+	d.serveMCPJSONRPC(w, r, at, role)
 }
 
-func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *activeTask, role c.CallerRole, hop int) {
+func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *activeTask, role c.CallerRole) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {
 		writeRPCError(w, json.RawMessage("null"), -32700, "read error")
@@ -296,7 +242,7 @@ func (d *Daemon) serveMCPJSONRPC(w http.ResponseWriter, r *http.Request, at *act
 			writeRPCError(w, req.ID, -32602, "invalid tools/call params")
 			return
 		}
-		res, err := d.execTaskToolWithHop(r.Context(), at, role, hop, params.Name, params.Arguments)
+		res, err := d.execTaskTool(r.Context(), at, role, params.Name, params.Arguments)
 		if err != nil {
 			res = &c.ToolResult{
 				Content: []c.ToolContent{{Type: "text", Text: err.Error()}},

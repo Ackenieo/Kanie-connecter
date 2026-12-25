@@ -203,22 +203,15 @@ func (g *gitWorkspace) runGitWithInput(ctx context.Context, dir, stdin string, a
 		"-c", "user.name=meshagent",
 		"-c", "user.email=meshagent@local",
 	}
+	if g.cfg.Token != "" {
+		base = append(base, "-c", "http.extraHeader=Authorization: Bearer "+g.cfg.Token)
+	}
 	if dir != "" {
 		base = append(base, "-C", dir)
 	}
 	fullArgs := append(base, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
-	// Pass bearer token via GIT_CONFIG_* env vars instead of -c argv so local users
-	// cannot read the machine token from /proc/<pid>/cmdline or Win32_Process.
-	if g.cfg.Token != "" {
-		env = append(env,
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=http.extraHeader",
-			"GIT_CONFIG_VALUE_0=Authorization: Bearer "+g.cfg.Token,
-		)
-	}
-	cmd.Env = env
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

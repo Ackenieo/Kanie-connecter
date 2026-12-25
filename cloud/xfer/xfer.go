@@ -28,22 +28,13 @@ type Config struct {
 	Audit                c.AuditSink
 }
 
-type partLockEntry struct {
-	mu   sync.Mutex
-	refs int
-}
-
 // Server implements contracts.TransferService and HTTP streaming handlers
 // under /v1/xfer with strict 2C2G concurrency and disk quota guardrails.
 type Server struct {
-	cfg           Config
-	store         metadataStore
-	sem           chan struct{}
-	diskMu        sync.Mutex
-	inFlightBlobs map[string]int
-
-	partLockMu sync.Mutex
-	partLocks  map[c.TransferID]*partLockEntry
+	cfg    Config
+	store  metadataStore
+	sem    chan struct{}
+	diskMu sync.Mutex
 }
 
 var _ c.TransferService = (*Server)(nil)
@@ -86,11 +77,9 @@ func NewServer(cfg Config, pool *pgxpool.Pool) (*Server, error) {
 		st = newMemStore(cfg.Clock)
 	}
 	return &Server{
-		cfg:           cfg,
-		store:         st,
-		sem:           make(chan struct{}, cfg.MaxConcurrent),
-		inFlightBlobs: make(map[string]int),
-		partLocks:     make(map[c.TransferID]*partLockEntry),
+		cfg:   cfg,
+		store: st,
+		sem:   make(chan struct{}, cfg.MaxConcurrent),
 	}, nil
 }
 
@@ -176,71 +165,17 @@ func (s *Server) StageReader(ctx context.Context, req c.CreateTransferRequest, r
 	}
 
 	shaHex := hex.EncodeToString(h.Sum(nil))
-	s.pinBlob(shaHex)
 	if err := s.promotePartToBlob(partPath, shaHex); err != nil {
-		s.unpinBlob(shaHex)
 		_ = os.Remove(partPath)
 		return c.CreateTransferResponse{}, err
 	}
 	rec, err := s.store.markReady(ctx, created.Transfer.ID, shaHex, n)
-	s.unpinBlob(shaHex)
 	if err != nil {
-		s.removeBlobIfUnreferenced(ctx, shaHex)
 		return c.CreateTransferResponse{}, err
 	}
 	_, _ = s.Sweep(ctx)
 	created.Transfer = rec
 	return created, nil
-}
-
-func (s *Server) lockTransfer(id c.TransferID) func() {
-	s.partLockMu.Lock()
-	e := s.partLocks[id]
-	if e == nil {
-		e = &partLockEntry{}
-		s.partLocks[id] = e
-	}
-	e.refs++
-	s.partLockMu.Unlock()
-
-	e.mu.Lock()
-	return func() {
-		e.mu.Unlock()
-		s.partLockMu.Lock()
-		e.refs--
-		if e.refs == 0 {
-			delete(s.partLocks, id)
-		}
-		s.partLockMu.Unlock()
-	}
-}
-
-func (s *Server) pinBlob(sha256Hex string) {
-	if sha256Hex == "" {
-		return
-	}
-	s.diskMu.Lock()
-	s.inFlightBlobs[sha256Hex]++
-	s.diskMu.Unlock()
-}
-
-func (s *Server) unpinBlob(sha256Hex string) {
-	if sha256Hex == "" {
-		return
-	}
-	s.diskMu.Lock()
-	if n := s.inFlightBlobs[sha256Hex]; n <= 1 {
-		delete(s.inFlightBlobs, sha256Hex)
-	} else {
-		s.inFlightBlobs[sha256Hex] = n - 1
-	}
-	s.diskMu.Unlock()
-}
-
-func (s *Server) isBlobPinned(sha256Hex string) bool {
-	s.diskMu.Lock()
-	defer s.diskMu.Unlock()
-	return s.inFlightBlobs[sha256Hex] > 0
 }
 
 func (s *Server) partPath(id c.TransferID) string {

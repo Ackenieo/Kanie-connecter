@@ -158,22 +158,17 @@ func parseCodexRollout(fpath string) (sid, cwd string, msgs []HistoryMessage, ti
 }
 
 func locateCodexRollout(paths HistoryPaths, sessionID string) (string, string, string, error) {
-	sidWant, err := validateHistorySessionID(sessionID)
-	if err != nil {
-		return "", "", "", err
-	}
 	files, err := findCodexRollouts(paths.CodexSessionsDir)
 	if err != nil {
 		return "", "", "", err
 	}
 	for _, fpath := range files {
 		sid, cwd, _, _ := parseCodexRollout(fpath)
-		base := strings.TrimSuffix(filepath.Base(fpath), filepath.Ext(fpath))
-		if sid == sidWant || base == sidWant {
+		if sid == sessionID || strings.Contains(filepath.Base(fpath), sessionID) {
 			return fpath, sid, cwd, nil
 		}
 	}
-	return "", "", "", c.Errorf(c.CodeNotFound, "codex session %q not found", sidWant)
+	return "", "", "", c.Errorf(c.CodeNotFound, "codex session %q not found", sessionID)
 }
 
 func readCodexHistory(paths HistoryPaths, sessionID string, maxBytes int) (HistoryReadResult, error) {
