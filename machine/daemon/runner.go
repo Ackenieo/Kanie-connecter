@@ -110,8 +110,9 @@ func (d *Daemon) executeTask(ctx context.Context, at *activeTask, brief *c.Brief
 		WorkspaceRoot:   wsHandle.Root,
 		MCPServers:      mcpServers,
 		Env: map[string]string{
-			"MESH_MCP_URL": mcpURL,
-			"MESH_TASK_ID": string(at.task.ID),
+			"MESH_MCP_URL":    mcpURL,
+			"MESH_MCP_SECRET": d.localSecretValue(),
+			"MESH_TASK_ID":    string(at.task.ID),
 		},
 	}
 	sess, err := d.spawnTaskProvider(ctx, at, spec)
@@ -263,11 +264,16 @@ func (d *Daemon) buildTaskMCPServers(mcpURL string) []provider.MCPServerConfig {
 	if d.mcpBin == "" || mcpURL == "" {
 		return nil
 	}
+	var env map[string]string
+	if sec := d.localSecretValue(); sec != "" {
+		env = map[string]string{"MESH_MCP_SECRET": sec}
+	}
 	return []provider.MCPServerConfig{{
 		Name:    "mesh",
 		Command: d.mcpBin,
 		Args:    []string{"mcp-stdio", "-url", mcpURL},
 		URL:     mcpURL,
+		Env:     env,
 	}}
 }
 

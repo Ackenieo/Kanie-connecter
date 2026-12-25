@@ -38,7 +38,7 @@ func (p *AgyProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, error
 		cleanup = rm
 	}
 	args := []string{
-		"-p", buildFullPrompt(spec),
+		"-p",
 		"--output-format", "stream-json",
 		"--dangerously-skip-permissions",
 	}
@@ -56,7 +56,8 @@ func (p *AgyProvider) Spawn(ctx context.Context, spec SpawnSpec) (Session, error
 		env["MESH_MCP_CONFIG"] = spec.MCPConfigPath
 		spec.Env = env
 	}
-	return startCLISessionWithCleanup(ctx, p.binary, args, spec, parseAgyLine, cleanup)
+	// Pipe prompt over stdin to avoid Windows command-line injection and 32 KiB argv limits.
+	return startCLISessionWithIO(ctx, p.binary, args, spec, parseAgyLine, buildFullPrompt(spec), cleanup)
 }
 
 func parseAgyLine(line string) []Event {

@@ -148,6 +148,35 @@ func TestClientHistoryReadAndSafeForkInjection(t *testing.T) {
 	if err != nil || agyCrossFork.Mode != "fork" || agyCrossFork.Client != "codex" {
 		t.Fatalf("expected cross-client fork into codex, got err=%v res=%+v", err, agyCrossFork)
 	}
+
+	// Security regression checks:
+	// 1. Agy path traversal session_id=".." must be rejected.
+	if _, err := provider.ReadClientHistory(ctx, paths, "agy", "..", "", 0); !c.IsCode(err, c.CodeInvalidArgument) {
+		t.Fatalf("expected CodeInvalidArgument for agy session_id=.., got %v", err)
+	}
+	// 2. brief_mount outside AllowedRoots must be denied.
+	outsideDir := t.TempDir()
+	restrictedPaths := paths
+	restrictedPaths.AllowedRoots = []string{workDir}
+	if _, err := provider.InjectClientHistory(ctx, restrictedPaths, provider.HistoryInjectRequest{
+		Client: "agy",
+		Cwd:    outsideDir,
+		Mode:   "brief_mount",
+		Text:   "should not write outside allowed roots",
+	}); !c.IsCode(err, c.CodeDenied) {
+		t.Fatalf("expected CodeDenied for out-of-root brief_mount, got %v", err)
+	}
+	// 3. OpenCode flag-like session_id starting with '-' must be rejected.
+	if _, err := provider.ReadClientHistory(ctx, paths, "opencode", "--help", "", 0); !c.IsCode(err, c.CodeInvalidArgument) {
+		t.Fatalf("expected CodeInvalidArgument for leading-dash opencode session_id, got %v", err)
+	}
+	// 4. Codex/Gemini substring collision ("2026") must NOT match an unrelated session.
+	if _, err := provider.ReadClientHistory(ctx, paths, "codex", "2026", "", 0); !c.IsCode(err, c.CodeNotFound) {
+		t.Fatalf("expected CodeNotFound for codex substring collision, got %v", err)
+	}
+	if _, err := provider.ReadClientHistory(ctx, paths, "gemini", "2026", "", 0); !c.IsCode(err, c.CodeNotFound) {
+		t.Fatalf("expected CodeNotFound for gemini substring collision, got %v", err)
+	}
 }
 
 func writeOpenCodeStub(t *testing.T, dir string) string {

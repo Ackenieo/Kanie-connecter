@@ -96,7 +96,7 @@ func TestDaemonTeamLeadMemoryRBACAndFiltering(t *testing.T) {
 	d.tasks[hookTask.task.ID] = hookTask
 	d.mu.Unlock()
 
-	subSess, err := d.spawnSubAgent(ctx, nil, c.RoleTeamLead, c.AgentSpawnArgs{
+	subSess, err := d.spawnSubAgent(ctx, nil, c.RoleTeamLead, 0, c.AgentSpawnArgs{
 		Provider: "script",
 		Prompt:   `{"steps":[{"type":"text","text":"hi"}]}`,
 	})
@@ -179,10 +179,10 @@ func TestDaemonTeamLeadMemoryRBACAndFiltering(t *testing.T) {
 	}
 
 	// 3. Dedicated /mcp/subagent/{id} route hides & denies even if caller claims team_lead header.
-	if names := listToolNames(subURL, "", "team_lead"); hasTeamLeadTool(names) {
+	if names := listToolNames(subURL, localSec, "team_lead"); hasTeamLeadTool(names) {
 		t.Fatalf("subagent route must hide team-lead tools: %v", names)
 	}
-	deniedSub := doRPC(subURL, "", "team_lead", "tools/call", map[string]any{
+	deniedSub := doRPC(subURL, localSec, "team_lead", "tools/call", map[string]any{
 		"name":      c.ToolSnippetGet,
 		"arguments": map[string]any{"label": "x"},
 	})
@@ -192,13 +192,13 @@ func TestDaemonTeamLeadMemoryRBACAndFiltering(t *testing.T) {
 	}
 
 	// 4. Option B task endpoints: Depth=0 SourceUser allowed; Depth=1 delegate and hook_worker denied.
-	if names := listToolNames(d.taskMCPURL(topTask.task.ID), "", ""); !slices.Contains(names, c.ToolSnippetPut) {
+	if names := listToolNames(d.taskMCPURL(topTask.task.ID), localSec, ""); !slices.Contains(names, c.ToolSnippetPut) {
 		t.Fatalf("top-level user task should see team-lead tools: %v", names)
 	}
-	if names := listToolNames(d.taskMCPURL(delTask.task.ID), "", "team_lead"); hasTeamLeadTool(names) {
+	if names := listToolNames(d.taskMCPURL(delTask.task.ID), localSec, "team_lead"); hasTeamLeadTool(names) {
 		t.Fatalf("delegated task must not see team-lead tools: %v", names)
 	}
-	if names := listToolNames(d.taskMCPURL(hookTask.task.ID), "", "team_lead"); hasTeamLeadTool(names) {
+	if names := listToolNames(d.taskMCPURL(hookTask.task.ID), localSec, "team_lead"); hasTeamLeadTool(names) {
 		t.Fatalf("hook_worker task must not see team-lead tools: %v", names)
 	}
 }

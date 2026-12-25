@@ -67,13 +67,17 @@ type openCodeExport struct {
 }
 
 func readOpenCodeHistory(ctx context.Context, paths HistoryPaths, sessionID string, maxBytes int) (HistoryReadResult, error) {
+	sid, err := validateHistorySessionID(sessionID)
+	if err != nil {
+		return HistoryReadResult{}, err
+	}
 	bin, err := resolveOpenCodeBinary(paths)
 	if err != nil {
 		return HistoryReadResult{}, err
 	}
-	out, err := exec.CommandContext(ctx, bin, "export", sessionID).Output()
+	out, err := exec.CommandContext(ctx, bin, "export", sid).Output()
 	if err != nil {
-		return HistoryReadResult{}, c.Errorf(c.CodeNotFound, "opencode export %q: %v", sessionID, err)
+		return HistoryReadResult{}, c.Errorf(c.CodeNotFound, "opencode export %q: %v", sid, err)
 	}
 	var exp openCodeExport
 	if err := json.Unmarshal(out, &exp); err != nil {
@@ -140,9 +144,13 @@ func injectOpenCodeHistory(ctx context.Context, paths HistoryPaths, req HistoryI
 	}
 	var exp openCodeExport
 	if req.SessionID != "" {
-		out, err := exec.CommandContext(ctx, bin, "export", req.SessionID).Output()
+		sid, vErr := validateHistorySessionID(req.SessionID)
+		if vErr != nil {
+			return HistoryInjectResult{}, vErr
+		}
+		out, err := exec.CommandContext(ctx, bin, "export", sid).Output()
 		if err != nil {
-			return HistoryInjectResult{}, c.Errorf(c.CodeNotFound, "opencode export %q: %v", req.SessionID, err)
+			return HistoryInjectResult{}, c.Errorf(c.CodeNotFound, "opencode export %q: %v", sid, err)
 		}
 		if err := json.Unmarshal(out, &exp); err != nil {
 			return HistoryInjectResult{}, c.Errorf(c.CodeInternal, "decode opencode export: %v", err)
