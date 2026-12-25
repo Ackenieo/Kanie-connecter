@@ -100,6 +100,10 @@ func (g *Gateway) handleFlowList(ctx context.Context, in c.IMInbound) {
 		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
 		return
 	}
+	if user.Disabled {
+		g.reply(ctx, in.Chat, "denied: user account is disabled")
+		return
+	}
 	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
 
 	arg := strings.TrimSpace(in.Args)
@@ -146,6 +150,10 @@ func (g *Gateway) handleFlowDel(ctx context.Context, in c.IMInbound) {
 		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
 		return
 	}
+	if user.Disabled {
+		g.reply(ctx, in.Chat, "denied: user account is disabled")
+		return
+	}
 	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
 
 	name := strings.TrimSpace(in.Args)
@@ -181,6 +189,10 @@ func (g *Gateway) handleFlow(ctx context.Context, in c.IMInbound) {
 	user, err := g.deps.Dir.ResolveIM(ctx, in.From)
 	if err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
+		return
+	}
+	if user.Disabled {
+		g.reply(ctx, in.Chat, "denied: user account is disabled")
 		return
 	}
 	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)

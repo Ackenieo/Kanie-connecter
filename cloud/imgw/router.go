@@ -264,6 +264,10 @@ func (g *Gateway) handleTask(ctx context.Context, in c.IMInbound) {
 		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
 		return
 	}
+	if user.Disabled {
+		g.reply(ctx, in.Chat, "denied: user account is disabled")
+		return
+	}
 	g.recordBoundChat(ctx, user.ID, in.From, in.Chat)
 
 	prompt := strings.TrimSpace(in.Args)
@@ -330,14 +334,27 @@ func (g *Gateway) handleStatus(ctx context.Context, in c.IMInbound) {
 		g.reply(ctx, in.Chat, formatWorkflowRunSummary(run))
 		return
 	}
-	if g.deps.Tasks == nil {
+	if g.deps.Dir == nil || g.deps.Tasks == nil {
 		g.reply(ctx, in.Chat, "task service unavailable")
+		return
+	}
+	user, err := g.deps.Dir.ResolveIM(ctx, in.From)
+	if err != nil {
+		g.reply(ctx, in.Chat, fmt.Sprintf("auth required: %s", safeErrorText(err)))
+		return
+	}
+	if user.Disabled {
+		g.reply(ctx, in.Chat, "denied: user account is disabled")
 		return
 	}
 	id := c.TaskID(rawID)
 	task, err := g.deps.Tasks.Get(ctx, id)
 	if err != nil {
 		g.reply(ctx, in.Chat, fmt.Sprintf("status failed: %s", safeErrorText(err)))
+		return
+	}
+	if task.CreatedBy != user.ID && user.Role != c.RoleAdmin {
+		g.reply(ctx, in.Chat, "denied: task belongs to another user")
 		return
 	}
 	g.reply(ctx, in.Chat, formatTaskSummary(task))

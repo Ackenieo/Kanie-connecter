@@ -62,6 +62,17 @@ func (s *Server) HandlePut(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.releaseSem()
 
+	unlockTransfer := s.lockTransfer(id)
+	defer unlockTransfer()
+
+	if cur, gErr := s.store.get(r.Context(), id); gErr != nil {
+		writeXferErr(w, gErr)
+		return
+	} else if cur.State == c.XferReady || cur.State == c.XferDelivered {
+		writeXferErr(w, c.Errorf(c.CodeConflict, "transfer %s already finalized", id))
+		return
+	}
+
 	var offset int64
 	if rawOff := strings.TrimSpace(r.Header.Get(c.HeaderXferOffset)); rawOff != "" {
 		v, err := strconv.ParseInt(rawOff, 10, 64)
@@ -86,6 +97,10 @@ func (s *Server) HandlePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.cfg.QuotaBytes > 0 && s.stagedDiskBytes() > s.cfg.QuotaBytes {
+		_, _ = s.Sweep(r.Context())
+	}
+
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		writeXferErr(w, c.Errorf(c.CodeInternal, "open part failed"))
@@ -108,6 +123,9 @@ func (s *Server) HandlePut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	newSize := currentSize + written
+	if st, sErr := os.Stat(partPath); sErr == nil {
+		newSize = st.Size()
+	}
 	if newSize > s.cfg.MaxFileBytes {
 		_ = os.Remove(partPath)
 		writeXferErr(w, c.Errorf(c.CodeInvalidArgument, "transfer exceeds max size %d", s.cfg.MaxFileBytes))
@@ -136,15 +154,20 @@ func (s *Server) HandlePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if wantSHA := strings.ToLower(strings.TrimSpace(r.Header.Get(c.HeaderXferSHA256))); wantSHA != "" && wantSHA != shaHex {
+		_ = os.Remove(partPath)
 		writeXferErr(w, c.Errorf(c.CodeInvalidArgument, "sha256 mismatch: got %s want %s", shaHex, wantSHA))
 		return
 	}
+	s.pinBlob(shaHex)
 	if err := s.promotePartToBlob(partPath, shaHex); err != nil {
+		s.unpinBlob(shaHex)
 		writeXferErr(w, err)
 		return
 	}
 	rec, err := s.store.markReady(r.Context(), id, shaHex, newSize)
+	s.unpinBlob(shaHex)
 	if err != nil {
+		s.removeBlobIfUnreferenced(r.Context(), shaHex)
 		writeXferErr(w, err)
 		return
 	}
